@@ -7,10 +7,10 @@ import { z } from "zod";
  */
 export const optimizationPointStatuses = [
   "pending",
-  "evaluating",
-  "postponed",
   "rejected",
-  "converted",
+  "in_progress",
+  "completed",
+  "postponed",
 ] as const;
 export type OptimizationPointStatus =
   (typeof optimizationPointStatuses)[number];
@@ -19,18 +19,13 @@ export const optimizationPointStatusLabels: Record<
   string
 > = {
   pending: "待评估",
-  evaluating: "评估中",
-  postponed: "暂缓",
   rejected: "不采纳",
-  converted: "已转正式需求",
+  in_progress: "处理中",
+  completed: "已完成",
+  postponed: "暂缓",
 };
-// 可人工调整的状态：converted 只能由「转为正式需求」产生，不允许手工设置
-export const editableOptimizationPointStatuses = [
-  "pending",
-  "evaluating",
-  "postponed",
-  "rejected",
-] as const;
+// 处理状态独立于需求关联；五种状态均允许人工调整。
+export const editableOptimizationPointStatuses = optimizationPointStatuses;
 
 export const optimizationPointNameMaxLength = 200;
 export const optimizationPointModuleMaxLength = 100;
@@ -88,7 +83,7 @@ export const optimizationPointCreateSchema = z
   })
   .strict();
 
-// 状态由服务层校验流转规则（不可手工设为 converted）
+// 状态只维护当前值；关联正式需求后仍可人工调整。
 export const optimizationPointUpdateSchema = z
   .object({
     name: optimizationPointNameSchema.optional(),

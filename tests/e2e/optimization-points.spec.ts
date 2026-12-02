@@ -63,14 +63,21 @@ test("optimization point keeps a light record and tracks its status", async ({
 
   // 状态可调整：保存前显示未保存标记，保存后头部标签同步
   await page.locator(".status-select .el-select__wrapper").click();
+  await expect(page.locator(".el-select-dropdown__item:visible")).toHaveText([
+    "待评估",
+    "不采纳",
+    "处理中",
+    "已完成",
+    "暂缓",
+  ]);
   await page
     .locator(".el-select-dropdown__item:visible")
-    .filter({ hasText: "评估中" })
+    .filter({ hasText: "处理中" })
     .click();
   await expect(page.locator(".dirty-flag")).toHaveText("未保存");
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await expect(page.getByText("优化点已保存")).toBeVisible();
-  await expect(statusTag).toHaveText("评估中");
+  await expect(statusTag).toHaveText("处理中");
   await expect(page.locator(".dirty-flag")).toHaveCount(0);
 
   // 列表：关键词搜索与状态筛选
@@ -80,7 +87,7 @@ test("optimization point keeps a light record and tracks its status", async ({
   await expect(page.locator(".point-name")).toHaveCount(1);
   await expect(page.locator(".point-table")).toContainText("需求管理");
 
-  await selectStatusFilter(page, "已转正式需求");
+  await selectStatusFilter(page, "已完成");
   await expect(page.getByText("没有找到匹配的优化点")).toBeVisible();
   await page.getByRole("button", { name: "清除筛选" }).click();
   await expect(page.locator(".point-name")).toHaveCount(1);
@@ -118,7 +125,7 @@ test("optimization point converts into a real requirement", async ({
 
   await page.goto(`/optimization-points/${created.id}`);
   await expect(page.getByRole("heading", { name })).toBeVisible();
-  await expect(page.getByText("尚未转换。")).toBeVisible();
+  await expect(page.getByText("尚未关联正式需求。")).toBeVisible();
 
   // 转换入口与保存按钮并排在页头
   const headActions = page.locator(".head-actions");
@@ -142,17 +149,26 @@ test("optimization point converts into a real requirement", async ({
 
   // 转换成功：头部状态与关联需求卡片同步
   await expect(page.getByText(/已生成正式需求 REQ-\d{4}/)).toBeVisible();
-  await expect(page.locator(".detail-head .enum-tag")).toHaveText(
-    "已转正式需求",
-  );
+  await expect(page.locator(".detail-head .enum-tag")).toHaveText("处理中");
   const requirementRow = page.locator(".requirement-row");
   await expect(requirementRow).toContainText(/REQ-\d{4}/);
   await expect(requirementRow).toContainText(name);
-  // 已转换后不再提供重复转换入口，状态选择被锁定
+  // 已转换后不再提供重复转换入口，状态仍可手动调整
   await expect(page.getByRole("button", { name: "转为正式需求" })).toHaveCount(
     0,
   );
-  await expect(page.getByRole("combobox", { name: "当前状态" })).toBeDisabled();
+  await expect(page.getByRole("combobox", { name: "当前状态" })).toBeEnabled();
+  await page.locator(".status-select .el-select__wrapper").click();
+  await page
+    .locator(".el-select-dropdown__item:visible")
+    .filter({ hasText: "已完成" })
+    .click();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.locator(".detail-head .enum-tag")).toHaveText("已完成");
+  await expect(page.getByRole("button", { name: "转为正式需求" })).toHaveCount(
+    0,
+  );
+  await expect(requirementRow).toContainText(name);
 
   // 打开正式需求：名称与正文已继承（正文即需求详情），并能反查来源优化点
   await requirementRow.click();
@@ -178,9 +194,8 @@ test("optimization point converts into a real requirement", async ({
     (await request.delete(`/api/requirements/${requirementId}`)).status(),
   ).toBe(204);
   await page.goto(`/optimization-points/${created.id}`);
-  await expect(page.locator(".side-warning")).toContainText(
-    "关联的正式需求已被删除",
-  );
+  await expect(page.locator(".side-warning")).toHaveCount(0);
+  await expect(page.getByText("尚未关联正式需求。")).toBeVisible();
   await expect(
     page.getByRole("button", { name: "转为正式需求" }),
   ).toBeEnabled();
@@ -197,4 +212,12 @@ test("optimization point converts into a real requirement", async ({
     new RegExp(`/optimization-points/${created.id}$`),
   );
   await expect(page.locator(".el-dialog")).toBeVisible();
+  await expect(dialog.locator(".el-input__inner").first()).toHaveValue(name);
+  await dialog.getByRole("button", { name: "确认转换" }).click();
+  await expect(page.locator(".requirement-row")).toContainText(name);
+  await expect(page.locator(".detail-head .enum-tag")).toHaveText("处理中");
+  const updated = await (
+    await request.get(`/api/optimization-points/${created.id}`)
+  ).json();
+  expect(updated.requirement.id).not.toBe(requirementId);
 });

@@ -1,4 +1,5 @@
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -12,6 +13,7 @@ import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { migrate } from "../src/db/migrate.js";
+import { projectRoot } from "../src/config/index.js";
 import { importSqlite } from "../src/db/import-sqlite.js";
 import { createScopedDatabase, runAsUser } from "../src/db/scope.js";
 import { RequirementService } from "../src/services/requirements.js";
@@ -26,6 +28,99 @@ import {
 } from "./mysql-test-helper.js";
 
 describe.skipIf(!mysqlTestEnabled)("one-time SQLite import", () => {
+  it.each([27, 28])(
+    "imports optimization status schema %i without changing source data",
+    async (sourceVersion) => {
+      const root = mkdtempSync(join(tmpdir(), "superpm-import-status-"));
+      const migrations = join(root, "migrations");
+      mkdirSync(migrations);
+      const originalMigrations = join(projectRoot, "apps/server/drizzle");
+      for (const file of readdirSync(originalMigrations)) {
+        const version = Number(/^(\d+)_.*\.sql$/.exec(file)?.[1]);
+        if (version <= sourceVersion)
+          copyFileSync(join(originalMigrations, file), join(migrations, file));
+      }
+      const sourcePath = join(root, "source.sqlite");
+      const source = new Database(sourcePath);
+      migrate(source, migrations);
+      expect(
+        source
+          .prepare("SELECT MAX(version) AS version FROM schema_migrations")
+          .get(),
+      ).toEqual({ version: sourceVersion });
+      const createdAt = "2026-01-02T03:04:05.000Z";
+      const updatedAt = "2026-02-03T04:05:06.000Z";
+      source
+        .prepare(
+          "INSERT INTO users(id,username,display_name,password_hash,password_salt,created_at,updated_at) VALUES (17,'legacy','旧用户','hash','salt',?,?)",
+        )
+        .run(createdAt, updatedAt);
+      source
+        .prepare(
+          "INSERT INTO requirements(id,requirement_no,name,type,priority,description,status,current_stage,proposed_at,created_at,updated_at,user_id) VALUES (35,'REQ-0042','关联需求','feature','P2','正文','not_started','analysis',?,?,?,17)",
+        )
+        .run(createdAt, createdAt, updatedAt);
+      const statuses =
+        sourceVersion === 27
+          ? ["pending", "evaluating", "converted", "rejected", "postponed"]
+          : ["pending", "rejected", "in_progress", "completed", "postponed"];
+      const expectedRows = statuses.map((status, index) => ({
+        id: 80 + index,
+        name: `优化点 ${index} 🐬`,
+        module: "需求管理",
+        description: `第一段\n第二段 ${index}`,
+        description_html: `<p>第一段</p><p>第二段 <strong>${index}</strong></p>`,
+        remark: `备注 ${index}`,
+        status: ["evaluating", "converted"].includes(status)
+          ? "in_progress"
+          : status,
+        requirement_id: index === 2 ? 35 : null,
+        created_at: createdAt,
+        updated_at: updatedAt,
+        user_id: 17,
+      }));
+      for (const [index, row] of expectedRows.entries())
+        source
+          .prepare(
+            "INSERT INTO optimization_points(id,name,module,description,description_html,remark,status,requirement_id,created_at,updated_at,user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+          )
+          .run(
+            row.id,
+            row.name,
+            row.module,
+            row.description,
+            row.description_html,
+            row.remark,
+            statuses[index],
+            row.requirement_id,
+            row.created_at,
+            row.updated_at,
+            row.user_id,
+          );
+      source.close();
+      const before = readFileSync(sourcePath);
+      const beforeFiles = readdirSync(root).sort();
+      const db = await createMysqlTestDatabase();
+      try {
+        const report = await importSqlite({ sourcePath, target: db });
+        expect(report.legacySchemaVersion).toBe(sourceVersion);
+        expect(report.tables.optimization_points.rows).toBe(statuses.length);
+        expect(
+          await db
+            .prepare(
+              "SELECT id,name,module,description,description_html,remark,status,requirement_id,created_at,updated_at,user_id FROM optimization_points ORDER BY id",
+            )
+            .all(),
+        ).toEqual(expectedRows);
+        expect(readFileSync(sourcePath)).toEqual(before);
+        expect(readdirSync(root).sort()).toEqual(beforeFiles);
+      } finally {
+        await db.close();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("preserves IDs, ownership, Unicode and source bytes and rejects a second import", async () => {
     const root = mkdtempSync(join(tmpdir(), "superpm-import-test-"));
     const sourcePath = join(root, "source.sqlite");

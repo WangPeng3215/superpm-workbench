@@ -50,16 +50,16 @@ const formVersion = ref(0);
 let revision = 0;
 let editRevision = 0;
 
-// 已转换且关联有效时不能再转；关联需求被删除后可重新转换
-const convertBlocked = computed(
-  () => point.value?.status === "converted" && Boolean(point.value.requirement),
+// 有效需求关联决定是否可转换，不限制优化点处理状态的手动维护
+const convertBlocked = computed(() =>
+  Boolean(point.value?.requirement?.exists),
 );
 const convertHint = computed(() =>
   dirty.value
     ? "请先保存当前修改再转换"
     : "按现有建需流程生成正式需求，内容整段作为需求详情",
 );
-// 关联需求仍存在时的跳转入口；需求被删除后 requirement.exists 为 false
+// 只为仍存在的关联需求提供跳转入口
 const linkedRequirement = computed(() => {
   const requirement = point.value?.requirement;
   return requirement?.exists ? requirement : null;
@@ -349,11 +349,11 @@ async function convert(payload: OptimizationPointConvert) {
                 </p>
               </template>
               <template v-else>
-                <p v-if="point.status === 'converted'" class="side-warning">
+                <p v-if="point.requirement" class="side-warning">
                   关联的正式需求已被删除，优化点内容保留，可重新转为正式需求。
                 </p>
-                <p v-else class="muted empty-text">尚未转换。</p>
-                <p v-if="point.status !== 'converted'" class="side-hint">
+                <p v-else class="muted empty-text">尚未关联正式需求。</p>
+                <p v-if="!point.requirement" class="side-hint">
                   评估通过后在页头点「转为正式需求」，按现有建需流程生成正式需求。
                 </p>
               </template>

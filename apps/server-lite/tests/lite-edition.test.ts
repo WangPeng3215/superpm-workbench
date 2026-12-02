@@ -42,7 +42,7 @@ describe("SQLite Lite personal product", () => {
       status: "ok",
       edition: "lite",
       databaseEngine: "sqlite",
-      schemaVersion: 27,
+      schemaVersion: 28,
     });
     expect((await app.inject("/api/auth/config")).json()).toMatchObject({
       registrationEnabled: false,

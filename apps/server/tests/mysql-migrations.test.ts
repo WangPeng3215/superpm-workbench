@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { migrateMysql } from "../src/db/mysql-migrate.js";
+import { migrateMysql, MYSQL_SCHEMA_VERSION } from "../src/db/mysql-migrate.js";
 import { acquireRuntimeLease } from "../src/db/maintenance.js";
 import {
   createMysqlTestDatabase,
@@ -205,7 +205,10 @@ describe.skipIf(!mysqlTestEnabled)("MySQL schema migrations", () => {
         join(root, file),
       );
     writeFileSync(
-      join(root, "0003_offline_test.sql"),
+      join(
+        root,
+        `${String(MYSQL_SCHEMA_VERSION + 1).padStart(4, "0")}_offline_test.sql`,
+      ),
       "CREATE TABLE offline_migration_probe(id INT PRIMARY KEY);",
     );
     let first: undefined | (() => Promise<void>);
@@ -230,8 +233,8 @@ describe.skipIf(!mysqlTestEnabled)("MySQL schema migrations", () => {
       await migrateMysql(db, root);
       expect(
         await db
-          .prepare("SELECT status FROM mysql_schema_migrations WHERE version=3")
-          .get(),
+          .prepare("SELECT status FROM mysql_schema_migrations WHERE version=?")
+          .get(MYSQL_SCHEMA_VERSION + 1),
       ).toEqual({ status: "applied" });
     } finally {
       await first?.();

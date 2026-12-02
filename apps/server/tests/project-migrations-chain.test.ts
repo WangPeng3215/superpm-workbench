@@ -9,7 +9,7 @@ import {
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
-import { migrate } from "../src/db/migrate.js";
+import { migrate, SCHEMA_VERSION } from "../src/db/migrate.js";
 import { projectRoot } from "../src/config/index.js";
 
 const sourceMigrations = join(projectRoot, "apps/server/drizzle");
@@ -242,7 +242,7 @@ describe("项目管理 0022-0027 逐级旧库升级", () => {
       expect(
         db.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get(),
       ).toEqual({
-        count: 27,
+        count: SCHEMA_VERSION,
       });
       for (const [key, value] of Object.entries(snapshots)) {
         const table =

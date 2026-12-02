@@ -60,20 +60,6 @@ function onContentText(text: string) {
   markDirty();
 }
 
-/** 已转换且关联有效时状态不可改；关联失效（需求被删除）时允许改回其他状态 */
-function statusLocked() {
-  return (
-    props.point?.status === "converted" && Boolean(props.point?.requirement)
-  );
-}
-
-function statusHint() {
-  if (props.point?.status !== "converted") return "";
-  return props.point.requirement
-    ? "已转为正式需求，状态不可直接修改。"
-    : "关联的正式需求已被删除，可将状态改回评估中后重新转换。";
-}
-
 /**
  * 由父组件在提交前调用：必填项缺失时返回 null 并就地提示。
  * 返回体同时带上状态（仅详情页有效），新增时状态由后端置为待评估。
@@ -96,7 +82,7 @@ function validate():
     description: descriptionText.value,
     descriptionHtml: descriptionHtml.value,
     remark: remark.value.trim(),
-    ...(props.showStatus && !statusLocked() ? { status: status.value } : {}),
+    ...(props.showStatus ? { status: status.value } : {}),
   };
 }
 
@@ -108,7 +94,7 @@ function isDirty(): boolean {
     descriptionHtml.value !== props.point.descriptionHtml ||
     descriptionText.value !== props.point.description ||
     remark.value.trim() !== props.point.remark ||
-    (props.showStatus && !statusLocked() && status.value !== props.point.status)
+    (props.showStatus && status.value !== props.point.status)
   );
 }
 
@@ -163,7 +149,7 @@ defineExpose({ validate, isDirty });
             v-model="status"
             class="status-select"
             aria-label="当前状态"
-            :disabled="disabled || statusLocked()"
+            :disabled="disabled"
             @change="markDirty"
           >
             <el-option
@@ -172,13 +158,7 @@ defineExpose({ validate, isDirty });
               :label="optimizationPointStatusLabels[value]"
               :value="value"
             />
-            <el-option
-              v-if="point?.status === 'converted'"
-              :label="optimizationPointStatusLabels.converted"
-              value="converted"
-            />
           </el-select>
-          <span v-if="statusHint()" class="field-hint">{{ statusHint() }}</span>
         </label>
       </section>
 

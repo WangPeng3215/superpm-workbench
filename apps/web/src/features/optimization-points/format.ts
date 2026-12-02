@@ -1,12 +1,12 @@
 import type { OptimizationPointStatus } from "@superpm/shared";
 
-// 状态标签配色：待评估偏冷、评估中为主色蓝、暂缓琥珀、不采纳红、已转换绿
+// 状态标签配色：待评估偏冷、不采纳红、处理中蓝、已完成绿、暂缓琥珀
 export const optimizationStatusTone: Record<OptimizationPointStatus, string> = {
   pending: "tone-slate",
-  evaluating: "tone-blue",
-  postponed: "tone-amber",
   rejected: "tone-red",
-  converted: "tone-green",
+  in_progress: "tone-blue",
+  completed: "tone-green",
+  postponed: "tone-amber",
 };
 
 const pad = (value: number) => String(value).padStart(2, "0");

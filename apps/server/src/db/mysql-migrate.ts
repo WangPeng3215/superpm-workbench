@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { projectRoot } from "../config/index.js";
 import type { SqlDatabase } from "./database.js";
 
-export const MYSQL_SCHEMA_VERSION = 2;
+export const MYSQL_SCHEMA_VERSION = 3;
 const sourceMigrationsDir = join(projectRoot, "apps/server/drizzle-mysql");
 const defaultMigrationsDir = existsSync(sourceMigrationsDir)
   ? sourceMigrationsDir

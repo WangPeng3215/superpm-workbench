@@ -125,7 +125,7 @@ try {
   const health = await start();
   assert.equal(health.edition, "lite");
   assert.equal(health.databaseEngine, "sqlite");
-  assert.equal(health.schemaVersion, 27);
+  assert.equal(health.schemaVersion, 28);
   checks.push("SQLite bundle health");
   const marker = JSON.parse(
     readFileSync(join(home, ".superpm-product.json"), "utf8"),

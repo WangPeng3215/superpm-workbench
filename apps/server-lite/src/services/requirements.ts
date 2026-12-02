@@ -154,7 +154,7 @@ export class RequirementService {
       this.db
         .prepare("DELETE FROM meeting_requirements WHERE requirement_id = ?")
         .run(id);
-      // 优化点关联同样显式清理：保留优化点原始内容与「已转正式需求」状态，
+      // 优化点关联同样显式清理：保留优化点原始内容与当前状态，
       // 只断开关联并标记失效，允许用户在优化点详情中重新转换。
       this.db
         .prepare(

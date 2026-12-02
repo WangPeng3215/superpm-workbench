@@ -139,9 +139,7 @@ export class OptimizationPointService {
   update(id: number, input: unknown): OptimizationPoint {
     const parsed = optimizationPointUpdateSchema.parse(input);
     return this.transaction(() => {
-      const existing = this.row(id);
-      if (parsed.status !== undefined)
-        this.assertStatusChange(existing, parsed.status);
+      this.row(id);
       const assignments: string[] = [];
       const values: (string | number)[] = [];
       for (const [field, column] of mutableFields) {
@@ -199,7 +197,7 @@ export class OptimizationPointService {
       });
       this.db
         .prepare(
-          "UPDATE optimization_points SET requirement_id = ?, status = 'converted', updated_at = ? WHERE id = ?",
+          "UPDATE optimization_points SET requirement_id = ?, status = 'in_progress', updated_at = ? WHERE id = ?",
         )
         .run(result.requirement.id, new Date().toISOString(), id);
       return result;
@@ -263,30 +261,6 @@ export class OptimizationPointService {
       // 需求软删除时 RequirementService.remove 已清空关联；此处兜底识别历史数据
       exists: !row.requirement_deleted_at,
     };
-  }
-
-  /**
-   * 状态流转规则（不记录历史，只校验本次变更）：
-   * - converted 只能由「转为正式需求」产生，不允许手工设置；
-   * - 已转换且关联有效时不允许改状态；关联失效（需求被删除）时允许改回其他状态；
-   * - 其余四个状态之间可自由调整（含暂缓/不采纳重新回到评估中）。
-   */
-  private assertStatusChange(
-    existing: OptimizationPointRow,
-    next: OptimizationPointStatus,
-  ) {
-    if (next === existing.status) return;
-    if (next === "converted")
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "「已转正式需求」只能通过转为正式需求操作产生",
-      );
-    if (existing.status === "converted" && existing.requirement_id !== null)
-      throw new DomainError(
-        "CONFLICT",
-        "已转为正式需求的优化点不能直接修改状态",
-        409,
-      );
   }
 
   private transaction<T>(fn: () => T) {

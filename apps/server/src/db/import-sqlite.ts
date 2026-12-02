@@ -166,9 +166,11 @@ export async function importSqlite(
         .prepare("SELECT MAX(version) AS version FROM schema_migrations")
         .get() as { version: number }
     ).version;
-    if (legacyVersion !== SCHEMA_VERSION)
+    // Schema 0028 changes only optimization status values and their CHECK;
+    // keep the established 0027 import source usable without migrating it.
+    if (![27, SCHEMA_VERSION].includes(legacyVersion))
       throw new Error(
-        `Unsupported SQLite schema version ${legacyVersion}; expected ${SCHEMA_VERSION}`,
+        `Unsupported SQLite schema version ${legacyVersion}; expected 27 or ${SCHEMA_VERSION}`,
       );
     const sourceTables = source
       .prepare(
@@ -292,6 +294,14 @@ export async function importSqlite(
                   `SELECT * FROM ${quote(table.name)} ORDER BY ${table.order}`,
                 )
                 .iterate() as Iterable<Record<string, unknown>>) {
+                // Normalize the snapshot row only. Both legacy states mean
+                // work is in progress, including points linked to a requirement.
+                if (
+                  table.name === "optimization_points" &&
+                  legacyVersion === 27 &&
+                  ["evaluating", "converted"].includes(String(row.status))
+                )
+                  row.status = "in_progress";
                 hash.update(canonical(row, table.columns));
                 await statement.run(
                   ...table.columns.map((column) => row[column]),

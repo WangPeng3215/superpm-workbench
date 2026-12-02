@@ -82,9 +82,9 @@ function openRequirement(row: OptimizationPointSummary) {
   void router.push(`/requirements/${row.requirement.id}`);
 }
 
-/** 已转换且关联有效时不再提供转换入口；关联需求被删除后允许重新转换 */
+/** 已有有效需求关联时不再提供转换入口，与优化点当前处理状态无关 */
 function canConvert(row: OptimizationPointSummary): boolean {
-  return !(row.status === "converted" && Boolean(row.requirement?.exists));
+  return !row.requirement?.exists;
 }
 
 /**
@@ -257,10 +257,10 @@ onMounted(load);
             <span class="link-no">{{ row.requirement.requirementNo }}</span>
             <span class="link-name">{{ row.requirement.name }}</span>
           </button>
-          <span v-else-if="row.status === 'converted'" class="stale-link">
+          <span v-else-if="row.requirement" class="stale-link">
             关联需求已删除
           </span>
-          <span v-else class="muted-placeholder">未转换</span>
+          <span v-else class="muted-placeholder">未关联</span>
         </template>
       </el-table-column>
       <el-table-column label="操作" width="208" fixed="right">
