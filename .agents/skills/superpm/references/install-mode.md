@@ -30,6 +30,20 @@ SuperPM.cmd --home
 
 ## 启动与停止
 
+### Lite Windows 桌面入口
+
+首次双击安装目录的 `Create-Shortcut.cmd` 创建桌面图标；以后双击图标或 `Desktop.cmd`，服务在后台启动，就绪后自动打开网页。重复启动复用同一托盘与服务；关闭网页不会停止服务，从托盘选择退出可正常停服。托盘支持运行状态、打开、重启、查看日志和登录后自动启动；登录自启默认关闭，开启后只在后台启动，不主动打开网页。不要未经用户要求开启自启。
+
+桌面资源位于 `app/desktop/`，随 Lite 增量更新及回滚替换。旧安装增量更新后若没有根目录新 `.cmd`，可在确认的安装目录运行一次：
+
+```powershell
+& "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File "./app/desktop/SuperPM-Desktop.ps1" -CreateShortcut
+```
+
+新 Lite 使用独立数据根，不会自动载入旧 5173 源码实例的数据；不要为桌面启动擅自切换数据根。移动安装目录后需重新创建快捷方式，并重新设置曾开启的登录自启。
+
+### 前台命令与停止
+
 ```powershell
 SuperPM.cmd                                  # 启动，Full 默认 3001，Lite 默认 3002
 Stop.cmd                                     # 优雅停止

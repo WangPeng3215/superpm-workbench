@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -29,6 +30,41 @@ let backupCli: Buffer;
 let migrationCli: Buffer;
 let pathProbe: Buffer;
 const directories: string[] = [];
+const desktopFiles = ["SuperPM-Desktop.ps1", "runtime.mjs"] as const;
+const desktopContents = (version: string, file: string) =>
+  Buffer.from(`desktop ${version}: ${file}\r\n`, "utf8");
+const untouchedWorkspaceBytes = Buffer.from([0x00, 0xff, 0x42, 0x0d, 0x0a]);
+const healthServer = Buffer.from(String.raw`
+  import { createServer } from "node:http";
+  import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+  import { join } from "node:path";
+  const home = process.env.SUPERPM_HOME;
+  const version = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")).version;
+  const statePath = join(home, "runtime/server.json");
+  const token = "desktop-update-fixture-token";
+  let closing = false;
+  const server = createServer((request, response) => {
+    if (request.url === "/api/health") {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ status: "ok", database: "ok", pid: process.pid, version, schemaVersion: 1 }));
+    } else if (request.url === "/api/shutdown" && request.headers["x-superpm-shutdown-token"] === token) {
+      response.writeHead(202).end("{}", close);
+    } else response.writeHead(404).end();
+  });
+  function close() {
+    if (closing) return;
+    closing = true;
+    server.close(() => { rmSync(statePath, { force: true }); process.exit(0); });
+    server.closeAllConnections();
+  }
+  process.once("SIGTERM", close);
+  process.once("SIGINT", close);
+  server.listen(Number(process.env.PORT), "127.0.0.1", () => {
+    mkdirSync(join(home, "runtime"), { recursive: true });
+    writeFileSync(statePath, JSON.stringify({ pid: process.pid, port: Number(process.env.PORT), startedAt: new Date().toISOString(), version, schemaVersion: 1, shutdownToken: token }));
+  });
+  setTimeout(close, 30000).unref();
+`);
 
 beforeAll(async () => {
   bundleDirectory = mkdtempSync(join(tmpdir(), "superpm-updater-path-bundle-"));
@@ -121,9 +157,39 @@ beforeAll(async () => {
   pathProbe = readFileSync(join(bundleDirectory, "path-probe.js"));
 }, 30000);
 
-afterEach(() => {
-  for (const directory of directories)
+afterEach(async () => {
+  for (const directory of directories) {
+    const statePath = join(directory, "home/runtime/server.json");
+    if (existsSync(statePath)) {
+      const state = JSON.parse(readFileSync(statePath, "utf8"));
+      if (state.shutdownToken === "desktop-update-fixture-token") {
+        try {
+          await fetch(`http://127.0.0.1:${state.port}/api/shutdown`, {
+            method: "POST",
+            headers: { "x-superpm-shutdown-token": state.shutdownToken },
+            signal: AbortSignal.timeout(1000),
+          });
+        } catch {
+          // The fallback timer may already have closed a stalled fixture.
+        }
+        const deadline = Date.now() + 5000;
+        let alive = true;
+        while (alive && Date.now() < deadline) {
+          try {
+            process.kill(state.pid, 0);
+            await new Promise((done) => setTimeout(done, 20));
+          } catch {
+            alive = false;
+          }
+        }
+        expect(
+          alive,
+          "Rollback fixture must exit before deleting its cwd",
+        ).toBe(false);
+      }
+    }
     rmSync(directory, { recursive: true, force: true });
+  }
   directories.length = 0;
 });
 
@@ -144,6 +210,7 @@ interface PathCase {
   process?: Settings;
   absolute?: boolean;
   stagedEnv?: Settings;
+  healthFails?: boolean;
   failureMode?:
     | "fresh-database"
     | "tampered-backup"
@@ -165,6 +232,7 @@ const processSettings: Settings = {
 };
 const pathCases: PathCase[] = [
   { name: "默认 data/workspace" },
+  { name: "desktop 资源在健康检查失败时回滚", healthFails: true },
   { name: "旧 app .env 的相对路径", app: appSettings },
   {
     name: "home .env 相对路径覆盖 app .env",
@@ -230,7 +298,26 @@ function databaseValue(path: string) {
   }
 }
 
-async function writeUpdateZip(path: string, stagedEnv?: Settings) {
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((done, fail) => {
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", done);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string")
+    throw new Error("Updater fixture did not reserve a local port");
+  await new Promise<void>((done, fail) =>
+    server.close((error) => (error ? fail(error) : done())),
+  );
+  return address.port;
+}
+
+async function writeUpdateZip(
+  path: string,
+  stagedEnv?: Settings,
+  serverEntry = pathProbe,
+) {
   const zip = new yazl.ZipFile();
   const files: Record<string, Buffer | string> = {
     "app/package.json": JSON.stringify({
@@ -239,12 +326,14 @@ async function writeUpdateZip(path: string, stagedEnv?: Settings) {
       type: "module",
     }),
     "app/apps/server/drizzle/0001_initial.sql": "-- fixture",
-    "app/apps/server/dist/index.js": pathProbe,
+    "app/apps/server/dist/index.js": serverEntry,
     "app/apps/server/dist/mcp/stdio.js": "// fixture",
     "app/apps/server/dist/backup-cli.js": backupCli,
     "app/apps/server/dist/db/migrate-cli.js": migrationCli,
     "app/apps/web/dist/index.html": "<!doctype html><title>fixture</title>",
   };
+  for (const file of desktopFiles)
+    files[`app/desktop/${file}`] = desktopContents("1.1.0", file);
   if (stagedEnv) files["app/.env"] = envText(stagedEnv);
   for (const [name, contents] of Object.entries(files))
     zip.addBuffer(
@@ -263,9 +352,12 @@ async function writeUpdateZip(path: string, stagedEnv?: Settings) {
 }
 
 describe.each(pathCases)("独立更新器自定义数据路径：$name", (pathCase) => {
-  it.each(pathCase.failureMode ? [true] : [false, true])(
-    "迁移失败=%s 时备份并保留正确的数据路径",
-    async (migrationFails) => {
+  it.each(
+    pathCase.failureMode || pathCase.healthFails ? [true] : [false, true],
+  )(
+    "更新失败=%s 时保留桌面资源版本并备份正确的数据路径",
+    async (updateFails) => {
+      const migrationFails = updateFails && !pathCase.healthFails;
       const directory = mkdtempSync(join(tmpdir(), "superpm-updater-path-"));
       directories.push(directory);
       const installRoot = join(directory, "install");
@@ -311,6 +403,14 @@ describe.each(pathCases)("独立更新器自定义数据路径：$name", (pathCa
         }),
       );
       writeFileSync(backupCliPath, backupCli);
+      mkdirSync(join(appRoot, "desktop"), { recursive: true });
+      for (const file of desktopFiles)
+        writeFileSync(
+          join(appRoot, "desktop", file),
+          desktopContents("1.0.0", file),
+        );
+      if (pathCase.healthFails)
+        writeFileSync(join(appRoot, "apps/server/dist/index.js"), healthServer);
       symlinkSync(
         join(projectRoot, "node_modules"),
         join(appRoot, "node_modules"),
@@ -327,10 +427,18 @@ describe.each(pathCases)("独立更新器自定义数据路径：$name", (pathCa
         db.close();
       }
       writeFileSync(join(workspacePath, "marker.txt"), "before");
+      writeFileSync(
+        join(workspacePath, "untouched.bin"),
+        untouchedWorkspaceBytes,
+      );
 
       const archivePath = join(directory, "update.zip");
       // 正式更新 ZIP 不复制旧程序根的 .env。
-      await writeUpdateZip(archivePath, pathCase.stagedEnv);
+      await writeUpdateZip(
+        archivePath,
+        pathCase.stagedEnv,
+        pathCase.healthFails ? healthServer : pathProbe,
+      );
       const archive = readFileSync(archivePath);
       const manifestPath = join(directory, "manifest.json");
       writeFileSync(
@@ -361,6 +469,13 @@ describe.each(pathCases)("独立更新器自定义数据路径：$name", (pathCa
         SUPERPM_CONFIG_DIR: join(directory, "config"),
         SUPERPM_FIXTURE_MIGRATION_FAIL: migrationFails ? "1" : "0",
         SUPERPM_FIXTURE_FAILURE_MODE: pathCase.failureMode || "",
+        ...(pathCase.healthFails
+          ? {
+              SUPERPM_UPDATE_TESTING: "1",
+              SUPERPM_UPDATE_FAIL_AT: "health",
+              PORT: String(await freePort()),
+            }
+          : {}),
       });
       const result = spawnSync(
         process.execPath,
@@ -373,13 +488,13 @@ describe.each(pathCases)("独立更新器自定义数据路径：$name", (pathCa
           "--home",
           home,
           "--no-relocate",
-          "--no-restart",
+          ...(pathCase.healthFails ? [] : ["--no-restart"]),
           "--json",
         ],
-        { encoding: "utf8", env, windowsHide: true, timeout: 15000 },
+        { encoding: "utf8", env, windowsHide: true, timeout: 25000 },
       );
       expect(result.error).toBeUndefined();
-      expect(result.status, result.stderr).toBe(migrationFails ? 1 : 0);
+      expect(result.status, result.stderr).toBe(updateFails ? 1 : 0);
       const outcome = JSON.parse(
         readFileSync(join(home, "updates/last-update.json"), "utf8"),
       );
@@ -387,6 +502,15 @@ describe.each(pathCases)("独立更新器自定义数据路径：$name", (pathCa
         expect(outcome.error, JSON.stringify(outcome)).toContain(
           "fixture migration failed after changing data",
         );
+      if (pathCase.healthFails)
+        expect(outcome.error, JSON.stringify(outcome)).toContain(
+          "注入测试失败：health",
+        );
+      for (const file of desktopFiles)
+        expect(
+          readFileSync(join(appRoot, "desktop", file)),
+          `${file}: ${JSON.stringify(outcome)}`,
+        ).toEqual(desktopContents(updateFails ? "1.0.0" : "1.1.0", file));
       const effectiveEnvironment = {
         ...parseEnv(envText(pathCase.app ?? {})),
         ...parseEnv(envText(homeEnv ?? {})),
@@ -412,14 +536,17 @@ describe.each(pathCases)("独立更新器自定义数据路径：$name", (pathCa
         return;
       }
       expect(outcome.status, JSON.stringify(outcome)).toBe(
-        migrationFails ? "rolled-back" : "updated",
+        updateFails ? "rolled-back" : "updated",
       );
-      const expectedValue = migrationFails ? "before" : "migrated";
+      const expectedValue = updateFails ? "before" : "migrated";
       expect(databaseValue(databasePath), JSON.stringify(outcome)).toBe(
         expectedValue,
       );
       expect(readFileSync(join(workspacePath, "marker.txt"), "utf8")).toBe(
         expectedValue,
+      );
+      expect(readFileSync(join(workspacePath, "untouched.bin"))).toEqual(
+        untouchedWorkspaceBytes,
       );
       expect(outcome.backupId, JSON.stringify(outcome)).toEqual(
         expect.any(String),
@@ -431,16 +558,19 @@ describe.each(pathCases)("独立更新器自定义数据路径：$name", (pathCa
       expect(
         readFileSync(join(backupRoot, "workspace/marker.txt"), "utf8"),
       ).toBe("before");
+      expect(readFileSync(join(backupRoot, "workspace/untouched.bin"))).toEqual(
+        untouchedWorkspaceBytes,
+      );
       expect(
         JSON.parse(readFileSync(join(appRoot, "package.json"), "utf8")).version,
-      ).toBe(migrationFails ? "1.0.0" : "1.1.0");
+      ).toBe(updateFails ? "1.0.0" : "1.1.0");
       if (effectiveSettings.SUPERPM_DATA_DIR)
         expect(existsSync(join(home, "data/superpm.sqlite"))).toBe(false);
       if (effectiveSettings.SUPERPM_WORKSPACE_DIR)
         expect(existsSync(join(home, "workspace"))).toBe(false);
-      if (migrationFails && !homeEnv)
+      if (updateFails && !homeEnv)
         expect(existsSync(join(home, ".env"))).toBe(false);
-      if (!migrationFails) {
+      if (!updateFails) {
         const storedSettings = existsSync(join(home, ".env"))
           ? parseEnv(readFileSync(join(home, ".env")))
           : {};
@@ -484,6 +614,6 @@ describe.each(pathCases)("独立更新器自定义数据路径：$name", (pathCa
         });
       }
     },
-    20000,
+    30000,
   );
 });

@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import yauzl from "yauzl";
 import yazl from "yazl";
+import { stageDesktopApp, stageDesktopEntrypoints } from "./desktop-assets.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const FIXED_MTIME = new Date("2020-01-01T00:00:00Z");
@@ -253,7 +254,7 @@ async function ensureRuntime(cacheRoot, version, source) {
   return { node, license };
 }
 
-function stageApp(work, options) {
+async function stageApp(work, options) {
   const { version } = options;
   const app = join(work, "app");
   mkdirSync(app, { recursive: true });
@@ -319,6 +320,7 @@ function stageApp(work, options) {
     throw new Error(
       `数据库迁移文件不完整：包内 schema ${schema}，仓库 schema ${expected}`,
     );
+  await stageDesktopApp(app, { edition: options.edition, repoRoot });
   return { app, schema };
 }
 
@@ -397,6 +399,7 @@ async function stageInstall(work, options, appStage, runtime) {
   const install = join(work, "install");
   mkdirSync(join(install, "bin"), { recursive: true });
   mkdirSync(join(install, "runtime"), { recursive: true });
+  stageDesktopEntrypoints(install, { edition: options.edition, repoRoot });
   for (const file of ["dual-edition.md", "deploy-server.md", "deploy-linux.md"])
     copy(`docs/${file}`, install);
   if (options.edition === "full")
@@ -468,8 +471,9 @@ async function stageInstall(work, options, appStage, runtime) {
     join(install, "README.txt"),
     `${options.displayName} v${options.version} (${options.databaseEngine})
 
-启动：双击 SuperPM.cmd
-停止：Stop.cmd（服务无响应时用 Stop.cmd -Force 强制结束）
+启动：${options.edition === "lite" ? "首次双击 Create-Shortcut.cmd 创建桌面图标，之后双击桌面图标或 Desktop.cmd；后台启动后自动打开网页" : "双击 SuperPM.cmd"}
+停止：${options.edition === "lite" ? "托盘菜单 → 退出，或 Stop.cmd（关闭浏览器不会停止服务）" : "Stop.cmd（服务无响应时用 Stop.cmd -Force 强制结束）"}
+${options.edition === "lite" ? "托盘：打开、重启、查看日志、登录后自动启动（默认关闭）、退出；SuperPM.cmd 保留为前台命令行入口\n" : ""}
 更新：${options.edition === "lite" ? "Update.cmd --manifest <Lite 更新清单地址>" : "完成 MySQL 与文件备份后，停机手动替换程序；不使用 Update.cmd"}
 数据根：%LOCALAPPDATA%\\${options.displayName}（可用 SUPERPM_HOME 覆盖）
 ${options.edition === "lite" ? "      可在应用「设置 → 数据存储位置」中修改并迁移 Lite 数据；迁移须独立备份" : "      业务数据位于 MySQL；文件目录与数据库须成套维护，不使用 SQLite 数据根迁移"}
@@ -626,7 +630,7 @@ async function main() {
     run("npm", ["run", "build", "-w", options.serverWorkspace], env);
   }
 
-  const appStage = stageApp(work, options);
+  const appStage = await stageApp(work, options);
   const runtime = await ensureRuntime(
     cache,
     options.nodeVersion,

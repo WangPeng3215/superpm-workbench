@@ -40,7 +40,7 @@ npm run start:lite
 
 浏览器访问 `http://127.0.0.1:3002`。源码默认数据位于 `.local/lite`，包含 SQLite 数据库和个人 workspace；不读取仓库根用于 Full 的 `.env`。需要自定义数据位置时，显式设置 `SUPERPM_HOME`，且不要指向 Full 或正在运行的旧安装数据根。
 
-Windows 安装包自带 Node 和 SQLite 原生依赖。解压至独立目录后使用 `SuperPM.cmd`，停止使用 `Stop.cmd`。不要覆盖完整版本或 v1.3.0 旧个人版的程序目录。
+Windows 安装包自带 Node 和 SQLite 原生依赖。解压至独立目录后，首次双击 `Create-Shortcut.cmd` 创建桌面图标；以后双击图标或 `Desktop.cmd`，服务后台启动并在健康后自动打开网页，重复启动复用同一服务。关闭网页后服务继续运行，从托盘退出可正常停服；托盘还提供重启、查看日志与默认关闭的登录自启。前台启动 `SuperPM.cmd` 和停止 `Stop.cmd` 保留兼容。详细步骤与增量升级入口见 [桌面启动说明](install-update.md#当前-lite桌面与托盘启动)。不要覆盖完整版本或 v1.3.0 旧个人版的程序目录。
 
 ## MySQL 完整版
 

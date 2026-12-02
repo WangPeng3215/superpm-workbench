@@ -63,6 +63,25 @@ async function waitFor(predicate, timeoutMs, label) {
   throw new Error(`等待超时：${label}`);
 }
 
+async function desktopCommand(node, install, env, command) {
+  const child = spawn(
+    node,
+    [join(install, "app/desktop/runtime.mjs"), command],
+    { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+  );
+  let output = "";
+  let errors = "";
+  child.stdout.on("data", (chunk) => (output += chunk));
+  child.stderr.on("data", (chunk) => (errors += chunk));
+  const code = await waitExit(child, 45000);
+  const result = JSON.parse(output.trim());
+  if (code !== 0 || !result.ok)
+    throw new Error(`桌面 ${command} 失败：${result.error || errors}`);
+  if ("shutdownToken" in result)
+    throw new Error("桌面命令输出不应包含停止令牌");
+  return result;
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
@@ -135,8 +154,18 @@ async function main() {
           join(install, "app", "apps", "server", "drizzle"),
         ]
       : []),
+    ...(lite
+      ? [
+          join(install, "Desktop.cmd"),
+          join(install, "Create-Shortcut.cmd"),
+          join(install, "app", "desktop", "SuperPM-Desktop.ps1"),
+          join(install, "app", "desktop", "runtime.mjs"),
+        ]
+      : []),
   ])
     if (!existsSync(path)) throw new Error(`安装包缺少文件：${path}`);
+  if (!lite && existsSync(join(install, "app", "desktop")))
+    throw new Error("Full 安装包不应包含 Lite 桌面启动器");
 
   const home = mkdtempSync(join(tmpdir(), "superpm-smoke-home-"));
   const port = await freePort();
@@ -340,6 +369,24 @@ async function main() {
     if (existsSync(join(home, "runtime", "server.json")))
       throw new Error("服务退出后未清理 server.json");
     step("stop-script", { exitCode: stopCode, port });
+    if (lite) {
+      try {
+        const started = await desktopCommand(node, install, env, "start");
+        const reused = await desktopCommand(node, install, env, "start");
+        if (!started.running || reused.pid !== started.pid)
+          throw new Error("桌面入口二次启动没有复用现有服务");
+        const page = await fetch(started.url, {
+          signal: AbortSignal.timeout(3000),
+        });
+        if (!page.ok || !(await page.text()).includes("<html"))
+          throw new Error("桌面后台服务没有返回已构建的前端页面");
+        step("desktop-start-reuse-page", { pid: started.pid });
+      } finally {
+        const stopped = await desktopCommand(node, install, env, "stop");
+        if (stopped.running) throw new Error("桌面停止后服务仍在运行");
+      }
+      step("desktop-graceful-stop", {});
+    }
     if (!lite) {
       // The offline CLI requires an existing parent and a new backup target.
       mkdirSync(join(home, "backups"), { recursive: true });
