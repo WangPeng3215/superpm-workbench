@@ -113,6 +113,41 @@ function runStop(
   );
 }
 
+function processIdentityDiagnostic(
+  fixture: ReturnType<typeof createFixture>,
+  processId: number,
+) {
+  return [false, true]
+    .map((restrictedPath) => {
+      const result = spawnSync(
+        powershell,
+        [
+          "-NoProfile",
+          "-Command",
+          `$ErrorActionPreference = 'Stop'; try {
+  $processInfo = Get-CimInstance Win32_Process -Filter 'ProcessId = ${processId}'
+  @{ commandLine = $processInfo.CommandLine; executablePath = $processInfo.ExecutablePath; modulePath = (Get-Command Get-CimInstance).Module.Path } | ConvertTo-Json -Compress
+} catch { $_ | Out-String; exit 1 }`,
+        ],
+        {
+          env: restrictedPath ? withoutPath(fixture.env) : fixture.env,
+          encoding: "utf8",
+          timeout: 10000,
+          windowsHide: true,
+        },
+      );
+      return JSON.stringify({
+        restrictedPath,
+        expectedEntry: join(fixture.install, "app/apps/server/dist/index.js"),
+        status: result.status,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        error: result.error?.message,
+      });
+    })
+    .join("\n");
+}
+
 async function startServer(
   fixture: ReturnType<typeof createFixture>,
   options: { health?: Record<string, unknown>; anotherInstall?: boolean } = {},
@@ -187,12 +222,16 @@ describe.skipIf(process.platform !== "win32")(
 
     it("PATH 不含 taskkill 时仍能强制停止本安装的测试进程", async () => {
       const fixture = createFixture();
-      const { state } = await startServer(fixture);
+      const { child, state } = await startServer(fixture);
       const result = runStop(fixture, {
         restrictedPath: true,
         args: ["-Force"],
       });
-      expect(result.status, result.stdout + result.stderr).toBe(0);
+      const diagnostic =
+        result.status === 0
+          ? ""
+          : processIdentityDiagnostic(fixture, child.pid!);
+      expect(result.status, result.stdout + result.stderr + diagnostic).toBe(0);
       expect(result.stdout).toContain("服务已强制停止");
       expect(existsSync(state)).toBe(false);
     }, 30000);
