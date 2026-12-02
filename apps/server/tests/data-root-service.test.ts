@@ -33,6 +33,7 @@ import {
   type DataRootServiceOptions,
 } from "../src/services/data-root.js";
 import { authedInject } from "./auth-helper.js";
+import { describe as mysqlDescribe } from "./mysql-legacy-helper.js";
 
 const directories: string[] = [];
 
@@ -170,14 +171,14 @@ describe("数据根目录校验", () => {
       "父目录不存在或不是目录",
     );
 
-    writeFileSync(join(targetParent, "superPM"), "file");
+    writeFileSync(join(targetParent, "superPM-workbench"), "file");
     expect(service.validate(targetParent).blockedReasons).toContain(
       "目标路径已存在同名文件",
     );
 
-    rmSync(join(targetParent, "superPM"));
-    mkdirSync(join(targetParent, "superPM"));
-    writeFileSync(join(targetParent, "superPM", "leftover.txt"), "x");
+    rmSync(join(targetParent, "superPM-workbench"));
+    mkdirSync(join(targetParent, "superPM-workbench"));
+    writeFileSync(join(targetParent, "superPM-workbench", "leftover.txt"), "x");
     expect(service.validate(targetParent).blockedReasons).toContain(
       "目标目录已存在且非空，请选择其他位置",
     );
@@ -192,16 +193,16 @@ describe("数据根目录校验", () => {
     );
 
     const parentOfHome = join(base, "container");
-    mkdirSync(join(parentOfHome, "superPM", "data"), { recursive: true });
+    mkdirSync(join(parentOfHome, "superPM-workbench", "data"), { recursive: true });
     const containerService = createDataRootService({
-      home: join(parentOfHome, "superPM", "data"),
+      home: join(parentOfHome, "superPM-workbench", "data"),
       homeSource: "config",
       configDir,
       installRoot,
       appRoot: join(installRoot, "app"),
       isPackaged: true,
-      databasePath: join(parentOfHome, "superPM", "data", "x.sqlite"),
-      workspacePath: join(parentOfHome, "superPM", "data", "workspace"),
+      databasePath: join(parentOfHome, "superPM-workbench", "data", "x.sqlite"),
+      workspacePath: join(parentOfHome, "superPM-workbench", "data", "workspace"),
       env: {},
       platform: process.platform,
       launchHelper: vi.fn(async () => ({ pid: 1 })),
@@ -258,11 +259,11 @@ describe("数据根目录校验", () => {
     );
   });
 
-  it("有效目标返回 superPM 子目录、统计与空间需求", () => {
+  it("有效目标返回 superPM-workbench 子目录、统计与空间需求", () => {
     const { service, targetParent } = setup();
     const result = service.validate(targetParent);
     expect(result.blockedReasons).toEqual([]);
-    expect(result.targetHome).toBe(join(targetParent, "superPM"));
+    expect(result.targetHome).toBe(join(targetParent, "superPM-workbench"));
     expect(result.exists).toBe(false);
     expect(result.writable).toBe(true);
     expect(result.databaseExists).toBe(true);
@@ -272,13 +273,13 @@ describe("数据根目录校验", () => {
     expect(result.requiredBytes).toBeGreaterThanOrEqual(256 * 1024 * 1024);
     expect(result.freeBytes).toBeGreaterThan(0);
     expect(result.warnings.join()).toContain(
-      "将在所选目录下创建 superPM 子目录",
+      "将在所选目录下创建 superPM-workbench 子目录",
     );
   });
 
-  it("父目录本身就是 superPM 时不再追加子目录，并提示网络盘风险", () => {
+  it("父目录本身就是 superPM-workbench 时不再追加子目录，并提示网络盘风险", () => {
     const { service, base } = setup({ probeNetworkDrive: () => true });
-    const parent = join(base, "superPM");
+    const parent = join(base, "superPM-workbench");
     mkdirSync(parent);
     const result = service.validate(parent);
     expect(result.targetHome).toBe(parent);
@@ -389,7 +390,7 @@ describe("启动数据迁移", () => {
     } = setup({
       env: { SUPERPM_HOME: "/old/home", SUPERPM_HOME_SOURCE: "config" },
     });
-    const targetHome = join(targetParent, "superPM");
+    const targetHome = join(targetParent, "superPM-workbench");
     const result = await service.startMove(
       { parent: targetParent, confirmTarget: targetHome },
       7,
@@ -465,7 +466,7 @@ describe("启动数据迁移", () => {
       withLock.service.startMove(
         {
           parent: withLock.targetParent,
-          confirmTarget: join(withLock.targetParent, "superPM"),
+          confirmTarget: join(withLock.targetParent, "superPM-workbench"),
         },
         1,
       ),
@@ -477,7 +478,7 @@ describe("启动数据迁移", () => {
       withUpdate.service.startMove(
         {
           parent: withUpdate.targetParent,
-          confirmTarget: join(withUpdate.targetParent, "superPM"),
+          confirmTarget: join(withUpdate.targetParent, "superPM-workbench"),
         },
         1,
       ),
@@ -495,7 +496,7 @@ describe("启动数据迁移", () => {
         withMcp.service.startMove(
           {
             parent: withMcp.targetParent,
-            confirmTarget: join(withMcp.targetParent, "superPM"),
+            confirmTarget: join(withMcp.targetParent, "superPM-workbench"),
           },
           1,
         ),
@@ -511,7 +512,7 @@ describe("启动数据迁移", () => {
       dev.service.startMove(
         {
           parent: dev.targetParent,
-          confirmTarget: join(dev.targetParent, "superPM"),
+          confirmTarget: join(dev.targetParent, "superPM-workbench"),
         },
         1,
       ),
@@ -529,7 +530,7 @@ describe("启动数据迁移", () => {
     });
     await expect(
       service.startMove(
-        { parent: targetParent, confirmTarget: join(targetParent, "superPM") },
+        { parent: targetParent, confirmTarget: join(targetParent, "superPM-workbench") },
         1,
       ),
     ).rejects.toMatchObject({
@@ -703,10 +704,10 @@ describe("旧数据清理", () => {
   });
 });
 
-describe("数据根接口", () => {
+mysqlDescribe("数据根接口", () => {
   async function createTestApp(options: SetupOptions = {}) {
     const seeded = setup(options);
-    const { createApp } = await import("../src/app");
+    const { createApp } = await import("./mysql-legacy-helper.js");
     const app = await createApp({
       databasePath: seeded.databasePath,
       workspacePath: seeded.workspacePath,
@@ -737,7 +738,7 @@ describe("数据根接口", () => {
 
   it("未登录访问数据根接口返回 401", async () => {
     const seeded = setup();
-    const { createApp } = await import("../src/app");
+    const { createApp } = await import("./mysql-legacy-helper.js");
     const app = await createApp({
       databasePath: seeded.databasePath,
       workspacePath: seeded.workspacePath,
@@ -788,7 +789,7 @@ describe("数据根接口", () => {
     });
     expect(ok.statusCode).toBe(200);
     expect(ok.json()).toMatchObject({
-      targetHome: join(targetParent, "superPM"),
+      targetHome: join(targetParent, "superPM-workbench"),
       blockedReasons: [],
     });
 
@@ -822,13 +823,13 @@ describe("数据根接口", () => {
       url: "/api/system/home/move",
       payload: {
         parent: targetParent,
-        confirmTarget: join(targetParent, "superPM"),
+        confirmTarget: join(targetParent, "superPM-workbench"),
       },
     });
     expect(accepted.statusCode).toBe(202);
     expect(accepted.json()).toMatchObject({
       status: "started",
-      targetHome: join(targetParent, "superPM"),
+      targetHome: join(targetParent, "superPM-workbench"),
     });
     expect(launchHelper).toHaveBeenCalledTimes(1);
 
@@ -837,7 +838,7 @@ describe("数据根接口", () => {
       url: "/api/system/home/move",
       payload: {
         parent: targetParent,
-        confirmTarget: join(targetParent, "superPM"),
+        confirmTarget: join(targetParent, "superPM-workbench"),
       },
     });
     expect(conflict.statusCode).toBe(409);

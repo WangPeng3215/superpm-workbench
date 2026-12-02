@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "../db/database.js";
 import {
   artifactMemoryName,
   isProtectedArtifactPath,
@@ -57,21 +57,23 @@ export class RequirementDirectoryResolver {
   ) {}
 
   /** 需求行（仅取命名所需字段）；不存在时抛 404 */
-  private requirementRow(requirementId: number) {
-    assertRequirementAccess(this.db, requirementId, "read");
-    const row = this.db
+  private async requirementRow(requirementId: number) {
+    await assertRequirementAccess(this.db, requirementId, "read");
+    const row = (await this.db
       .prepare("SELECT id, requirement_no, name FROM requirements WHERE id=?")
-      .get(requirementId) as
+      .get(requirementId)) as
       { id: number; requirement_no: string; name: string } | undefined;
     if (!row) throw new DomainError("NOT_FOUND", "需求不存在", 404);
     return row;
   }
 
-  row(requirementId: number): RequirementDirectoryRow | undefined {
-    assertRequirementAccess(this.db, requirementId, "read");
-    return this.db
+  async row(
+    requirementId: number,
+  ): Promise<Awaited<RequirementDirectoryRow | undefined>> {
+    await assertRequirementAccess(this.db, requirementId, "read");
+    return (await this.db
       .prepare("SELECT * FROM requirement_directories WHERE requirement_id=?")
-      .get(requirementId) as RequirementDirectoryRow | undefined;
+      .get(requirementId)) as RequirementDirectoryRow | undefined;
   }
 
   /**
@@ -79,14 +81,14 @@ export class RequirementDirectoryResolver {
    * 存量数字目录（requirements/{id}）在首次解析时被「收养」：整体重命名到可读名，
    * 文件随目录一起迁移，随后改写 requirement_files 中记录的相对路径。
    */
-  ensureMapping(
+  async ensureMapping(
     requirementId: number,
     action: RequirementAction = "edit",
-  ): RequirementDirectoryRow {
-    assertRequirementAccess(this.db, requirementId, action);
-    const existing = this.row(requirementId);
+  ): Promise<Awaited<RequirementDirectoryRow>> {
+    await assertRequirementAccess(this.db, requirementId, action);
+    const existing = await this.row(requirementId);
     if (existing) return existing;
-    const requirement = this.requirementRow(requirementId);
+    const requirement = await this.requirementRow(requirementId);
     const directoryName = requirementDirectoryName(
       requirement.requirement_no,
       requirement.name,
@@ -97,11 +99,11 @@ export class RequirementDirectoryResolver {
     const legacyAbs = join(rootAbs, "requirements", String(requirementId));
     const now = new Date().toISOString();
     // 该路径若已被其他需求占用，必须停止（不得覆盖他人目录）
-    const claimed = this.db
+    const claimed = (await this.db
       .prepare(
         "SELECT requirement_id FROM requirement_directories WHERE relative_path=? AND requirement_id != ?",
       )
-      .get(relativePath, requirementId) as
+      .get(relativePath, requirementId)) as
       { requirement_id: number } | undefined;
     if (claimed)
       throw new DomainError(
@@ -116,27 +118,27 @@ export class RequirementDirectoryResolver {
       renameSync(legacyAbs, targetAbs);
       adoptedFrom = `requirements/${requirementId}`;
     }
-    this.db
+    await this.db
       .prepare(
         "INSERT INTO requirement_directories(requirement_id, directory_name, relative_path, status, created_at, updated_at) VALUES (?, ?, ?, 'pending', ?, ?)",
       )
       .run(requirementId, directoryName, relativePath, now, now);
-    if (adoptedFrom) this.rewriteFilePaths(adoptedFrom, relativePath);
-    return this.row(requirementId)!;
+    if (adoptedFrom) await this.rewriteFilePaths(adoptedFrom, relativePath);
+    return (await this.row(requirementId))!;
   }
 
   // 收养改名后同步 requirement_files 中已入库的绝对相对路径（未回填的行保持 NULL，按需惰性推导）
-  private rewriteFilePaths(oldPrefix: string, newPrefix: string) {
-    const rows = this.db
+  private async rewriteFilePaths(oldPrefix: string, newPrefix: string) {
+    const rows = (await this.db
       .prepare(
         "SELECT id, relative_path FROM requirement_files WHERE relative_path LIKE ?",
       )
-      .all(`${oldPrefix}/%`) as { id: number; relative_path: string }[];
+      .all(`${oldPrefix}/%`)) as { id: number; relative_path: string }[];
     const update = this.db.prepare(
       "UPDATE requirement_files SET relative_path=? WHERE id=?",
     );
     for (const row of rows)
-      update.run(
+      await update.run(
         `${newPrefix}/${row.relative_path.slice(oldPrefix.length + 1)}`,
         row.id,
       );
@@ -146,12 +148,12 @@ export class RequirementDirectoryResolver {
    * 只读路径解析（MCP 只读工具使用）：不补目录映射、不收养旧目录、不落盘。
    * 返回 null 表示需求目录尚未初始化；非法段、越界与符号链接仍然抛 INVALID_PATH。
    */
-  tryResolveReadOnly(
+  async tryResolveReadOnly(
     requirementId: number,
     relativePath: string,
-  ): string | null {
-    this.requirementRow(requirementId);
-    const mapping = this.row(requirementId);
+  ): Promise<Awaited<string | null>> {
+    await this.requirementRow(requirementId);
+    const mapping = await this.row(requirementId);
     const rootAbs = existsSync(this.root) ? realpathSync(this.root) : this.root;
     let segments: string[];
     if (mapping) {
@@ -183,8 +185,11 @@ export class RequirementDirectoryResolver {
   }
 
   /** 只读解析；目录尚未初始化时抛 NOT_FOUND，而不是隐式初始化 */
-  resolveReadOnly(requirementId: number, relativePath: string): string {
-    const path = this.tryResolveReadOnly(requirementId, relativePath);
+  async resolveReadOnly(
+    requirementId: number,
+    relativePath: string,
+  ): Promise<Awaited<string>> {
+    const path = await this.tryResolveReadOnly(requirementId, relativePath);
     if (!path)
       throw new DomainError(
         "NOT_FOUND",
@@ -198,10 +203,12 @@ export class RequirementDirectoryResolver {
    * 只读工作区状态：与 state() 返回同构，但不会补建目录映射。
    * 未初始化时返回 status="pending" 且 directoryExists=false。
    */
-  stateReadOnly(requirementId: number): RequirementWorkspaceState {
-    this.requirementRow(requirementId);
-    const mapping = this.row(requirementId);
-    const rootAbs = this.tryResolveReadOnly(requirementId, "");
+  async stateReadOnly(
+    requirementId: number,
+  ): Promise<Awaited<RequirementWorkspaceState>> {
+    await this.requirementRow(requirementId);
+    const mapping = await this.row(requirementId);
+    const rootAbs = await this.tryResolveReadOnly(requirementId, "");
     const directoryExists = rootAbs !== null && existsSync(rootAbs);
     const missingResources: string[] = [];
     if (directoryExists && rootAbs) {
@@ -226,16 +233,16 @@ export class RequirementDirectoryResolver {
   }
 
   /** 需求目录相对工作区根的路径（正斜杠分隔），如 requirements/REQ-0001 名称 */
-  relativeRoot(
+  async relativeRoot(
     requirementId: number,
     action: RequirementAction = "edit",
-  ): string {
-    return this.ensureMapping(requirementId, action).relative_path;
+  ): Promise<Awaited<string>> {
+    return (await this.ensureMapping(requirementId, action)).relative_path;
   }
 
   /** 需求根目录的绝对路径（要求已存在） */
-  absoluteRoot(requirementId: number): string {
-    const path = this.resolve(requirementId, "", false);
+  async absoluteRoot(requirementId: number): Promise<Awaited<string>> {
+    const path = await this.resolve(requirementId, "", false);
     if (!existsSync(path))
       throw new DomainError("NOT_FOUND", "需求目录不存在，请重新初始化", 404);
     return path;
@@ -245,16 +252,18 @@ export class RequirementDirectoryResolver {
    * 逐级解析需求内相对路径：拒绝越界、非法段与符号链接。
    * create=false 时不落盘建目录（用于"目标必须不存在"或只读解析）。
    */
-  resolve(
+  async resolve(
     requirementId: number,
     relativePath: string,
     create: boolean,
     action: RequirementAction = "edit",
-  ): string {
-    if (!create) return this.resolveReadOnly(requirementId, relativePath);
-    assertRequirementAccess(this.db, requirementId, action);
+  ): Promise<Awaited<string>> {
+    if (!create) return await this.resolveReadOnly(requirementId, relativePath);
+    await assertRequirementAccess(this.db, requirementId, action);
     const rootAbs = realpathSync(this.root);
-    const segments = this.relativeRoot(requirementId, action).split("/");
+    const segments = (await this.relativeRoot(requirementId, action)).split(
+      "/",
+    );
     if (relativePath) {
       for (const segment of relativePath.split("/")) {
         if (!segment || segment === "." || segment === "..")
@@ -280,13 +289,18 @@ export class RequirementDirectoryResolver {
   }
 
   /** 初始化状态 + 磁盘比对（缺失的系统级资源与默认目录名） */
-  state(requirementId: number): RequirementWorkspaceState {
-    if (assertRequirementAccess(this.db, requirementId).project_id === null)
-      this.ensureMapping(requirementId);
-    return this.stateReadOnly(requirementId);
+  async state(
+    requirementId: number,
+  ): Promise<Awaited<RequirementWorkspaceState>> {
+    if (
+      (await assertRequirementAccess(this.db, requirementId)).project_id ===
+      null
+    )
+      await this.ensureMapping(requirementId);
+    return await this.stateReadOnly(requirementId);
   }
 
-  private markStatus(
+  private async markStatus(
     requirementId: number,
     status: RequirementWorkspaceStatus,
     extra: {
@@ -295,7 +309,7 @@ export class RequirementDirectoryResolver {
       initializedAt?: string | null;
     } = {},
   ) {
-    this.db
+    await this.db
       .prepare(
         "UPDATE requirement_directories SET status=?, failure_stage=?, failure_reason=?, initialized_at=COALESCE(?, initialized_at), updated_at=? WHERE requirement_id=?",
       )
@@ -313,14 +327,16 @@ export class RequirementDirectoryResolver {
    * 初始化需求物理目录与默认资源（文档 §12.5）。幂等：
    * 已存在的文件/目录一律不覆盖、不重建；失败时记录阶段与原因并保持非 completed 状态。
    */
-  initialize(requirementId: number): RequirementWorkspaceState {
-    assertRequirementAccess(this.db, requirementId, "edit");
-    const requirement = this.requirementRow(requirementId);
+  async initialize(
+    requirementId: number,
+  ): Promise<Awaited<RequirementWorkspaceState>> {
+    await assertRequirementAccess(this.db, requirementId, "edit");
+    const requirement = await this.requirementRow(requirementId);
     let stage: RequirementWorkspaceStage = "resolve";
     try {
-      const mapping = this.ensureMapping(requirementId);
+      const mapping = await this.ensureMapping(requirementId);
       stage = "create-directory";
-      const rootAbs = this.resolve(requirementId, "", true);
+      const rootAbs = await this.resolve(requirementId, "", true);
       stage = "memory";
       const memoryAbs = join(rootAbs, artifactMemoryName);
       // 仅当不存在时创建，且用 wx 兜底：初始化重试不得覆盖用户已编辑的内容
@@ -335,15 +351,15 @@ export class RequirementDirectoryResolver {
         if (!existsSync(abs)) mkdirSync(abs);
       }
       stage = "index";
-      this.db
+      await this.db
         .prepare(
           "UPDATE requirement_directories SET status='completed', failure_stage=NULL, failure_reason=NULL, initialized_at=?, updated_at=? WHERE requirement_id=?",
         )
         .run(new Date().toISOString(), new Date().toISOString(), requirementId);
-      return this.state(requirementId);
+      return await this.state(requirementId);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      this.markStatus(requirementId, "failed", { stage, reason });
+      await this.markStatus(requirementId, "failed", { stage, reason });
       throw new DomainError(
         "WORKSPACE_INIT_FAILED",
         `需求目录初始化在「${stage}」阶段失败：${reason}`,
@@ -356,11 +372,13 @@ export class RequirementDirectoryResolver {
    * 修复默认结构（文档 §12.1）：仅在用户显式触发时补建缺失的默认目录与需求记忆，
    * 普通刷新不会重新创建用户主动删除的目录。
    */
-  repair(requirementId: number): RequirementWorkspaceState {
-    assertRequirementAccess(this.db, requirementId, "edit");
-    const requirement = this.requirementRow(requirementId);
-    this.ensureMapping(requirementId);
-    const rootAbs = this.resolve(requirementId, "", true);
+  async repair(
+    requirementId: number,
+  ): Promise<Awaited<RequirementWorkspaceState>> {
+    await assertRequirementAccess(this.db, requirementId, "edit");
+    const requirement = await this.requirementRow(requirementId);
+    await this.ensureMapping(requirementId);
+    const rootAbs = await this.resolve(requirementId, "", true);
     const memoryAbs = join(rootAbs, artifactMemoryName);
     if (!existsSync(memoryAbs))
       writeFileSync(memoryAbs, requirementMemoryTemplate(requirement.name), {
@@ -371,16 +389,16 @@ export class RequirementDirectoryResolver {
       const abs = join(rootAbs, folder);
       if (!existsSync(abs)) mkdirSync(abs);
     }
-    this.markStatus(requirementId, "completed", {
+    await this.markStatus(requirementId, "completed", {
       initializedAt: new Date().toISOString(),
     });
-    return this.state(requirementId);
+    return await this.state(requirementId);
   }
 
-  /** 磁盘上需求根目录的直接子项名（供外部修改识别） */ listRootEntries(
+  /** 磁盘上需求根目录的直接子项名（供外部修改识别） */ async listRootEntries(
     requirementId: number,
-  ): string[] {
-    const rootAbs = this.resolve(requirementId, "", false);
+  ): Promise<Awaited<string[]>> {
+    const rootAbs = await this.resolve(requirementId, "", false);
     if (!existsSync(rootAbs)) return [];
     return readdirSync(rootAbs, { withFileTypes: true })
       .filter((entry) => !entry.isSymbolicLink())

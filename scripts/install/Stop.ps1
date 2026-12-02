@@ -8,6 +8,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$script:ProductDirectory = 'superPM-workbench'
+$script:ProductIdentity = $null
 
 try {
   [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
@@ -34,6 +36,62 @@ function Read-JsonFile([string]$path) {
   return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json)
 }
 
+function Test-ProductIdentity($candidate) {
+  return ($candidate -and
+    [string]$candidate.name -ceq $script:ProductIdentity.name -and
+    [string]$candidate.edition -ceq $script:ProductIdentity.edition -and
+    [string]$candidate.databaseEngine -ceq $script:ProductIdentity.databaseEngine)
+}
+
+$productManifestPath = Join-Path $PSScriptRoot 'app\package.json'
+if (Test-Path -LiteralPath $productManifestPath) {
+  try {
+    $productManifest = Read-JsonFile $productManifestPath
+  } catch {
+    Stop-Fail '安装包产品身份无法读取，请重新下载对应版本的完整包。'
+  }
+  if ($productManifest.edition) {
+    if ($productManifest.edition -ceq 'lite') {
+      $script:ProductDirectory = 'superPM-workbench-lite'
+      $script:ProductIdentity = @{ name = 'superpm-workbench-lite'; edition = 'lite'; databaseEngine = 'sqlite' }
+    } elseif ($productManifest.edition -ceq 'full') {
+      $script:ProductIdentity = @{ name = 'superpm-workbench'; edition = 'full'; databaseEngine = 'mysql' }
+    } else {
+      Stop-Fail '安装包产品身份不一致，请重新下载对应版本的完整包。'
+    }
+    if (-not (Test-ProductIdentity $productManifest)) {
+      Stop-Fail '安装包产品身份不一致，请重新下载对应版本的完整包。'
+    }
+    try {
+      $installed = Read-JsonFile (Join-Path $PSScriptRoot 'install.json')
+    } catch {
+      Stop-Fail '安装目录与程序产品身份无法确认，请重新下载对应版本的完整包。'
+    }
+    if (-not (Test-ProductIdentity $installed)) {
+      Stop-Fail '安装目录与程序产品身份不一致，不能混装完整版和个人版。'
+    }
+  } else {
+    $script:ProductDirectory = 'superPM'
+  }
+}
+
+function Assert-ProductDataRoot([string]$homePath) {
+  if (-not $script:ProductIdentity) { return }
+  $markerPath = Join-Path $homePath '.superpm-product.json'
+  if (-not (Test-Path -LiteralPath $markerPath)) {
+    if (-not (Test-Path -LiteralPath $homePath)) { return }
+    Stop-Fail "数据根产品身份标记缺失，不能停止旧版或其他产品的数据根：$homePath"
+  }
+  try {
+    $marker = Read-JsonFile $markerPath
+  } catch {
+    Stop-Fail "数据根产品身份标记无法解析：$markerPath"
+  }
+  if (-not (Test-ProductIdentity $marker)) {
+    Stop-Fail "数据根产品身份与当前安装不一致，已拒绝停止服务：$homePath"
+  }
+}
+
 function Resolve-AbsolutePath([string]$path, [string]$label) {
   $trimmed = $path.Trim()
   if (-not [IO.Path]::IsPathRooted($trimmed)) {
@@ -54,7 +112,7 @@ function Resolve-ConfigDir {
   if (-not $appData) {
     $appData = [Environment]::GetFolderPath('ApplicationData')
   }
-  return Join-Path $appData 'superPM'
+  return Join-Path $appData $script:ProductDirectory
 }
 
 function Resolve-DataRoot {
@@ -92,7 +150,7 @@ function Resolve-DataRoot {
     $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
   }
   return @{
-    Home = Join-Path $localAppData 'superPM'
+    Home = Join-Path $localAppData $script:ProductDirectory
     ConfigDir = $configDir
   }
 }
@@ -169,6 +227,7 @@ $resolution = Resolve-DataRoot
 $homePath = $resolution.Home
 $configDir = $resolution.ConfigDir
 
+Assert-ProductDataRoot $homePath
 Test-UpdateLock $homePath
 Test-OperationLock $configDir
 
@@ -210,6 +269,12 @@ try {
   $health = Invoke-RestMethod -Uri "$baseUrl/api/health" -Method Get -TimeoutSec 2 -ErrorAction Stop
 } catch {
   $health = $null
+}
+
+if ($health -and $script:ProductIdentity -and
+    ([string]$health.edition -cne $script:ProductIdentity.edition -or
+     [string]$health.databaseEngine -cne $script:ProductIdentity.databaseEngine)) {
+  Stop-Fail '健康检查产品身份与当前安装不一致，已拒绝停止服务（-Force 不会绕过此检查）。'
 }
 
 $failure = $null
@@ -263,7 +328,10 @@ try {
   $processInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $serverPid" -ErrorAction Stop
   $commandLine = ''
   if ($processInfo) { $commandLine = [string]$processInfo.CommandLine }
-  if ($commandLine -match 'apps[\\/]server[\\/]dist[\\/]index\.js') {
+  $expectedEntry = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'app\apps\server\dist\index.js'))
+  $entryPattern = [regex]::Escape($expectedEntry)
+  $commandPattern = '^\s*(?:"[^"]*"|\S+)\s+(?:"' + $entryPattern + '"|' + $entryPattern + ')(?:\s|$)'
+  if ($commandLine.Replace('/', '\') -match $commandPattern) {
     $looksLikeServer = $true
   }
 } catch {
@@ -271,13 +339,14 @@ try {
 }
 
 if (-not $looksLikeServer) {
-  Write-Host "[superpm] 无法确认 PID $serverPid 是 superPM 服务进程，已跳过强制结束，避免误杀其他程序。"
+  Write-Host "[superpm] 无法确认 PID $serverPid 属于当前安装目录的 superPM 服务，已跳过强制结束。"
   Write-Host "[superpm] 请手动检查该进程；确认服务已退出后，可删除状态文件 $statePath。"
   exit 1
 }
 
 Write-Host "[superpm] 正在强制结束服务进程树（PID $serverPid）…"
-& taskkill.exe /PID $serverPid /T /F | Out-Null
+$taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+& $taskkill /PID $serverPid /T /F | Out-Null
 $taskkillCode = $LASTEXITCODE
 $deadline = (Get-Date).AddSeconds(5)
 while ((Get-Date) -lt $deadline) {

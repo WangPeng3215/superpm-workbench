@@ -5,7 +5,7 @@ import {
   stages,
   type RequirementReferenceState,
 } from "@superpm/shared";
-import type Database from "better-sqlite3";
+import type Database from "../db/database.js";
 import { RequirementsRepository } from "../repositories/requirements.js";
 import type { RequirementDirectoryResolver } from "./requirement-directory.js";
 import { assertRequirementAccess } from "./requirement-access.js";
@@ -29,33 +29,33 @@ export class RequirementService {
   ) {
     this.repo = new RequirementsRepository(ormDb ?? db);
   }
-  create(input: unknown) {
+  async create(input: unknown) {
     const data = requirementCreateSchema.parse(input);
-    return this.transaction(() => {
-      this.checkParent(data.parentId);
+    return await this.transaction(async () => {
+      await this.checkParent(data.parentId);
       if (data.parentId !== null) {
-        const parent = this.get(data.parentId);
+        const parent = await this.get(data.parentId);
         if (data.projectId !== null && data.projectId !== parent.projectId)
           throw new DomainError("CONFLICT", "主子需求必须属于同一项目", 409);
         data.projectId = parent.projectId;
-        assertRequirementAccess(this.db, parent.id, "edit");
+        await assertRequirementAccess(this.db, parent.id, "edit");
       }
       if (data.projectId !== null) {
-        const { project } = assertProjectAccess(
+        const { project } = await assertProjectAccess(
           this.db,
           data.projectId,
           "requirements",
         );
         data.assigneeUserId ??= project.product_owner_user_id;
       }
-      this.checkResponsibilities(
+      await this.checkResponsibilities(
         data.projectId,
         data.assigneeUserId,
         data.developerUserId,
       );
-      const item = this.repo.insert(data);
-      this.repo.audit(item.id, "create", data);
-      this.projectEvent(item.projectId, "requirement_created", item.id);
+      const item = await this.repo.insert(data);
+      await this.repo.audit(item.id, "create", data);
+      await this.projectEvent(item.projectId, "requirement_created", item.id);
       return item;
     });
   }
@@ -64,36 +64,38 @@ export class RequirementService {
    * 目录初始化沿用既有补偿语义——失败不阻断建需，状态落库为 failed 供前端重试。
    * 返回 workspaceReady 便于调用方提示「目录待修复」。
    */
-  createWithWorkspace(input: unknown): {
-    requirement: ReturnType<RequirementService["create"]>;
-    workspaceReady: boolean;
-    workspaceError: unknown;
-  } {
-    const requirement = this.create(input);
+  async createWithWorkspace(input: unknown): Promise<
+    Awaited<{
+      requirement: Awaited<ReturnType<RequirementService["create"]>>;
+      workspaceReady: boolean;
+      workspaceError: unknown;
+    }>
+  > {
+    const requirement = await this.create(input);
     if (!this.directories)
       return { requirement, workspaceReady: true, workspaceError: null };
     try {
-      this.directories.initialize(requirement.id);
+      await this.directories.initialize(requirement.id);
       return { requirement, workspaceReady: true, workspaceError: null };
     } catch (error) {
       return { requirement, workspaceReady: false, workspaceError: error };
     }
   }
-  get(id: number) {
-    assertRequirementAccess(this.db, id);
-    const item = this.repo.get(id);
+  async get(id: number) {
+    await assertRequirementAccess(this.db, id);
+    const item = await this.repo.get(id);
     if (!item) throw new DomainError("NOT_FOUND", "需求不存在", 404);
     return item;
   }
-  list(input: unknown) {
-    return this.repo.list(requirementListSchema.parse(input));
+  async list(input: unknown) {
+    return await this.repo.list(requirementListSchema.parse(input));
   }
-  update(id: number, input: unknown) {
+  async update(id: number, input: unknown) {
     const parsed = requirementUpdateSchema.parse(input);
     const { stageNote, expectedVersion, ...patch } = parsed;
-    return this.transaction(() => {
-      const existing = this.get(id);
-      assertRequirementAccess(this.db, id, "edit");
+    return await this.transaction(async () => {
+      const existing = await this.get(id);
+      await assertRequirementAccess(this.db, id, "edit");
       if (existing.projectId !== null || expectedVersion !== undefined)
         assertProjectVersion(existing.version, expectedVersion, existing);
       if (
@@ -109,13 +111,14 @@ export class RequirementService {
           400,
           { field: "stageNote" },
         );
-      if (patch.parentId !== undefined) this.checkParent(patch.parentId, id);
+      if (patch.parentId !== undefined)
+        await this.checkParent(patch.parentId, id);
       if (
         patch.parentId != null &&
-        this.get(patch.parentId).projectId !== existing.projectId
+        (await this.get(patch.parentId)).projectId !== existing.projectId
       )
         throw new DomainError("CONFLICT", "主子需求必须属于同一项目", 409);
-      this.checkResponsibilities(
+      await this.checkResponsibilities(
         existing.projectId,
         patch.assigneeUserId === undefined
           ? existing.assigneeUserId
@@ -124,50 +127,52 @@ export class RequirementService {
           ? existing.developerUserId
           : patch.developerUserId,
       );
-      const updated = this.repo.update(id, patch, expectedVersion);
+      const updated = await this.repo.update(id, patch, expectedVersion);
       if (!updated) throw new DomainError("NOT_FOUND", "需求不存在", 404);
       if (patch.currentStage && patch.currentStage !== existing.currentStage) {
-        this.repo.addHistory({
+        await this.repo.addHistory({
           requirementId: id,
           fromStage: existing.currentStage,
           toStage: patch.currentStage,
-          actor: this.actorName(),
+          actor: await this.actorName(),
           note: stageNote ?? "",
           createdAt: new Date().toISOString(),
         });
       }
-      this.repo.audit(id, "update", parsed);
-      this.projectEvent(existing.projectId, "requirement_updated", id);
+      await this.repo.audit(id, "update", parsed);
+      await this.projectEvent(existing.projectId, "requirement_updated", id);
       return updated;
     });
   }
-  remove(id: number, expectedVersion?: number) {
-    this.transaction(() => {
-      const existing = this.get(id);
-      assertRequirementAccess(this.db, id, "edit");
+  async remove(id: number, expectedVersion?: number) {
+    await this.transaction(async () => {
+      const existing = await this.get(id);
+      await assertRequirementAccess(this.db, id, "edit");
       if (existing.projectId !== null || expectedVersion !== undefined)
         assertProjectVersion(existing.version, expectedVersion, existing);
-      if (this.repo.children(id).length)
+      if ((await this.repo.children(id)).length)
         throw new DomainError("CONFLICT", "存在有效子需求，无法删除", 409);
-      this.repo.softDelete(id, expectedVersion);
+      await this.repo.softDelete(id, expectedVersion);
       // 需求为软删除，外键级联不会触发；会议关联必须显式清理，避免留下悬空记录。
-      this.db
+      await this.db
         .prepare("DELETE FROM meeting_requirements WHERE requirement_id = ?")
         .run(id);
       // 优化点关联同样显式清理：保留优化点原始内容与「已转正式需求」状态，
       // 只断开关联并标记失效，允许用户在优化点详情中重新转换。
-      this.db
+      await this.db
         .prepare(
           "UPDATE optimization_points SET requirement_id = NULL, updated_at = ? WHERE requirement_id = ?",
         )
         .run(new Date().toISOString(), id);
-      this.repo.audit(id, "delete", {});
-      this.projectEvent(existing.projectId, "requirement_deleted", id);
+      await this.repo.audit(id, "delete", {});
+      await this.projectEvent(existing.projectId, "requirement_deleted", id);
     });
   }
-  references(ids: number[]): RequirementReferenceState[] {
+  async references(
+    ids: number[],
+  ): Promise<Awaited<RequirementReferenceState[]>> {
     if (!ids.length) return [];
-    const rows = this.repo.references(ids);
+    const rows = await this.repo.references(ids);
     const byId = new Map(rows.map((row) => [row.id, row]));
     return ids.map((id) => {
       const row = byId.get(id);
@@ -181,25 +186,27 @@ export class RequirementService {
         : { id, requirementNo: null, name: null, exists: false };
     });
   }
-  history(id: number) {
-    this.get(id);
-    return this.repo.history(id);
+  async history(id: number) {
+    await this.get(id);
+    return await this.repo.history(id);
   }
-  relations(id: number) {
-    const item = this.get(id);
+  async relations(id: number) {
+    const item = await this.get(id);
     return {
       parent:
-        item.parentId === null ? null : (this.repo.get(item.parentId) ?? null),
-      children: this.repo.children(id),
+        item.parentId === null
+          ? null
+          : ((await this.repo.get(item.parentId)) ?? null),
+      children: await this.repo.children(id),
     };
   }
-  private checkParent(parentId: number | null, id?: number) {
+  private async checkParent(parentId: number | null, id?: number) {
     if (parentId === null) return;
-    const parent = this.get(parentId);
+    const parent = await this.get(parentId);
     if (
       parent.parentId !== null ||
       parent.id === id ||
-      (id && this.repo.children(id).length)
+      (id && (await this.repo.children(id)).length)
     ) {
       throw new DomainError(
         "CONFLICT",
@@ -208,15 +215,15 @@ export class RequirementService {
       );
     }
   }
-  private actorName() {
+  private async actorName() {
     const userId = currentUserScope()?.userId;
     if (!userId) return "system";
-    const user = this.db
+    const user = (await this.db
       .prepare("SELECT display_name,username FROM users WHERE id=?")
-      .get(userId) as { display_name: string; username: string } | undefined;
+      .get(userId)) as { display_name: string; username: string } | undefined;
     return user?.display_name || user?.username || "unknown";
   }
-  private checkResponsibilities(
+  private async checkResponsibilities(
     projectId: number | null,
     assignee: number | null,
     developer: number | null,
@@ -227,7 +234,7 @@ export class RequirementService {
         if (userId !== currentUserScope()?.userId)
           throw new DomainError("CONFLICT", "私人需求不能分配给其他账号", 409);
       } else if (
-        !projectRolesFor(this.db, projectId, userId).some(
+        !(await projectRolesFor(this.db, projectId, userId)).some(
           (role) => role !== "viewer",
         )
       )
@@ -238,13 +245,13 @@ export class RequirementService {
         );
     }
   }
-  private projectEvent(
+  private async projectEvent(
     projectId: number | null,
     action: string,
     requirementId: number,
   ) {
     if (projectId === null) return;
-    this.db
+    await this.db
       .prepare(
         "INSERT INTO project_events(project_id,action,actor_user_id,actor_name_snapshot,payload,created_at) VALUES (?,?,?,?,?,?)",
       )
@@ -252,12 +259,12 @@ export class RequirementService {
         projectId,
         action,
         currentUserScope()?.userId ?? null,
-        this.actorName(),
+        await this.actorName(),
         JSON.stringify({ requirementId }),
         new Date().toISOString(),
       );
   }
-  private transaction<T>(fn: () => T) {
-    return this.db.transaction(fn).immediate();
+  private async transaction<T>(fn: () => T | Promise<T>) {
+    return await this.db.transaction(fn).immediate();
   }
 }

@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -80,6 +81,31 @@ async function main() {
   };
 
   const appManifest = readJson(join(install, "app", "package.json"));
+  const installManifest = readJson(join(install, "install.json"));
+  const lite = appManifest.edition === "lite";
+  if (
+    !["full", "lite"].includes(appManifest.edition) ||
+    appManifest.name !==
+      (lite ? "superpm-workbench-lite" : "superpm-workbench") ||
+    appManifest.databaseEngine !== (lite ? "sqlite" : "mysql")
+  )
+    throw new Error("发布包产品身份无效");
+  if (
+    installManifest.name !== appManifest.name ||
+    installManifest.edition !== appManifest.edition ||
+    installManifest.databaseEngine !== appManifest.databaseEngine
+  )
+    throw new Error("安装与程序产品身份不一致");
+  if (
+    !lite &&
+    !process.env.SUPERPM_DATABASE_URL &&
+    !process.env.SUPERPM_MYSQL_DATABASE
+  )
+    throw new Error(
+      "MySQL Full 包运行冒烟必须提供隔离数据库连接；无数据库时请显式使用构建参数 --no-smoke，并另行执行真实 MySQL 验证。",
+    );
+  report.edition = appManifest.edition;
+  report.databaseEngine = appManifest.databaseEngine;
   const node = join(install, "runtime", "node.exe");
   const launcher = join(install, "bin", "launcher.mjs");
   const stopCmd = join(install, "Stop.cmd");
@@ -95,6 +121,20 @@ async function main() {
     join(install, "Stop.ps1"),
     join(install, "app", "apps", "web", "dist", "index.html"),
     join(install, "app", "node_modules", "better-sqlite3", "package.json"),
+    join(install, "app", "apps", "server", lite ? "drizzle" : "drizzle-mysql"),
+    ...(!lite
+      ? [
+          join(
+            install,
+            "app",
+            "apps",
+            "server",
+            "dist",
+            "server-backup-cli.js",
+          ),
+          join(install, "app", "apps", "server", "drizzle"),
+        ]
+      : []),
   ])
     if (!existsSync(path)) throw new Error(`安装包缺少文件：${path}`);
 
@@ -106,6 +146,11 @@ async function main() {
     SUPERPM_CONFIG_DIR: join(home, "config"),
     SUPERPM_INSTALL_ROOT: install,
     SUPERPM_LEGACY_ROOT: install,
+    SUPERPM_EDITION: appManifest.edition,
+    SUPERPM_MODE: lite ? "local" : "server",
+    // 临时安装包冒烟只使用临时身份，绝不继承日常个人账号。
+    SUPERPM_ADMIN_USERNAME: "smoke_admin",
+    SUPERPM_ADMIN_PASSWORD: "superpm-smoke-2026-only",
     PORT: String(port),
   };
   const launcherProcess = spawn(node, [launcher], {
@@ -140,6 +185,11 @@ async function main() {
         `服务版本 ${health.version} 与安装包 ${appManifest.version} 不一致`,
       );
     if (health.database !== "ok") throw new Error("健康检查数据库状态异常");
+    if (
+      health.edition !== appManifest.edition ||
+      health.databaseEngine !== appManifest.databaseEngine
+    )
+      throw new Error("服务与安装包产品身份不一致");
     step("launcher-health", {
       version: health.version,
       schema: health.schemaVersion,
@@ -223,52 +273,54 @@ async function main() {
       throw new Error(`更新锁未阻止 MCP 启动（exit ${blockedCode}）`);
     step("update-lock-refusal", { exitCode: blockedCode });
 
-    const backup = spawn(
-      node,
-      [
-        join(install, "app", "apps", "server", "dist", "backup-cli.js"),
-        "create",
-        "--reason",
-        "smoke",
-        "--json",
-      ],
-      {
-        env: mcpEnv,
-        cwd: join(install, "app"),
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-      },
-    );
-    let backupOut = "";
-    let backupErr = "";
-    backup.stdout.on("data", (chunk) => (backupOut += chunk));
-    backup.stderr.on("data", (chunk) => (backupErr += chunk));
-    const backupCode = await waitExit(backup, 60000);
-    if (backupCode !== 0)
-      throw new Error(`备份命令失败：${backupErr || backupOut}`);
-    const backupResult = JSON.parse(backupOut.trim().split("\n").pop());
-    if (!backupResult.ok) throw new Error("备份未返回成功结果");
-    const verify = spawn(
-      node,
-      [
-        join(install, "app", "apps", "server", "dist", "backup-cli.js"),
-        "verify",
-        backupResult.backup.id,
-        "--json",
-      ],
-      {
-        env: mcpEnv,
-        cwd: join(install, "app"),
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-      },
-    );
-    let verifyOut = "";
-    verify.stdout.on("data", (chunk) => (verifyOut += chunk));
-    const verifyCode = await waitExit(verify, 60000);
-    if (verifyCode !== 0 || !JSON.parse(verifyOut.trim()).ok)
-      throw new Error("备份校验失败");
-    step("backup", { id: backupResult.backup.id });
+    if (lite) {
+      const backup = spawn(
+        node,
+        [
+          join(install, "app", "apps", "server", "dist", "backup-cli.js"),
+          "create",
+          "--reason",
+          "smoke",
+          "--json",
+        ],
+        {
+          env: mcpEnv,
+          cwd: join(install, "app"),
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+        },
+      );
+      let backupOut = "";
+      let backupErr = "";
+      backup.stdout.on("data", (chunk) => (backupOut += chunk));
+      backup.stderr.on("data", (chunk) => (backupErr += chunk));
+      const backupCode = await waitExit(backup, 60000);
+      if (backupCode !== 0)
+        throw new Error(`备份命令失败：${backupErr || backupOut}`);
+      const backupResult = JSON.parse(backupOut.trim().split("\n").pop());
+      if (!backupResult.ok) throw new Error("备份未返回成功结果");
+      const verify = spawn(
+        node,
+        [
+          join(install, "app", "apps", "server", "dist", "backup-cli.js"),
+          "verify",
+          backupResult.backup.id,
+          "--json",
+        ],
+        {
+          env: mcpEnv,
+          cwd: join(install, "app"),
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+        },
+      );
+      let verifyOut = "";
+      verify.stdout.on("data", (chunk) => (verifyOut += chunk));
+      const verifyCode = await waitExit(verify, 60000);
+      if (verifyCode !== 0 || !JSON.parse(verifyOut.trim()).ok)
+        throw new Error("备份校验失败");
+      step("backup", { id: backupResult.backup.id });
+    }
 
     const stop = spawn(stopCmd, [], {
       env: { ...env, SUPERPM_NO_PAUSE: "1" },
@@ -288,6 +340,36 @@ async function main() {
     if (existsSync(join(home, "runtime", "server.json")))
       throw new Error("服务退出后未清理 server.json");
     step("stop-script", { exitCode: stopCode, port });
+    if (!lite) {
+      // The offline CLI requires an existing parent and a new backup target.
+      mkdirSync(join(home, "backups"), { recursive: true });
+      const backup = spawn(
+        node,
+        [
+          join(install, "app/apps/server/dist/server-backup-cli.js"),
+          "create",
+          "--workspace",
+          join(home, "workspace"),
+          "--output",
+          join(home, "backups", "smoke-server"),
+          "--offline",
+        ],
+        {
+          env,
+          cwd: join(install, "app"),
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+        },
+      );
+      let backupOutput = "";
+      backup.stdout.on("data", (chunk) => (backupOutput += chunk));
+      backup.stderr.on("data", (chunk) => (backupOutput += chunk));
+      if ((await waitExit(backup, 60000)) !== 0)
+        throw new Error(`MySQL 离线备份失败：${backupOutput.slice(-1500)}`);
+      step("mysql-offline-backup", {
+        output: "isolated smoke home/backups/smoke-server",
+      });
+    }
 
     if (!options.keepHome) rmSync(home, { recursive: true, force: true });
     report.ok = true;

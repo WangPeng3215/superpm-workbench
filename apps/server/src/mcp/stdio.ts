@@ -6,7 +6,7 @@ import {
 import { appHome, appVersion, homePath } from "../config/index.js";
 import { prepareHomeIfConfigured } from "../config/home-migration.js";
 import { appendFileLog } from "../config/logging.js";
-import { SCHEMA_VERSION } from "../db/migrate.js";
+import { MYSQL_SCHEMA_VERSION as SCHEMA_VERSION } from "../db/mysql-migrate.js";
 import {
   activeUpdateLock,
   MCP_HEARTBEAT_MS,
@@ -51,7 +51,7 @@ async function main() {
     );
     process.exit(0);
   }
-  const container = createServiceContainer();
+  const container = await createServiceContainer();
   // 写入默认关闭；只有显式设置 SUPERPM_MCP_WRITE=1 才注册写工具。
   const writeEnabled = process.env.SUPERPM_MCP_WRITE === "1";
   const registration = registerMcpProcess(homePath, {
@@ -65,6 +65,8 @@ async function main() {
     version,
     schemaVersion: SCHEMA_VERSION,
     transport: "stdio",
+    edition: "full",
+    databaseEngine: "mysql",
     capabilities: { readonly: true, write: writeEnabled },
   });
   const writes = new McpWriteService(container.db, { enabled: writeEnabled });
@@ -95,7 +97,7 @@ async function main() {
       log("关闭 MCP 连接失败", error);
     }
     try {
-      container.close();
+      await container.close();
     } catch (error) {
       log("关闭数据库失败", error);
       exitCode = 1;
@@ -105,28 +107,33 @@ async function main() {
     process.exit(exitCode);
   };
   // 更新锁出现后必须在 15 秒宽限期内主动退出，避免更新器强制结束进程。
-  const heartbeat = setInterval(() => {
+  const heartbeat = setInterval(async () => {
     const active = activeUpdateLock(homePath);
     if (active) {
-      void shutdown(`检测到更新锁 PID ${active.pid}`, 0);
+      void (await shutdown(`检测到更新锁 PID ${active.pid}`, 0));
       return;
     }
     const moving = activeOperationLock(resolveConfigDir());
     if (moving) {
-      void shutdown(`检测到数据目录迁移（任务 ${moving.jobId}）`, 0);
+      void (await shutdown(`检测到数据目录迁移（任务 ${moving.jobId}）`, 0));
       return;
     }
     registration.touch();
   }, MCP_HEARTBEAT_MS);
   heartbeat.unref();
-  transport.onclose = () => {
-    void shutdown("客户端断开连接", 0);
+  transport.onclose = async () => {
+    void (await shutdown("客户端断开连接", 0));
   };
-  process.once("SIGINT", () => {
-    void shutdown("SIGINT", 0);
+  // The SDK transport does not emit onclose for stdin EOF. MySQL sockets
+  // keep the process alive, so EOF must release the runtime lease and pool.
+  process.stdin.once("end", () => {
+    void shutdown("客户端输入结束", 0);
   });
-  process.once("SIGTERM", () => {
-    void shutdown("SIGTERM", 0);
+  process.once("SIGINT", async () => {
+    void (await shutdown("SIGINT", 0));
+  });
+  process.once("SIGTERM", async () => {
+    void (await shutdown("SIGTERM", 0));
   });
   try {
     await server.connect(transport);
@@ -135,7 +142,7 @@ async function main() {
     );
   } catch (error) {
     log("启动失败", error);
-    container.close();
+    await container.close();
     process.exit(1);
   }
 }

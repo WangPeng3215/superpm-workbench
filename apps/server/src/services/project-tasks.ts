@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "../db/database.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   projectTaskActionSchema,
@@ -68,8 +68,11 @@ const activeStates = new Set<ProjectTaskStatus>([
 export class ProjectTaskService {
   constructor(private readonly db: Database.Database) {}
 
-  list(projectId: number, input: unknown): ProjectTaskList {
-    const access = assertProjectAccess(this.db, projectId, "read", true);
+  async list(
+    projectId: number,
+    input: unknown,
+  ): Promise<Awaited<ProjectTaskList>> {
+    const access = await assertProjectAccess(this.db, projectId, "read", true);
     const query = projectTaskListSchema.parse(input);
     const actorId = access.actor.id;
     const predicates = ["project_id=?"];
@@ -89,12 +92,12 @@ export class ProjectTaskService {
     const where = predicates.join(" AND ");
     const total = Number(
       (
-        this.db
+        (await this.db
           .prepare("SELECT COUNT(*) AS n FROM project_tasks WHERE " + where)
-          .get(...params) as { n: number }
+          .get(...params)) as { n: number }
       ).n,
     );
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         "SELECT * FROM project_tasks WHERE " +
           where +
@@ -104,19 +107,21 @@ export class ProjectTaskService {
         ...params,
         query.pageSize,
         (query.page - 1) * query.pageSize,
-      ) as Row[];
-    const items = rows.map((row) => this.toTask(row, actorId, access.roles));
+      )) as Row[];
+    const items = await Promise.all(
+      rows.map(async (row) => await this.toTask(row, actorId, access.roles)),
+    );
     const roles = access.roles;
     const canCreate =
       this.isProjectWritable(access.project) && roles.includes("owner");
     return { items, total, canCreate };
   }
 
-  listRequirements(
+  async listRequirements(
     projectId: number,
     input: { q?: string; limit?: number; includeId?: number } = {},
   ) {
-    const access = assertProjectAccess(this.db, projectId, "read", true);
+    const access = await assertProjectAccess(this.db, projectId, "read", true);
     const q = input.q?.trim() ?? "";
     if (
       q.length > 100 ||
@@ -129,7 +134,7 @@ export class ProjectTaskService {
     )
       throw new DomainError("VALIDATION_ERROR", "需求筛选参数无效");
     const limit = input.limit ?? 50;
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         "SELECT r.id,r.requirement_no,r.name,r.developer_user_id FROM requirements r WHERE r.project_id=? AND r.deleted_at IS NULL AND (?='' OR r.name LIKE ? OR r.requirement_no LIKE ? OR r.id=?) AND NOT EXISTS (SELECT 1 FROM requirements child WHERE child.parent_id=r.id AND child.project_id=r.project_id AND child.deleted_at IS NULL) ORDER BY CASE WHEN r.id=? THEN 0 ELSE 1 END,r.requirement_no LIMIT ?",
       )
@@ -141,7 +146,7 @@ export class ProjectTaskService {
         input.includeId ?? -1,
         input.includeId ?? -1,
         limit,
-      ) as {
+      )) as {
       id: number;
       requirement_no: string;
       name: string;
@@ -165,78 +170,96 @@ export class ProjectTaskService {
     };
   }
 
-  get(taskId: number): ProjectTaskDetail {
-    const { task, access } = this.readTask(taskId);
-    return this.detail(task, access.actor.id, access.roles);
+  async get(taskId: number): Promise<Awaited<ProjectTaskDetail>> {
+    const { task, access } = await this.readTask(taskId);
+    return await this.detail(task, access.actor.id, access.roles);
   }
 
-  create(projectId: number, input: unknown, key?: string): ProjectTaskDetail {
+  async create(
+    projectId: number,
+    input: unknown,
+    key?: string,
+  ): Promise<Awaited<ProjectTaskDetail>> {
     const data = projectTaskCreateSchema.parse(input) as ReturnType<
       typeof projectTaskCreateSchema.parse
     >;
-    return this.command("project_task.create", projectId, key, data, () => {
-      const access = assertProjectAccess(this.db, projectId, "read", true);
-      this.assertProjectWritable(access.project, true);
-      const roles = access.roles;
-      this.assertCanCreate(
-        roles,
-        access.actor.id,
-        projectId,
-        data.requirementId,
-      );
-      this.validateAssignees(
-        projectId,
-        data.assigneeUserId,
-        data.confirmerUserId,
-      );
-      if (data.requirementId)
-        this.requireRequirement(projectId, data.requirementId);
-      const timestamp = now();
-      const result = this.db
-        .prepare(
-          "INSERT INTO project_tasks(project_id,requirement_id,title,description,type,assignee_user_id,confirmer_user_id,due_date,status,previous_status,version,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,'pending',NULL,1,?,?,?)",
-        )
-        .run(
+    return await this.command(
+      "project_task.create",
+      projectId,
+      key,
+      data,
+      async () => {
+        const access = await assertProjectAccess(
+          this.db,
           projectId,
-          data.requirementId ?? null,
-          data.title,
-          data.description,
-          data.type,
+          "read",
+          true,
+        );
+        this.assertProjectWritable(access.project, true);
+        const roles = access.roles;
+        await this.assertCanCreate(
+          roles,
+          access.actor.id,
+          projectId,
+          data.requirementId,
+        );
+        await this.validateAssignees(
+          projectId,
           data.assigneeUserId,
           data.confirmerUserId,
-          data.dueDate,
-          access.actor.id,
-          timestamp,
-          timestamp,
         );
-      const id = Number(result.lastInsertRowid);
-      this.recordAction(
-        id,
-        "created",
-        access.actor.id,
-        access.actor.display_name || access.actor.username,
-        "",
-        timestamp,
-        {
-          title: { after: data.title },
-          description: { after: data.description },
-          type: { after: data.type },
-          assigneeUserId: { after: data.assigneeUserId },
-          confirmerUserId: { after: data.confirmerUserId },
-          requirementId: { after: data.requirementId ?? null },
-          dueDate: { after: data.dueDate },
-        },
-      );
-      return this.get(id);
-    });
+        if (data.requirementId)
+          await this.requireRequirement(projectId, data.requirementId);
+        const timestamp = now();
+        const result = await this.db
+          .prepare(
+            "INSERT INTO project_tasks(project_id,requirement_id,title,description,type,assignee_user_id,confirmer_user_id,due_date,status,previous_status,version,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,'pending',NULL,1,?,?,?)",
+          )
+          .run(
+            projectId,
+            data.requirementId ?? null,
+            data.title,
+            data.description,
+            data.type,
+            data.assigneeUserId,
+            data.confirmerUserId,
+            data.dueDate,
+            access.actor.id,
+            timestamp,
+            timestamp,
+          );
+        const id = Number(result.lastInsertRowid);
+        await this.recordAction(
+          id,
+          "created",
+          access.actor.id,
+          access.actor.display_name || access.actor.username,
+          "",
+          timestamp,
+          {
+            title: { after: data.title },
+            description: { after: data.description },
+            type: { after: data.type },
+            assigneeUserId: { after: data.assigneeUserId },
+            confirmerUserId: { after: data.confirmerUserId },
+            requirementId: { after: data.requirementId ?? null },
+            dueDate: { after: data.dueDate },
+          },
+        );
+        return await this.get(id);
+      },
+    );
   }
 
-  update(taskId: number, input: unknown): ProjectTaskDetail {
-    this.readTask(taskId);
+  async update(
+    taskId: number,
+    input: unknown,
+  ): Promise<Awaited<ProjectTaskDetail>> {
+    await this.readTask(taskId);
     this.requireExpectedVersion(input);
     const data = projectTaskUpdateSchema.parse(input);
-    return this.transaction(() => {
-      const { task, access } = this.readTask(taskId);
+    return await this.transaction(async () => {
+      const { task, access } = await this.readTask(taskId);
       this.assertProjectWritable(access.project, false);
       this.assertTaskWriteRole(access.roles);
       if (!activeStates.has(task.status))
@@ -244,7 +267,7 @@ export class ProjectTaskService {
       assertProjectVersion(
         task.version,
         data.expectedVersion,
-        this.detail(task, access.actor.id, access.roles),
+        await this.detail(task, access.actor.id, access.roles),
       );
       const manager = access.roles.includes("owner");
       const isAssignee = task.assignee_user_id === access.actor.id;
@@ -261,7 +284,7 @@ export class ProjectTaskService {
           "只有项目负责人可以调整任务责任或需求关联",
           403,
         );
-      if (!manager && this.hasSubmissions(taskId))
+      if (!manager && (await this.hasSubmissions(taskId)))
         throw new DomainError(
           "INVALID_TRANSITION",
           "任务提交后不能编辑，请通过退回或重开调整",
@@ -270,7 +293,7 @@ export class ProjectTaskService {
       if (
         data.requirementId !== undefined &&
         data.requirementId !== task.requirement_id &&
-        this.hasSubmissions(taskId)
+        (await this.hasSubmissions(taskId))
       )
         throw new DomainError(
           "INVALID_TRANSITION",
@@ -282,12 +305,12 @@ export class ProjectTaskService {
           ? task.requirement_id
           : data.requirementId;
       if (nextRequirement !== null)
-        this.requireRequirement(task.project_id, nextRequirement);
+        await this.requireRequirement(task.project_id, nextRequirement);
       if (
         data.assigneeUserId !== undefined ||
         data.confirmerUserId !== undefined
       )
-        this.validateAssignees(
+        await this.validateAssignees(
           task.project_id,
           data.assigneeUserId ?? task.assignee_user_id,
           data.confirmerUserId ?? task.confirmer_user_id,
@@ -331,7 +354,7 @@ export class ProjectTaskService {
         }
       assignments.push("version=version+1", "updated_at=?");
       values.push(timestamp, taskId, task.version);
-      const result = this.db
+      const result = await this.db
         .prepare(
           "UPDATE project_tasks SET " +
             assignments.join(",") +
@@ -340,7 +363,7 @@ export class ProjectTaskService {
         .run(...values);
       if (result.changes !== 1)
         throw new DomainError("VERSION_CONFLICT", "任务已被其他成员更新", 409);
-      this.recordAction(
+      await this.recordAction(
         taskId,
         "edit",
         access.actor.id,
@@ -349,23 +372,27 @@ export class ProjectTaskService {
         timestamp,
         changes,
       );
-      return this.get(taskId);
+      return await this.get(taskId);
     });
   }
 
-  action(taskId: number, input: unknown, key?: string): ProjectTaskDetail {
-    this.readTask(taskId);
+  async action(
+    taskId: number,
+    input: unknown,
+    key?: string,
+  ): Promise<Awaited<ProjectTaskDetail>> {
+    await this.readTask(taskId);
     this.requireExpectedVersion(input);
     const data = projectTaskActionSchema.parse(input) as ProjectTaskActionInput;
-    const task = this.rawTask(taskId);
+    const task = await this.rawTask(taskId);
     if (!task) throw new DomainError("NOT_FOUND", "任务不存在", 404);
-    return this.command(
+    return await this.command(
       "project_task.action",
       task.project_id,
       key,
       { taskId, ...data },
-      () => {
-        const { task: fresh, access } = this.readTask(taskId);
+      async () => {
+        const { task: fresh, access } = await this.readTask(taskId);
         this.assertProjectWritable(access.project, false);
         this.assertActionPermission(
           fresh,
@@ -377,7 +404,7 @@ export class ProjectTaskService {
         assertProjectVersion(
           fresh.version,
           data.expectedVersion,
-          this.detail(fresh, access.actor.id, access.roles),
+          await this.detail(fresh, access.actor.id, access.roles),
         );
         const timestamp = now();
         let next: ProjectTaskStatus = fresh.status;
@@ -412,8 +439,11 @@ export class ProjectTaskService {
               fresh.status === "in_progress",
               "只有进行中的任务可以提交确认",
             );
-            const evidence = this.validateEvidence(fresh, data.evidence ?? []);
-            this.db
+            const evidence = await this.validateEvidence(
+              fresh,
+              data.evidence ?? [],
+            );
+            await this.db
               .prepare(
                 "INSERT INTO project_task_submissions(task_id,submitted_by,summary,evidence_json,created_at) VALUES(?,?,?,?,?)",
               )
@@ -433,18 +463,18 @@ export class ProjectTaskService {
               fresh.status === "pending_confirmation",
               "当前没有待确认的任务提交",
             );
-            const submission = this.db
+            const submission = (await this.db
               .prepare(
                 "SELECT id FROM project_task_submissions WHERE task_id=? ORDER BY id DESC LIMIT 1",
               )
-              .get(taskId) as { id: number } | undefined;
+              .get(taskId)) as { id: number } | undefined;
             if (
               !submission ||
-              this.db
+              (await this.db
                 .prepare(
                   "SELECT id FROM project_task_reviews WHERE submission_id=?",
                 )
-                .get(submission.id)
+                .get(submission.id))
             )
               throw new DomainError(
                 "INVALID_TRANSITION",
@@ -452,7 +482,7 @@ export class ProjectTaskService {
                 409,
               );
             const result = data.action === "approve" ? "approved" : "returned";
-            this.db
+            await this.db
               .prepare(
                 "INSERT INTO project_task_reviews(submission_id,reviewer_user_id,result,reason,created_at) VALUES(?,?,?,?,?)",
               )
@@ -484,7 +514,7 @@ export class ProjectTaskService {
             previous = null;
             break;
         }
-        const result = this.db
+        const result = await this.db
           .prepare(
             "UPDATE project_tasks SET status=?,previous_status=?,version=version+1,updated_at=? WHERE id=? AND version=?",
           )
@@ -495,7 +525,7 @@ export class ProjectTaskService {
             "任务已被其他成员更新",
             409,
           );
-        this.recordAction(
+        await this.recordAction(
           taskId,
           data.action,
           access.actor.id,
@@ -503,23 +533,25 @@ export class ProjectTaskService {
           data.reason ?? "",
           timestamp,
         );
-        return this.get(taskId);
+        return await this.get(taskId);
       },
     );
   }
 
   /** Called inside daily-plan/clock write transactions, and deliberately rechecks current membership. */
-  assertDailyPlanAccess(
+  async assertDailyPlanAccess(
     taskId: number,
     purpose: "plan" | "start" = "plan",
-  ): {
-    id: number;
-    projectId: number;
-    requirementId: number | null;
-    assigneeUserId: number;
-    version: number;
-  } {
-    const { task, access } = this.readTask(taskId);
+  ): Promise<
+    Awaited<{
+      id: number;
+      projectId: number;
+      requirementId: number | null;
+      assigneeUserId: number;
+      version: number;
+    }>
+  > {
+    const { task, access } = await this.readTask(taskId);
     this.assertTaskWriteRole(access.roles);
     if (task.assignee_user_id !== access.actor.id)
       throw new DomainError(
@@ -566,10 +598,10 @@ export class ProjectTaskService {
     };
   }
 
-  private validateEvidence(
+  private async validateEvidence(
     task: Row,
     evidence: ProjectTaskActionInput["evidence"] = [],
-  ): ProjectTaskEvidenceReference[] {
+  ): Promise<Awaited<ProjectTaskEvidenceReference[]>> {
     const references: ProjectTaskEvidenceReference[] = [];
     for (const raw of evidence) {
       const item = projectTaskEvidenceSchema.parse(raw);
@@ -588,17 +620,17 @@ export class ProjectTaskService {
         );
       const row =
         item.kind === "artifact_node"
-          ? (this.db
+          ? ((await this.db
               .prepare(
                 "SELECT n.name FROM artifact_nodes n JOIN requirements r ON r.id=n.requirement_id WHERE n.id=? AND n.requirement_id=? AND n.node_type='file' AND n.status='normal' AND r.project_id=? AND r.deleted_at IS NULL AND r.user_id>=0",
               )
-              .get(item.id, task.requirement_id, task.project_id) as
+              .get(item.id, task.requirement_id, task.project_id)) as
               { name: string } | undefined)
-          : (this.db
+          : ((await this.db
               .prepare(
                 "SELECT f.name FROM requirement_files f JOIN requirements r ON r.id=f.requirement_id WHERE f.id=? AND f.requirement_id=? AND f.is_deleted=0 AND r.project_id=? AND r.deleted_at IS NULL AND r.user_id>=0",
               )
-              .get(item.id, task.requirement_id, task.project_id) as
+              .get(item.id, task.requirement_id, task.project_id)) as
               { name: string } | undefined);
       if (!row)
         throw new DomainError(
@@ -648,13 +680,13 @@ export class ProjectTaskService {
       );
   }
 
-  private toTask(
+  private async toTask(
     row: Row,
     actorId: number,
     roles: string[],
     project?: { status: string; archived_at: string | null },
-  ): ProjectTask {
-    const p = project ?? this.project(row.project_id);
+  ): Promise<Awaited<ProjectTask>> {
+    const p = project ?? (await this.project(row.project_id));
     const writable = this.isProjectWritable(p) && p.status !== "paused";
     const canAct = roles.some((role) => role !== "viewer");
     const manager = roles.includes("owner");
@@ -715,7 +747,7 @@ export class ProjectTaskService {
           canAct &&
           writable &&
           !["completed", "cancelled"].includes(row.status) &&
-          (manager || (assignee && !this.hasSubmissions(row.id))),
+          (manager || (assignee && !(await this.hasSubmissions(row.id)))),
         canPlan:
           canAct &&
           !p.archived_at &&
@@ -727,16 +759,16 @@ export class ProjectTaskService {
     };
   }
 
-  private detail(
+  private async detail(
     task: Row,
     actorId: number,
     roles: string[],
-  ): ProjectTaskDetail {
-    const submissions = this.db
+  ): Promise<Awaited<ProjectTaskDetail>> {
+    const submissions = (await this.db
       .prepare(
         "SELECT s.id,s.submitted_by,s.summary,s.evidence_json,s.created_at,r.id AS review_id,r.reviewer_user_id,r.result,r.reason,r.created_at AS reviewed_at FROM project_task_submissions s LEFT JOIN project_task_reviews r ON r.submission_id=s.id WHERE s.task_id=? ORDER BY s.id",
       )
-      .all(task.id) as {
+      .all(task.id)) as {
       id: number;
       submitted_by: number;
       summary: string;
@@ -748,11 +780,11 @@ export class ProjectTaskService {
       reason: string | null;
       reviewed_at: string | null;
     }[];
-    const actions = this.db
+    const actions = (await this.db
       .prepare(
         "SELECT id,action,actor_user_id,actor_name_snapshot,reason,payload_json,created_at FROM project_task_actions WHERE task_id=? ORDER BY id",
       )
-      .all(task.id) as {
+      .all(task.id)) as {
       id: number;
       action: ProjectTaskAction | "created" | "edit";
       actor_user_id: number;
@@ -762,7 +794,7 @@ export class ProjectTaskService {
       created_at: string;
     }[];
     return {
-      ...this.toTask(task, actorId, roles),
+      ...(await this.toTask(task, actorId, roles)),
       submissions: submissions.map((row) => ({
         id: row.id,
         submittedBy: row.submitted_by,
@@ -794,27 +826,32 @@ export class ProjectTaskService {
     };
   }
 
-  private readTask(taskId: number) {
-    const actor = currentActor(this.db);
-    const task = this.rawTask(taskId);
+  private async readTask(taskId: number) {
+    const actor = await currentActor(this.db);
+    const task = await this.rawTask(taskId);
     if (!task) throw new DomainError("NOT_FOUND", "任务不存在", 404);
-    const access = assertProjectAccess(this.db, task.project_id, "read", true);
+    const access = await assertProjectAccess(
+      this.db,
+      task.project_id,
+      "read",
+      true,
+    );
     return { task, access: { ...access, actor } };
   }
 
-  private rawTask(taskId: number): Row | undefined {
-    return this.db
+  private async rawTask(taskId: number): Promise<Awaited<Row | undefined>> {
+    return (await this.db
       .prepare("SELECT * FROM project_tasks WHERE id=?")
-      .get(taskId) as Row | undefined;
+      .get(taskId)) as Row | undefined;
   }
   private assertTaskWriteRole(roles: string[]) {
     if (!roles.some((role) => role !== "viewer"))
       throw new DomainError("FORBIDDEN", "当前只读角色不能操作项目任务", 403);
   }
-  private project(projectId: number) {
-    return this.db
+  private async project(projectId: number) {
+    return (await this.db
       .prepare("SELECT id,status,archived_at FROM projects WHERE id=?")
-      .get(projectId) as {
+      .get(projectId)) as {
       id: number;
       status: string;
       archived_at: string | null;
@@ -842,9 +879,9 @@ export class ProjectTaskService {
         409,
       );
   }
-  private hasSubmissions(taskId: number) {
+  private async hasSubmissions(taskId: number) {
     return Boolean(
-      this.db
+      await this.db
         .prepare(
           "SELECT 1 FROM project_task_submissions WHERE task_id=? LIMIT 1",
         )
@@ -852,12 +889,12 @@ export class ProjectTaskService {
     );
   }
 
-  private requireRequirement(projectId: number, requirementId: number) {
-    const row = this.db
+  private async requireRequirement(projectId: number, requirementId: number) {
+    const row = (await this.db
       .prepare(
         "SELECT r.id,r.project_id,r.deleted_at,r.developer_user_id FROM requirements r WHERE r.id=?",
       )
-      .get(requirementId) as
+      .get(requirementId)) as
       | {
           id: number;
           project_id: number | null;
@@ -872,7 +909,7 @@ export class ProjectTaskService {
         400,
       );
     if (
-      this.db
+      await this.db
         .prepare(
           "SELECT 1 FROM requirements WHERE parent_id=? AND project_id=? AND deleted_at IS NULL LIMIT 1",
         )
@@ -886,13 +923,13 @@ export class ProjectTaskService {
     return row;
   }
 
-  private validateAssignees(
+  private async validateAssignees(
     projectId: number,
     assigneeId: number,
     confirmerId: number,
   ) {
     for (const userId of new Set([assigneeId, confirmerId])) {
-      const valid = this.db
+      const valid = await this.db
         .prepare(
           "SELECT 1 FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=? AND m.user_id=? AND m.status='active' AND u.status='active' AND EXISTS (SELECT 1 FROM project_member_roles r WHERE r.project_id=m.project_id AND r.user_id=m.user_id AND r.role IN ('owner','product_owner','contributor'))",
         )
@@ -906,7 +943,7 @@ export class ProjectTaskService {
     }
   }
 
-  private assertCanCreate(
+  private async assertCanCreate(
     roles: string[],
     actorId: number,
     projectId: number,
@@ -919,8 +956,8 @@ export class ProjectTaskService {
     if (!roles.includes("contributor"))
       throw new DomainError("FORBIDDEN", "当前项目角色不能创建任务", 403);
     if (
-      this.requireRequirement(projectId, requirementId).developer_user_id !==
-      actorId
+      (await this.requireRequirement(projectId, requirementId))
+        .developer_user_id !== actorId
     )
       throw new DomainError(
         "FORBIDDEN",
@@ -944,7 +981,7 @@ export class ProjectTaskService {
     )
       throw new DomainError("VERSION_REQUIRED", "请携带最新版本后保存", 428);
   }
-  private recordAction(
+  private async recordAction(
     taskId: number,
     action: ProjectTaskAction | "created" | "edit",
     actorId: number,
@@ -953,7 +990,7 @@ export class ProjectTaskService {
     createdAt: string,
     payload: unknown = {},
   ) {
-    this.db
+    await this.db
       .prepare(
         "INSERT INTO project_task_actions(task_id,action,actor_user_id,actor_name_snapshot,reason,payload_json,created_at) VALUES(?,?,?,?,?,?,?)",
       )
@@ -968,51 +1005,51 @@ export class ProjectTaskService {
       );
   }
 
-  private command(
+  private async command(
     command: string,
     projectId: number,
     key: string | undefined,
     input: unknown,
-    fn: () => ProjectTaskDetail,
-  ): ProjectTaskDetail {
-    return this.transaction(() => {
-      const actor = currentActor(this.db);
+    fn: () => ProjectTaskDetail | Promise<ProjectTaskDetail>,
+  ): Promise<Awaited<ProjectTaskDetail>> {
+    return await this.transaction(async () => {
+      const actor = await currentActor(this.db);
       const normalizedKey = key ?? randomUUID();
       if (!normalizedKey.trim() || normalizedKey.length > 200)
         throw new DomainError("VALIDATION_ERROR", "幂等键格式不正确", 400);
-      assertProjectAccess(this.db, projectId, "read", true);
+      await assertProjectAccess(this.db, projectId, "read", true);
       const requestHash = hash({ projectId, input });
-      const existing = this.db
+      const existing = (await this.db
         .prepare(
           "SELECT id,project_id,request_hash FROM project_commands WHERE actor_user_id=? AND command=? AND idempotency_key=?",
         )
-        .get(actor.id, command, normalizedKey) as
+        .get(actor.id, command, normalizedKey)) as
         | { id: number; project_id: number | null; request_hash: string }
         | undefined;
       if (existing) {
         if (existing.project_id !== null)
-          assertProjectAccess(this.db, existing.project_id, "read", true);
+          await assertProjectAccess(this.db, existing.project_id, "read", true);
         if (existing.request_hash !== requestHash)
           throw new DomainError(
             "IDEMPOTENCY_CONFLICT",
             "同一幂等键不能用于不同请求",
             409,
           );
-        const response = this.db
+        const response = (await this.db
           .prepare("SELECT response FROM project_commands WHERE id=?")
-          .get(existing.id) as { response: string };
+          .get(existing.id)) as { response: string };
         const taskId = Number(JSON.parse(response.response).taskId);
-        const task = this.rawTask(taskId);
+        const task = await this.rawTask(taskId);
         if (!task || task.project_id !== existing.project_id)
           throw new DomainError("NOT_FOUND", "任务不存在", 404);
-        const access = assertProjectAccess(
+        const access = await assertProjectAccess(
           this.db,
           task.project_id,
           "read",
           true,
         );
         if (command === "project_task.create") {
-          this.assertCanCreate(
+          await this.assertCanCreate(
             access.roles,
             actor.id,
             projectId,
@@ -1028,26 +1065,26 @@ export class ProjectTaskService {
             access.project,
           );
         }
-        return this.detail(task, actor.id, access.roles);
+        return await this.detail(task, actor.id, access.roles);
       }
-      this.db
+      await this.db
         .prepare(
           "INSERT INTO project_commands(project_id,actor_user_id,command,idempotency_key,request_hash,created_at) VALUES(?,?,?,?,?,?)",
         )
         .run(projectId, actor.id, command, normalizedKey, requestHash, now());
-      const result = fn();
-      const slot = this.db
+      const result = await fn();
+      const slot = (await this.db
         .prepare(
           "SELECT id FROM project_commands WHERE actor_user_id=? AND command=? AND idempotency_key=?",
         )
-        .get(actor.id, command, normalizedKey) as { id: number };
-      this.db
+        .get(actor.id, command, normalizedKey)) as { id: number };
+      await this.db
         .prepare("UPDATE project_commands SET response=? WHERE id=?")
         .run(JSON.stringify({ taskId: result.id }), slot.id);
       return result;
     });
   }
-  private transaction<T>(fn: () => T): T {
-    return this.db.transaction(fn).immediate();
+  private async transaction<T>(fn: () => T | Promise<T>): Promise<Awaited<T>> {
+    return await this.db.transaction(fn).immediate();
   }
 }

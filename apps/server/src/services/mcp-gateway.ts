@@ -99,7 +99,10 @@ export interface McpToolCallOptions {
 export interface McpToolExecutor {
   readonly name: McpToolName;
   readonly kind: McpToolKind;
-  execute(input: unknown, options?: McpToolCallOptions): McpReadResult<unknown>;
+  execute(
+    input: unknown,
+    options?: McpToolCallOptions,
+  ): Promise<McpReadResult<unknown>>;
 }
 
 export type McpCallResult =
@@ -118,7 +121,7 @@ export interface McpGateway {
     name: string,
     input?: unknown,
     options?: McpToolCallOptions,
-  ): McpCallResult;
+  ): Promise<McpCallResult>;
 }
 
 /** 各工具入参的解析后类型（与契约 schema 的 z.output 一一对应） */
@@ -365,8 +368,8 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
       options: McpToolCallOptions,
     ) => unknown;
   } = {
-    "requirement.list": (input) => {
-      const result = deps.requirements.list(input);
+    "requirement.list": async (input) => {
+      const result = await deps.requirements.list(input);
       return {
         ...result,
         items: result.items.map((item) =>
@@ -374,9 +377,9 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
         ),
       };
     },
-    "requirement.get": (input) => {
-      const requirement = deps.requirements.get(input.id);
-      const relations = deps.requirements.relations(input.id);
+    "requirement.get": async (input) => {
+      const requirement = await deps.requirements.get(input.id);
+      const relations = await deps.requirements.relations(input.id);
       const truncatedFields: string[] = [];
       return {
         requirement: {
@@ -407,17 +410,17 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
         truncatedFields,
       };
     },
-    "requirement.memory.get": (input) =>
-      deps.artifacts.readMemory(input.requirementId, input.maxChars),
-    "requirement.progress.get": (input) => {
-      const progress = deps.progress.get(input.requirementId);
+    "requirement.memory.get": async (input) =>
+      await deps.artifacts.readMemory(input.requirementId, input.maxChars),
+    "requirement.progress.get": async (input) => {
+      const progress = await deps.progress.get(input.requirementId);
       return {
         ...progress,
         requirement: toRequirementSummary(progress.requirement),
       };
     },
-    "issue.list": (input) => {
-      const result = deps.issues.list(input.requirementId, {
+    "issue.list": async (input) => {
+      const result = await deps.issues.list(input.requirementId, {
         stage: input.stage,
         status: input.status,
         type: input.type,
@@ -434,8 +437,11 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
         hasMore: result.hasMore,
       };
     },
-    "issue.get": (input) => {
-      const detail = deps.issues.detail(input.requirementId, input.issueId);
+    "issue.get": async (input) => {
+      const detail = await deps.issues.detail(
+        input.requirementId,
+        input.issueId,
+      );
       const { activities: rawActivities, ...issue } = detail;
       const truncatedFields: string[] = [];
       const activities = rawActivities.map((activity, index) => ({
@@ -469,8 +475,11 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
         truncatedFields,
       };
     },
-    "issue.activities": (input) => {
-      const detail = deps.issues.detail(input.requirementId, input.issueId);
+    "issue.activities": async (input) => {
+      const detail = await deps.issues.detail(
+        input.requirementId,
+        input.issueId,
+      );
       const truncatedFields: string[] = [];
       const items = detail.activities.map((activity, index) => ({
         ...activity,
@@ -488,8 +497,8 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
         truncatedFields,
       };
     },
-    "artifact.list": (input) => {
-      const directory = deps.artifacts.listNodes(
+    "artifact.list": async (input) => {
+      const directory = await deps.artifacts.listNodes(
         input.requirementId,
         input.parentId,
         input.q,
@@ -506,24 +515,26 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
         limit: input.limit,
       } satisfies McpArtifactDirectoryData;
     },
-    "artifact.get": (input) =>
-      deps.artifacts.readArtifact(
+    "artifact.get": async (input) =>
+      await deps.artifacts.readArtifact(
         input.requirementId,
         input.nodeId,
         input.maxChars,
       ),
-    "meeting.list": (input) => deps.meetings.query(input),
-    "meeting.get": (input) => ({ meeting: deps.meetings.get(input.id) }),
-    "meeting.search": (input) => deps.meetings.search(input),
-    "note.list": (input) => deps.notes.query(input),
-    "note.get": (input) => ({ note: deps.notes.get(input.id) }),
-    "note.search": (input) => deps.notes.search(input),
-    "issue.update": (input, options) => {
+    "meeting.list": async (input) => await deps.meetings.query(input),
+    "meeting.get": async (input) => ({
+      meeting: await deps.meetings.get(input.id),
+    }),
+    "meeting.search": async (input) => await deps.meetings.search(input),
+    "note.list": async (input) => await deps.notes.query(input),
+    "note.get": async (input) => ({ note: await deps.notes.get(input.id) }),
+    "note.search": async (input) => await deps.notes.search(input),
+    "issue.update": async (input, options) => {
       const { confirmationToken, idempotencyKey, ...payload } = input;
       const { requirementId, issueId, ...patch } = payload;
       const target = issueTarget(requirementId, issueId);
       const summary = writeSummary("issue.update", payload);
-      const issue = writes.execute(
+      const issue = await writes.execute(
         {
           tool: "issue.update",
           payload,
@@ -533,8 +544,13 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
           actorName: actorFor(options).actorName,
           summary,
         },
-        () =>
-          deps.issues.update(requirementId, issueId, patch, actorFor(options)),
+        async () =>
+          await deps.issues.update(
+            requirementId,
+            issueId,
+            patch,
+            actorFor(options),
+          ),
       );
       return {
         issue: toIssueSummary(issue),
@@ -542,18 +558,18 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
         activityId:
           patch.solution !== undefined || patch.status !== undefined
             ? latestActivityId(
-                deps.issues.detail(requirementId, issueId),
+                await deps.issues.detail(requirementId, issueId),
                 issue.updatedAt,
               )
             : null,
       } satisfies McpIssueWriteData;
     },
-    "issue.comment": (input, options) => {
+    "issue.comment": async (input, options) => {
       const { confirmationToken, idempotencyKey, ...payload } = input;
       const { requirementId, issueId, content } = payload;
       const target = issueTarget(requirementId, issueId);
       const summary = writeSummary("issue.comment", payload);
-      const detail = writes.execute(
+      const detail = await writes.execute(
         {
           tool: "issue.comment",
           payload,
@@ -563,8 +579,8 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
           actorName: actorFor(options).actorName,
           summary,
         },
-        () =>
-          deps.issues.comment(
+        async () =>
+          await deps.issues.comment(
             requirementId,
             issueId,
             { content },
@@ -577,12 +593,12 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
         activityId: latestActivityId(detail, detail.updatedAt),
       } satisfies McpIssueWriteData;
     },
-    "issue.linkAsset": (input, options) => {
+    "issue.linkAsset": async (input, options) => {
       const { confirmationToken, idempotencyKey, ...payload } = input;
       const { requirementId, issueId, assetId, relationType } = payload;
       const target = issueTarget(requirementId, issueId);
       const summary = writeSummary("issue.linkAsset", payload);
-      writes.execute(
+      await writes.execute(
         {
           tool: "issue.linkAsset",
           payload,
@@ -592,8 +608,8 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
           actorName: actorFor(options).actorName,
           summary,
         },
-        () =>
-          deps.issues.linkAsset(requirementId, issueId, {
+        async () =>
+          await deps.issues.linkAsset(requirementId, issueId, {
             assetId,
             relationType,
           }),
@@ -605,12 +621,12 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
         linked: true,
       } satisfies McpIssueLinkWriteData;
     },
-    "issue.unlinkAsset": (input, options) => {
+    "issue.unlinkAsset": async (input, options) => {
       const { confirmationToken, idempotencyKey, ...payload } = input;
       const { requirementId, issueId, assetId } = payload;
       const target = issueTarget(requirementId, issueId);
       const summary = writeSummary("issue.unlinkAsset", payload);
-      writes.execute(
+      await writes.execute(
         {
           tool: "issue.unlinkAsset",
           payload,
@@ -620,7 +636,8 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
           actorName: actorFor(options).actorName,
           summary,
         },
-        () => deps.issues.unlinkAsset(requirementId, issueId, assetId),
+        async () =>
+          await deps.issues.unlinkAsset(requirementId, issueId, assetId),
       );
       return {
         issueId,
@@ -628,9 +645,9 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
         unlinked: true,
       } satisfies McpIssueUnlinkWriteData;
     },
-    "meeting.create": (input, options) => {
+    "meeting.create": async (input, options) => {
       const { confirmationToken, idempotencyKey, ...payload } = input;
-      const meeting = writes.execute(
+      const meeting = await writes.execute(
         {
           tool: "meeting.create",
           payload,
@@ -640,7 +657,7 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
           actorName: actorFor(options).actorName,
           summary: writeSummary("meeting.create", payload),
         },
-        () => deps.meetings.create(payload),
+        async () => await deps.meetings.create(payload),
       );
       return {
         meeting,
@@ -653,9 +670,9 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
         ],
       } satisfies McpMeetingWriteData;
     },
-    "meeting.update": (input, options) => {
+    "meeting.update": async (input, options) => {
       const { confirmationToken, idempotencyKey, meetingId, ...patch } = input;
-      const meeting = writes.execute(
+      const meeting = await writes.execute(
         {
           tool: "meeting.update",
           payload: { meetingId, ...patch },
@@ -668,16 +685,16 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
           actorName: actorFor(options).actorName,
           summary: writeSummary("meeting.update", { meetingId, ...patch }),
         },
-        () => deps.meetings.update(meetingId, patch),
+        async () => await deps.meetings.update(meetingId, patch),
       );
       return {
         meeting,
         changedFields: Object.keys(patch),
       } satisfies McpMeetingWriteData;
     },
-    "meeting.delete": (input, options) => {
+    "meeting.delete": async (input, options) => {
       const { confirmationToken, idempotencyKey, meetingId } = input;
-      writes.execute(
+      await writes.execute(
         {
           tool: "meeting.delete",
           payload: { meetingId },
@@ -687,13 +704,13 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
           actorName: actorFor(options).actorName,
           summary: writeSummary("meeting.delete", { meetingId }),
         },
-        () => deps.meetings.remove(meetingId),
+        async () => await deps.meetings.remove(meetingId),
       );
       return { meetingId, deleted: true } satisfies McpMeetingDeleteData;
     },
-    "note.create": (input, options) => {
+    "note.create": async (input, options) => {
       const { confirmationToken, idempotencyKey, ...payload } = input;
-      const note = writes.execute(
+      const note = await writes.execute(
         {
           tool: "note.create",
           payload,
@@ -703,16 +720,16 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
           actorName: actorFor(options).actorName,
           summary: writeSummary("note.create", payload),
         },
-        () => deps.notes.create(payload),
+        async () => await deps.notes.create(payload),
       );
       return {
         note,
         changedFields: ["title", "content", "type", "color", "isPinned"],
       } satisfies McpNoteWriteData;
     },
-    "note.update": (input, options) => {
+    "note.update": async (input, options) => {
       const { confirmationToken, idempotencyKey, noteId, ...patch } = input;
-      const note = writes.execute(
+      const note = await writes.execute(
         {
           tool: "note.update",
           payload: { noteId, ...patch },
@@ -722,16 +739,16 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
           actorName: actorFor(options).actorName,
           summary: writeSummary("note.update", { noteId, ...patch }),
         },
-        () => deps.notes.update(noteId, patch),
+        async () => await deps.notes.update(noteId, patch),
       );
       return {
         note,
         changedFields: Object.keys(patch),
       } satisfies McpNoteWriteData;
     },
-    "note.archive": (input, options) => {
+    "note.archive": async (input, options) => {
       const { confirmationToken, idempotencyKey, noteId, archived } = input;
-      const note = writes.execute(
+      const note = await writes.execute(
         {
           tool: "note.archive",
           payload: { noteId, archived },
@@ -741,13 +758,13 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
           actorName: actorFor(options).actorName,
           summary: writeSummary("note.archive", { noteId, archived }),
         },
-        () => deps.notes.update(noteId, { isArchived: archived }),
+        async () => await deps.notes.update(noteId, { isArchived: archived }),
       );
       return { note, archived } satisfies McpNoteArchiveData;
     },
-    "note.delete": (input, options) => {
+    "note.delete": async (input, options) => {
       const { confirmationToken, idempotencyKey, noteId } = input;
-      writes.execute(
+      await writes.execute(
         {
           tool: "note.delete",
           payload: { noteId },
@@ -757,13 +774,13 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
           actorName: actorFor(options).actorName,
           summary: writeSummary("note.delete", { noteId }),
         },
-        () => deps.notes.remove(noteId),
+        async () => await deps.notes.remove(noteId),
       );
       return { noteId, deleted: true } satisfies McpNoteDeleteData;
     },
-    "note.convertToTask": (input, options) => {
+    "note.convertToTask": async (input, options) => {
       const { confirmationToken, idempotencyKey, noteId } = input;
-      const result = writes.execute(
+      const result = await writes.execute(
         {
           tool: "note.convertToTask",
           payload: { noteId },
@@ -773,13 +790,13 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
           actorName: actorFor(options).actorName,
           summary: writeSummary("note.convertToTask", { noteId }),
         },
-        () => deps.notes.convert(noteId),
+        async () => await deps.notes.convert(noteId),
       );
       return result satisfies McpNoteConvertData;
     },
-    "requirement.memory.update": (input, options) => {
+    "requirement.memory.update": async (input, options) => {
       const { idempotencyKey, ...payload } = input;
-      const result = writes.executeAuto(
+      const result = await writes.executeAuto(
         {
           tool: "requirement.memory.update",
           payload,
@@ -788,8 +805,8 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
           actorName: actorFor(options).actorName,
           summary: writeSummary("requirement.memory.update", payload),
         },
-        () =>
-          deps.artifacts.updateMemory(payload.requirementId, {
+        async () =>
+          await deps.artifacts.updateMemory(payload.requirementId, {
             mode: payload.mode,
             content: payload.content,
             expectedVersion: payload.expectedVersion,
@@ -797,9 +814,9 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
       );
       return result satisfies McpMemoryWriteData;
     },
-    "artifact.createText": (input, options) => {
+    "artifact.createText": async (input, options) => {
       const { idempotencyKey, ...payload } = input;
-      const result = writes.executeAuto(
+      const result = await writes.executeAuto(
         {
           tool: "artifact.createText",
           payload,
@@ -808,8 +825,8 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
           actorName: actorFor(options).actorName,
           summary: writeSummary("artifact.createText", payload),
         },
-        () =>
-          deps.artifacts.createTextFile(payload.requirementId, {
+        async () =>
+          await deps.artifacts.createTextFile(payload.requirementId, {
             parentId: payload.parentId,
             name: payload.name,
             content: payload.content,
@@ -817,9 +834,9 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
       );
       return result satisfies McpArtifactTextWriteData;
     },
-    "artifact.updateText": (input, options) => {
+    "artifact.updateText": async (input, options) => {
       const { idempotencyKey, ...payload } = input;
-      const result = writes.executeAuto(
+      const result = await writes.executeAuto(
         {
           tool: "artifact.updateText",
           payload,
@@ -828,27 +845,31 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
           actorName: actorFor(options).actorName,
           summary: writeSummary("artifact.updateText", payload),
         },
-        () =>
-          deps.artifacts.updateTextFile(payload.requirementId, payload.nodeId, {
-            content: payload.content,
-            expectedVersion: payload.expectedVersion,
-          }),
+        async () =>
+          await deps.artifacts.updateTextFile(
+            payload.requirementId,
+            payload.nodeId,
+            {
+              content: payload.content,
+              expectedVersion: payload.expectedVersion,
+            },
+          ),
       );
       return result satisfies McpArtifactTextWriteData;
     },
   };
 
-  const prepare = (
+  const prepare = async (
     rawInput: unknown,
     options?: McpToolCallOptions,
-  ): McpReadResult<McpWritePrepareData> => {
+  ): Promise<Awaited<McpReadResult<McpWritePrepareData>>> => {
     const input = mcpWritePrepareInput.parse(rawInput);
     const payload = mcpWritePayloadSchemas[input.tool].parse(
       input.input,
     ) as Record<string, unknown>;
     if (typeof payload.requirementId === "number")
-      deps.requirements.get(payload.requirementId);
-    const prepared = writes.prepare({
+      await deps.requirements.get(payload.requirementId);
+    const prepared = await writes.prepare({
       tool: input.tool,
       payload,
       idempotencyKey: input.idempotencyKey,
@@ -873,10 +894,10 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
     tools.set(contract.name, {
       name: contract.name,
       kind: contract.kind,
-      execute: (input, options = {}) =>
-        runAsUntrustedTool(() => ({
+      execute: async (input, options = {}) =>
+        await runAsUntrustedTool(async () => ({
           notice: MCP_UNTRUSTED_CONTENT_NOTICE,
-          data: handler(contract.input.parse(input), options),
+          data: await handler(contract.input.parse(input), options),
         })),
     });
   }
@@ -888,8 +909,8 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
   return {
     tools,
     writeEnabled: writes.isEnabled,
-    call: (name, input, options) =>
-      runAsUntrustedTool(() => {
+    call: async (name, input, options) =>
+      await runAsUntrustedTool(async () => {
         try {
           if (name === "write.prepare") {
             if (!writes.isEnabled)
@@ -898,7 +919,7 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
                 "MCP 写入能力未启用：请显式设置 SUPERPM_MCP_WRITE=1 并重启服务",
                 403,
               );
-            return { ok: true, data: prepare(input, options) };
+            return { ok: true, data: await prepare(input, options) };
           }
           const tool = tools.get(name as McpToolName);
           if (!tool) {
@@ -913,7 +934,7 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
               );
             throw new DomainError("NOT_FOUND", `未知的 MCP 工具：${name}`, 404);
           }
-          return { ok: true, data: tool.execute(input, options) };
+          return { ok: true, data: await tool.execute(input, options) };
         } catch (error) {
           if (error instanceof z.ZodError) {
             const issues = error.issues

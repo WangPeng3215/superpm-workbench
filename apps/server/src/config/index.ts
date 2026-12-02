@@ -2,9 +2,12 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "dotenv";
+// The backend implementation fixes the product; an environment value cannot switch databases.
+process.env.SUPERPM_EDITION = "full";
 import {
   assertDataRootAvailable,
   defaultDataHome,
+  ensureProductDataRoot,
   isPackagedRoot,
   resolveDataRoot,
   type DataRootResolution,
@@ -28,6 +31,8 @@ function findProjectRoot() {
 }
 export const projectRoot = findProjectRoot();
 export const isPackagedInstall = isPackagedRoot(projectRoot);
+// Every Full installation is a server product, including direct MCP/CLI entrypoints.
+if (isPackagedInstall) process.env.SUPERPM_MODE = "server";
 export const installRoot = resolve(
   process.env.SUPERPM_INSTALL_ROOT ||
     (isPackagedInstall ? dirname(projectRoot) : projectRoot),
@@ -44,7 +49,7 @@ export function resolveAppDataRoot(
   return resolveDataRoot({
     env,
     packaged: isPackagedInstall,
-    developmentRoot: projectRoot,
+    developmentRoot: join(projectRoot, ".local", "full"),
   });
 }
 
@@ -59,7 +64,7 @@ export function loadEnv(
   const resolution = resolveDataRoot({
     env,
     packaged: isPackagedRoot(root),
-    developmentRoot: root,
+    developmentRoot: join(root, ".local", "full"),
   });
   if (resolution.source === "development") return undefined;
   if (!original.SUPERPM_HOME && resolution.source !== "env")
@@ -79,7 +84,8 @@ export function loadEnv(
   return resolution.home;
 }
 export const appHome = loadEnv(projectRoot);
-export const homePath = appHome ?? projectRoot;
+export const homePath = appHome ?? join(projectRoot, ".local", "full");
+ensureProductDataRoot(homePath, { ...process.env, SUPERPM_EDITION: "full" });
 // 旧安装目录中可能保存着 data/、workspace/ 与 .env；发布包升级后由启动器指向原安装根。
 export const legacyRoot = resolve(
   process.env.SUPERPM_LEGACY_ROOT || projectRoot,
@@ -91,7 +97,9 @@ export function resolveAllowSystemOpen(value?: string): boolean {
   return normalized !== "0" && normalized !== "false" && normalized !== "off";
 }
 export const allowSystemOpen = resolveAllowSystemOpen(
-  process.env.SUPERPM_ALLOW_SYSTEM_OPEN,
+  process.env.SUPERPM_MODE === "server"
+    ? "off"
+    : process.env.SUPERPM_ALLOW_SYSTEM_OPEN,
 );
 /**
  * 监听地址：默认只监听回环，避免把带登录的本机服务暴露到局域网。
@@ -109,13 +117,13 @@ export function resolveListenHost(
  * 部署到托管环境时常把前端产物放在别处（服务端 bundle 与前端产物分开上传），
  * 用 SUPERPM_WEB_DIR 指定相对项目根的路径或绝对路径。
  */
-export function resolveWebRoot(
-  env: NodeJS.ProcessEnv = process.env,
-): string {
+export function resolveWebRoot(env: NodeJS.ProcessEnv = process.env): string {
   const fallback = join(projectRoot, "apps", "web", "dist");
   const configured = env.SUPERPM_WEB_DIR?.trim();
   if (!configured) return fallback;
-  return isAbsolute(configured) ? resolve(configured) : resolve(projectRoot, configured);
+  return isAbsolute(configured)
+    ? resolve(configured)
+    : resolve(projectRoot, configured);
 }
 /**
  * 是否开放自助注册。
@@ -125,6 +133,7 @@ export function resolveWebRoot(
 export function resolveRegistrationEnabled(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
+  if (env.SUPERPM_MODE === "server") return false;
   const configured = env.SUPERPM_ALLOW_REGISTRATION?.trim().toLowerCase();
   if (!configured) return true;
   return !["off", "false", "0", "no", "disabled"].includes(configured);

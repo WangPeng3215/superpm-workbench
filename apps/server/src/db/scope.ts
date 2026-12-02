@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type Database from "better-sqlite3";
+import type Database from "./database.js";
 
 /**
  * 用户数据隔离地基（开发文档 §3「单库 + user_id」）
@@ -16,7 +16,7 @@ import type Database from "better-sqlite3";
 
 export interface UserScope {
   userId: number;
-  /** 超管：可读全部用户数据（写仍然归属本人） */
+  /** 系统维护身份，不豁免业务数据归属。 */
   isAdmin: boolean;
 }
 
@@ -276,7 +276,7 @@ export function ownerFilterSql(alias: string): {
   params: number[];
 } {
   const scope = currentUserScope();
-  if (!scope || scope.isAdmin) return { sql: "", params: [] };
+  if (!scope) return { sql: "", params: [] };
   return { sql: ` AND ${alias}.user_id = ?`, params: [scope.userId] };
 }
 
@@ -364,8 +364,6 @@ function rewriteFiltered(
 ): ScopeRewrite | null {
   const mentioned = mentionsScopedTable(masked);
   if (!mentioned.length) return null;
-  // 超管：读全库、可维护任意用户数据，因此不做任何归属过滤
-  if (scope.isAdmin) return null;
   if (/\buser_id\b/i.test(masked)) return null;
   if (mentioned.length > 1)
     throw new ScopeError(

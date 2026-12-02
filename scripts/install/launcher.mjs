@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getProduct } from "../../packages/shared/src/product.ts";
 import {
   activeOperationLock,
   assertDataRootAvailable,
@@ -19,6 +20,28 @@ const runtimeNode = join(
   process.platform === "win32" ? "node.exe" : "node",
 );
 const serverEntry = join(appRoot, "apps", "server", "dist", "index.js");
+const packagedProduct = JSON.parse(
+  readFileSync(join(appRoot, "package.json"), "utf8"),
+);
+if (packagedProduct.edition) {
+  const product = getProduct({ SUPERPM_EDITION: packagedProduct.edition });
+  if (
+    packagedProduct.name !== product.name ||
+    packagedProduct.databaseEngine !== product.databaseEngine
+  )
+    throw new Error("安装包产品身份不一致，请重新下载对应版本的完整包。");
+  const installed = JSON.parse(
+    readFileSync(join(installRoot, "install.json"), "utf8"),
+  );
+  if (
+    installed.name !== product.name ||
+    installed.edition !== product.edition ||
+    installed.databaseEngine !== product.databaseEngine
+  )
+    throw new Error("安装目录与程序产品身份不一致，不能混装完整版和个人版。");
+  process.env.SUPERPM_EDITION = product.edition;
+  if (product.edition === "full") process.env.SUPERPM_MODE = "server";
+}
 
 let resolution;
 try {

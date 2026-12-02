@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "../db/database.js";
 import type { ProjectCapabilities, ProjectRole } from "@superpm/shared";
 import { currentUserScope } from "../db/scope.js";
 import { DomainError } from "./domain-error.js";
@@ -14,30 +14,30 @@ export interface ProjectAccessRow {
 }
 export type ProjectAction =
   "read" | "edit" | "members" | "requirements" | "archive" | "lifecycle";
-export function currentActor(db: Database.Database) {
+export async function currentActor(db: Database.Database) {
   const scope = currentUserScope();
   if (!scope || isUntrustedToolContext())
     throw new DomainError("UNAUTHORIZED", "项目操作需要可信账号身份", 401);
-  const user = db
+  const user = (await db
     .prepare("SELECT id, username, display_name, status FROM users WHERE id=?")
-    .get(scope.userId) as
+    .get(scope.userId)) as
     | { id: number; username: string; display_name: string; status: string }
     | undefined;
   if (!user || user.status !== "active")
     throw new DomainError("UNAUTHORIZED", "账号已失效", 401);
   return { ...user, isAdmin: scope.isAdmin };
 }
-export function projectRolesFor(
+export async function projectRolesFor(
   db: Database.Database,
   projectId: number,
   userId: number,
-): ProjectRole[] {
+): Promise<Awaited<ProjectRole[]>> {
   return (
-    db
+    (await db
       .prepare(
         `SELECT r.role FROM project_member_roles r JOIN project_members m ON m.project_id=r.project_id AND m.user_id=r.user_id JOIN users u ON u.id=m.user_id WHERE r.project_id=? AND r.user_id=? AND m.status='active' AND u.status='active' ORDER BY r.role`,
       )
-      .all(projectId, userId) as { role: ProjectRole }[]
+      .all(projectId, userId)) as { role: ProjectRole }[]
   ).map((x) => x.role);
 }
 export function capabilitiesFor(
@@ -56,7 +56,7 @@ export function capabilitiesFor(
     canCloseProject: owner,
   };
 }
-export function assertProjectAccess(
+export async function assertProjectAccess(
   db: Database.Database,
   projectId: number,
   action: ProjectAction = "read",
@@ -65,11 +65,12 @@ export function assertProjectAccess(
   const scope = currentUserScope();
   if (!scope || isUntrustedToolContext())
     throw new DomainError("NOT_FOUND", "项目不存在", 404);
-  const actor = currentActor(db);
-  const row = db.prepare("SELECT * FROM projects WHERE id=?").get(projectId) as
-    ProjectAccessRow | undefined;
-  const roles = projectRolesFor(db, projectId, actor.id);
-  if (!row || (!roles.length && !actor.isAdmin))
+  const actor = await currentActor(db);
+  const row = (await db
+    .prepare("SELECT * FROM projects WHERE id=?")
+    .get(projectId)) as ProjectAccessRow | undefined;
+  const roles = await projectRolesFor(db, projectId, actor.id);
+  if (!row || !roles.length)
     throw new DomainError("NOT_FOUND", "项目不存在", 404);
   if (action === "read") return { project: row, roles, actor };
   const permitted =

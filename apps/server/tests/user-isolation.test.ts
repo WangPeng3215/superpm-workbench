@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, createApp } from "./mysql-legacy-helper.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
-import { createApp } from "../src/app";
 
 /**
  * 越权测试（开发文档 §5）：
@@ -71,7 +71,7 @@ describe("用户数据隔离", () => {
     }
   });
 
-  it("注册后账号互相独立，admin 仍可用默认口令登录", async () => {
+  it("注册后账号互相独立，管理员可用测试配置口令登录", async () => {
     const me = await as(alice, "GET", "/api/auth/me");
     expect(me.statusCode).toBe(200);
     expect(me.json()).toMatchObject({
@@ -117,9 +117,9 @@ describe("用户数据隔离", () => {
     const aliceList = await as(alice, "GET", "/api/requirements");
     expect(aliceList.json().items).toHaveLength(1);
 
-    // admin 作为超管可见全部用户数据
+    // Account administration does not grant access to Alice's private content.
     const adminList = await as(adminCookie, "GET", "/api/requirements");
-    expect(adminList.json().items).toHaveLength(1);
+    expect(adminList.json().items).toHaveLength(0);
   });
 
   it("拿别人需求 ID 打读接口一律 404", async () => {
@@ -388,7 +388,7 @@ describe("用户数据隔离", () => {
         proposedAt: "2026-11-12",
       })
     ).json().id;
-    // 通过超管视角确认归属：超管能看到，两个普通账号各自只能看到自己的
+    // Each account, including the administrator, keeps its own private scope.
     const aliceIds = (await as(alice, "GET", "/api/requirements"))
       .json()
       .items.map((item: { id: number }) => item.id);
@@ -398,6 +398,6 @@ describe("用户数据隔离", () => {
     ).toHaveLength(0);
     expect(
       (await as(adminCookie, "GET", "/api/requirements")).json().items,
-    ).toHaveLength(1);
+    ).toHaveLength(0);
   });
 });

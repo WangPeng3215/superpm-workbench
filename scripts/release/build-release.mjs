@@ -41,10 +41,12 @@ function parseArgs(argv) {
     smoke: true,
     skipBuild: false,
     skillOnly: false,
+    edition: "full",
   };
   for (let index = 0; index < argv.length; index++) {
     const item = argv[index];
-    if (item === "--version") options.version = argv[++index];
+    if (item === "--edition") options.edition = argv[++index];
+    else if (item === "--version") options.version = argv[++index];
     else if (item === "--out") options.out = argv[++index];
     else if (item === "--node-version") options.nodeVersion = argv[++index];
     else if (item === "--runtime-source") options.runtimeSource = argv[++index];
@@ -63,6 +65,17 @@ function parseArgs(argv) {
     throw new Error(`版本号无效：${options.version}`);
   if (!["download", "local"].includes(options.runtimeSource))
     throw new Error(`--runtime-source 只能是 download 或 local`);
+  if (!["full", "lite"].includes(options.edition))
+    throw new Error("--edition 只能是 full 或 lite");
+  const lite = options.edition === "lite";
+  options.productName = lite ? "superpm-workbench-lite" : "superpm-workbench";
+  options.displayName = lite ? "superPM-workbench-lite" : "superPM-workbench";
+  options.databaseEngine = lite ? "sqlite" : "mysql";
+  options.serverDirectory = lite ? "apps/server-lite" : "apps/server";
+  options.serverWorkspace = lite ? "@superpm/server-lite" : "@superpm/server";
+  options.webDirectory = lite ? "apps/web/dist-lite" : "apps/web/dist";
+  options.migrationsDirectory = lite ? "drizzle" : "drizzle-mysql";
+  options.tagPrefix = lite ? "lite-v" : "workbench-v";
   return options;
 }
 
@@ -240,14 +253,17 @@ async function ensureRuntime(cacheRoot, version, source) {
   return { node, license };
 }
 
-function stageApp(work, version) {
+function stageApp(work, options) {
+  const { version } = options;
   const app = join(work, "app");
   mkdirSync(app, { recursive: true });
   writeFileSync(
     join(app, "package.json"),
     `${JSON.stringify(
       {
-        name: "superpm-workbench",
+        name: options.productName,
+        edition: options.edition,
+        databaseEngine: options.databaseEngine,
         version,
         private: true,
         type: "module",
@@ -257,9 +273,16 @@ function stageApp(work, version) {
       2,
     )}\n`,
   );
-  copy("apps/server/dist", app);
-  copy("apps/server/drizzle", app);
-  copy("apps/web/dist", app);
+  copy(`${options.serverDirectory}/dist`, app, "apps/server/dist");
+  copy(
+    `${options.serverDirectory}/${options.migrationsDirectory}`,
+    app,
+    `apps/server/${options.migrationsDirectory}`,
+  );
+  // Full retains the read-only legacy import CLI, whose schema guard reads SQLite migrations.
+  if (options.edition === "full")
+    copy("apps/server/drizzle", app, "apps/server/drizzle");
+  copy(options.webDirectory, app, "apps/web/dist");
 
   const modules = join(app, "node_modules");
   const copyPackage = (name, files) => {
@@ -284,10 +307,14 @@ function stageApp(work, version) {
 
   writeFileSync(
     join(app, "README.txt"),
-    `superPM Workbench v${version}\n\n此目录为可替换程序目录，请勿手工修改。\n数据保存在数据根（默认 %LOCALAPPDATA%\\superPM）。\n`,
+    `${options.displayName} v${version} (${options.databaseEngine})\n\n此目录为可替换程序目录，请勿手工修改。\n默认数据根 %LOCALAPPDATA%\\${options.displayName}。\n`,
   );
-  const schema = schemaVersionOf(join(app, "apps", "server", "drizzle"));
-  const expected = schemaVersionOf(join(repoRoot, "apps", "server", "drizzle"));
+  const schema = schemaVersionOf(
+    join(app, "apps", "server", options.migrationsDirectory),
+  );
+  const expected = schemaVersionOf(
+    join(repoRoot, options.serverDirectory, options.migrationsDirectory),
+  );
   if (schema !== expected)
     throw new Error(
       `数据库迁移文件不完整：包内 schema ${schema}，仓库 schema ${expected}`,
@@ -295,22 +322,65 @@ function stageApp(work, version) {
   return { app, schema };
 }
 
-function stageSkill(work, version) {
+function stageSkill(work, version, options) {
   const root = join(work, "skill");
-  const skill = join(root, "superpm");
+  const skill = join(root, options.productName);
   mkdirSync(skill, { recursive: true });
   copy(".agents/skills/superpm/SKILL.md", skill, "SKILL.md");
   copy(".agents/skills/superpm/references", skill, "references");
   copy("docs/mcp.md", skill, "docs/mcp.md");
+  // 同一份说明按安装产品生成，避免两个 Skill 覆盖或连接另一版默认数据根。
+  for (const file of walk(skill).filter((item) =>
+    item.relative.endsWith(".md"),
+  )) {
+    let text = readFileSync(file.absolute, "utf8")
+      .replace(/\r+\n/g, "\n")
+      .replaceAll("superPM Workbench", options.displayName)
+      .replaceAll("%APPDATA%\\superPM\\", `%APPDATA%\\${options.displayName}\\`)
+      .replace(
+        /%LOCALAPPDATA%\\superPM(?![-A-Za-z0-9])/g,
+        `%LOCALAPPDATA%\\${options.displayName}`,
+      );
+    if (options.edition === "lite")
+      text = text.replaceAll("127.0.0.1:3001", "127.0.0.1:3002");
+    writeFileSync(file.absolute, text);
+  }
+  const entry = join(skill, "SKILL.md");
+  let skillText = readFileSync(entry, "utf8").replace(
+    /^name: superpm$/m,
+    `name: ${options.productName}`,
+  );
+  const editionNotice =
+    options.edition === "lite"
+      ? `产品固定为 ${options.displayName}（SQLite 单人本地版）。无团队、成员、角色或多人分配功能；个人项目与任务能力保留。默认端口 3002；不要连接完整版的数据根或 MySQL。`
+      : `产品固定为 ${options.displayName}（MySQL 团队完整版）。需配置 MySQL；云端和私有部署见部署文档。自动更新与 SQLite 文件备份/迁移不适用于本产品，须使用服务端离线备份及停机部署。`;
+  skillText = skillText.replace(/(# [^\n]+\n)/, `$1\n${editionNotice}\n`);
+  if (options.edition === "lite") {
+    skillText = skillText.replaceAll("127.0.0.1:3001", "127.0.0.1:3002");
+    skillText = skillText.replace(
+      /^- 项目管理：.*$/m,
+      "- 项目管理：个人项目需求、跨日任务、交付验收、结项与项目资料；概览展示执行进度、风险和工时。",
+    );
+  } else {
+    skillText = skillText.replace(
+      /^- 本地数据：.*$/m,
+      "- 服务端数据：MySQL 数据库和数据根 workspace 文件目录；需独立备份数据库与业务文件。禁止使用 SQLite 数据根迁移、文件式备份或自动回滚更新。",
+    );
+  }
+  writeFileSync(entry, skillText);
+  writeFileSync(
+    join(skill, "EDITION.txt"),
+    `${options.displayName}\n产品：${options.productName}\n数据库：${options.databaseEngine}\n版本：${version}\n默认数据根：%LOCALAPPDATA%\\${options.displayName}\n请使用对应产品的安装目录和 MCP，不连接另一版数据根。\n`,
+  );
   writeFileSync(
     join(skill, "INSTALL.txt"),
     `superPM Workbench Skill v${version}
 
 适用：从 GitHub Release 安装包部署的 superPM Workbench。
 
-安装：把 superpm 目录复制到 AI 客户端的用户级 skills 目录，例如：
-  Qoder        %USERPROFILE%\\.qoder\\skills\\superpm
-  Claude Code  %USERPROFILE%\\.claude\\skills\\superpm
+安装：把 ${options.productName} 目录复制到 AI 客户端的用户级 skills 目录，例如：
+  Qoder        %USERPROFILE%\\.qoder\\skills\\${options.productName}
+  Claude Code  %USERPROFILE%\\.claude\\skills\\${options.productName}
 其他客户端：放入其支持的 skills 目录，或让 AI 直接读取 SKILL.md。
 
 说明：
@@ -327,6 +397,10 @@ async function stageInstall(work, options, appStage, runtime) {
   const install = join(work, "install");
   mkdirSync(join(install, "bin"), { recursive: true });
   mkdirSync(join(install, "runtime"), { recursive: true });
+  for (const file of ["dual-edition.md", "deploy-server.md", "deploy-linux.md"])
+    copy(`docs/${file}`, install);
+  if (options.edition === "full")
+    copy(".env.example", install, "Full.env.example");
   copyFileSync(
     join(repoRoot, "scripts/install/SuperPM.cmd"),
     join(install, "SuperPM.cmd"),
@@ -377,12 +451,14 @@ async function stageInstall(work, options, appStage, runtime) {
     join(install, "install.json"),
     `${JSON.stringify(
       {
-        name: "superpm-workbench",
+        name: options.productName,
+        edition: options.edition,
+        databaseEngine: options.databaseEngine,
         version: options.version,
         platform: "win32-x64",
         schemaVersion: appStage.schema,
         builtAt: new Date().toISOString(),
-        updaterVersion: "1.1.3",
+        updaterVersion: "1.4.0",
       },
       null,
       2,
@@ -390,14 +466,15 @@ async function stageInstall(work, options, appStage, runtime) {
   );
   writeFileSync(
     join(install, "README.txt"),
-    `superPM Workbench v${options.version}
+    `${options.displayName} v${options.version} (${options.databaseEngine})
 
 启动：双击 SuperPM.cmd
 停止：Stop.cmd（服务无响应时用 Stop.cmd -Force 强制结束）
-更新：Update.cmd --manifest <更新清单地址>
-数据根：%LOCALAPPDATA%\\superPM（可用 SUPERPM_HOME 覆盖）
-      可在应用「设置 → 数据存储位置」中修改并迁移现有数据
+更新：${options.edition === "lite" ? "Update.cmd --manifest <Lite 更新清单地址>" : "完成 MySQL 与文件备份后，停机手动替换程序；不使用 Update.cmd"}
+数据根：%LOCALAPPDATA%\\${options.displayName}（可用 SUPERPM_HOME 覆盖）
+${options.edition === "lite" ? "      可在应用「设置 → 数据存储位置」中修改并迁移 Lite 数据；迁移须独立备份" : "      业务数据位于 MySQL；文件目录与数据库须成套维护，不使用 SQLite 数据根迁移"}
 日志：数据根 logs\\ 目录
+${options.edition === "full" ? "\nMySQL 完整版：启动前在数据根 .env 配置 SUPERPM_DATABASE_URL 和初始管理员凭据。需先部署 MySQL；服务默认只监听本机，反向代理部署请按 docs/deploy-server.md 配置。先停止 HTTP/MCP，再离线备份 MySQL 与业务文件并替换程序；禁止使用 SQLite 文件式更新器。" : "\nSQLite 本地个人版：默认端口 3002，只监听本机；不支持团队、成员、角色或多人分配。初次启动为独立空数据库，不自动读取旧版本数据。"}
 `,
   );
   return install;
@@ -466,12 +543,14 @@ function writeManifest(out, options, manifest, full, update) {
   const baseUrl = `https://github.com/${options.repo}/releases/download/${options.tag}`;
   const result = {
     manifestVersion: 1,
-    name: "superpm-workbench",
+    name: options.productName,
+    edition: options.edition,
+    databaseEngine: options.databaseEngine,
     version: options.version,
     platform: "win32-x64",
     releasedAt: new Date().toISOString(),
     schemaVersion: manifest.schemaVersion,
-    minUpdaterVersion: "1.1.3",
+    minUpdaterVersion: "1.4.0",
     notes: options.notes || `superPM Workbench v${options.version}`,
     full: {
       file: full.file,
@@ -497,17 +576,20 @@ async function main() {
     console.log(`用法：node scripts/release/build-release.mjs [选项]
 
   --version <版本>        覆盖包版本（默认根 package.json）
+  --edition <产品>        full（MySQL）| lite（SQLite）
   --out <目录>            输出目录（默认 release/）
   --node-version <版本>   自带 Node 版本（默认 22.22.0）
   --runtime-source <来源> download | local（默认 download）
   --repo <owner/repo>     GitHub 仓库
-  --tag <标签>            Release 标签（默认 v<版本>）
+  --tag <标签>            Release 标签（默认 workbench-v<版本> / lite-v<版本>）
   --notes <说明>          更新说明
   --no-smoke              跳过安装包冒烟测试
   --skill-only            只生成 AI Skill 包，不构建安装包`);
     return;
   }
-  options.tag = options.tag ?? `v${options.version}`;
+  options.tag = options.tag ?? `${options.tagPrefix}${options.version}`;
+  if (options.tag !== `${options.tagPrefix}${options.version}`)
+    throw new Error("Release 标签必须与产品及版本匹配");
   const out = resolve(options.out);
   const cache = join(repoRoot, ".release-cache");
   // 安装包需要真实执行自带运行时；放在仓库内会被开发环境的写入沙箱限制。
@@ -518,13 +600,13 @@ async function main() {
   mkdirSync(out, { recursive: true });
 
   if (options.skillOnly) {
-    const skillFile = `superpm-skill-${options.version}.zip`;
+    const skillFile = `${options.productName}-skill-${options.version}.zip`;
     const skillPath = join(out, skillFile);
     console.log("[release] 生成 AI Skill 包…");
     const skill = await createZip(
       skillPath,
-      stageSkill(work, options.version),
-      "superpm/",
+      stageSkill(work, options.version, options),
+      `${options.productName}/`,
     );
     rmSync(work, { recursive: true, force: true });
     console.log(
@@ -535,12 +617,16 @@ async function main() {
 
   if (!options.skipBuild) {
     console.log(`[release] 构建 v${options.version}…`);
-    const env = { ...process.env, SUPERPM_BUILD_VERSION: options.version };
+    const env = {
+      ...process.env,
+      SUPERPM_BUILD_VERSION: options.version,
+      SUPERPM_EDITION: options.edition,
+    };
     run("npm", ["run", "build", "-w", "@superpm/web"], env);
-    run("npm", ["run", "build", "-w", "@superpm/server"], env);
+    run("npm", ["run", "build", "-w", options.serverWorkspace], env);
   }
 
-  const appStage = stageApp(work, options.version);
+  const appStage = stageApp(work, options);
   const runtime = await ensureRuntime(
     cache,
     options.nodeVersion,
@@ -548,9 +634,9 @@ async function main() {
   );
   const install = await stageInstall(work, options, appStage, runtime);
 
-  const folder = `superpm-workbench-${options.version}-win-x64`;
+  const folder = `${options.productName}-${options.version}-win-x64`;
   const fullFile = `${folder}.zip`;
-  const updateFile = `superpm-workbench-${options.version}-update-win-x64.zip`;
+  const updateFile = `${options.productName}-${options.version}-update-win-x64.zip`;
   const fullPath = join(out, fullFile);
   const updatePath = join(out, updateFile);
 
@@ -566,32 +652,26 @@ async function main() {
   );
   writeFileSync(
     join(repairStage, "使用说明.txt"),
-    `superPM 更新器修复包 v${options.version}（更新器 1.1.3）
+    `${options.displayName} 更新器 v${options.version}（更新器 1.4.0）
 
-1. 在所有 AI 客户端中断开 superPM MCP 连接，停止 HTTP 服务，确认没有更新正在运行。
-2. 备份安装目录中的 bin/updater.mjs，将本包 updater.mjs 复制到该位置。
-3. 在安装目录执行：
-   Update.cmd --manifest https://github.com/${options.repo}/releases/download/${options.tag}/update-manifest.json --force
+本工具仅供相同产品的新安装版维护。禁止复制到另一产品或旧 superPM 1.3 安装目录。
 
---force 允许结束经过身份核验的 MCP 进程，默认先等待 15 秒。
-此修复包含 HTTP/MCP 进程身份核验、实际数据目录备份与校验回滚、命令输出完整读取。
-增量更新只替换 app，不会替换旧 updater.mjs；完整安装包已包含此修复。
-手动替换 updater.mjs 不刷新 install.json 的更新器版本，请使用上面的命令行更新。完整包会同步安装元数据。
-若仍失败，请查看实际数据根 logs/update.log 和 updates/last-update.json。
-本包只替换程序文件，不修改数据库、工作区、原型或数据根配置。
+${options.edition === "full" ? "MySQL 完整版：此更新器明确禁止 SQLite 文件式自动更新和回滚。请先执行服务端离线备份，再停机替换部署包。" : "SQLite 个人版：建议直接使用完整安装包自带的 bin/updater.mjs。应用内检查更新会限定 lite-v 发布渠道，安装前核对产品身份、文件摘要并备份数据库及工作区。"}
+
+本包不执行数据迁移；不要改动原型目录。
 `,
   );
-  const repairFile = `superpm-mcp-updater-repair-${options.version}.zip`;
+  const repairFile = `${options.productName}-updater-${options.version}.zip`;
   const repairPath = join(out, repairFile);
   console.log("[release] 生成更新器修复包…");
   const repair = await createZip(repairPath, repairStage, "");
-  const skillFile = `superpm-skill-${options.version}.zip`;
+  const skillFile = `${options.productName}-skill-${options.version}.zip`;
   const skillPath = join(out, skillFile);
   console.log("[release] 生成 AI Skill 包…");
   const skill = await createZip(
     skillPath,
-    stageSkill(work, options.version),
-    "superpm/",
+    stageSkill(work, options.version, options),
+    `${options.productName}/`,
   );
   const manifest = writeManifest(
     out,

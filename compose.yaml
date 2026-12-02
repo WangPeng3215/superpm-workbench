@@ -1,0 +1,76 @@
+name: superpm-team
+
+services:
+  mysql:
+    image: mysql:8.0.46
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${SUPERPM_MYSQL_DATABASE:-superpm}
+      MYSQL_USER: ${SUPERPM_MYSQL_USER:-superpm}
+      MYSQL_PASSWORD: ${SUPERPM_MYSQL_PASSWORD:?Set SUPERPM_MYSQL_PASSWORD in the deployment environment}
+      MYSQL_ROOT_PASSWORD: ${SUPERPM_MYSQL_ROOT_PASSWORD:?Set SUPERPM_MYSQL_ROOT_PASSWORD in the deployment environment}
+    command:
+      [
+        "--character-set-server=utf8mb4",
+        "--default-time-zone=+00:00",
+        "--log-bin-trust-function-creators=ON",
+      ]
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - database
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$${MYSQL_PASSWORD}" mysql --protocol=TCP --host=127.0.0.1
+          --user="$${MYSQL_USER}" --database="$${MYSQL_DATABASE}"
+          --silent --skip-column-names --execute='SELECT 1' >/dev/null
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  app:
+    image: ${SUPERPM_IMAGE:-superpm-team:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    init: true
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      SUPERPM_EDITION: full
+      SUPERPM_MODE: server
+      SUPERPM_HOST: 0.0.0.0
+      PORT: "3001"
+      SUPERPM_HOME: /var/lib/superpm
+      SUPERPM_MYSQL_HOST: mysql
+      SUPERPM_MYSQL_PORT: "3306"
+      SUPERPM_MYSQL_DATABASE: ${SUPERPM_MYSQL_DATABASE:-superpm}
+      SUPERPM_MYSQL_USER: ${SUPERPM_MYSQL_USER:-superpm}
+      SUPERPM_MYSQL_PASSWORD: ${SUPERPM_MYSQL_PASSWORD:?Set SUPERPM_MYSQL_PASSWORD in the deployment environment}
+      SUPERPM_ADMIN_PASSWORD: ${SUPERPM_ADMIN_PASSWORD:?Set SUPERPM_ADMIN_PASSWORD before the first server start}
+      SUPERPM_COOKIE_SECURE: ${SUPERPM_COOKIE_SECURE:-false}
+      SUPERPM_ALLOW_REGISTRATION: "off"
+      SUPERPM_ALLOW_SYSTEM_OPEN: "0"
+    ports:
+      - "127.0.0.1:${SUPERPM_HTTP_PORT:-3001}:3001"
+    volumes:
+      - app_data:/var/lib/superpm
+    networks:
+      - frontend
+      - database
+    stop_grace_period: 30s
+
+networks:
+  frontend:
+  database:
+    internal: true
+
+volumes:
+  mysql_data:
+  app_data:

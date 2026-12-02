@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, createApp } from "./mysql-legacy-helper.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { createApp } from "../src/app.js";
 
 describe("共享需求资源 HTTP 权限和版本", () => {
   let app: FastifyInstance;

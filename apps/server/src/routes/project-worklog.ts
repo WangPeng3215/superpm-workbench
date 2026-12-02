@@ -11,7 +11,7 @@ export function registerProjectWorklogRoutes(
   app.get(
     "/api/projects/:id/worklog",
     async (request: FastifyRequest) =>
-      service.get(
+      await service.get(
         projectIdSchema.parse((request.params as { id: string }).id),
       ),
   );

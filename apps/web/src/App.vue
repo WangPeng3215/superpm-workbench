@@ -13,9 +13,9 @@ import {
 } from "@ant-design/icons-vue";
 import type { SystemInfo } from "@superpm/shared";
 import type { PendingOldData } from "@superpm/shared/data-root-contract";
-import { request } from "./api/client";
+import { errorMessage, request } from "./api/client";
 import { changePassword, logout } from "./api/auth";
-import { clearAuthUser } from "./stores/auth";
+import { authStore, clearAuthUser } from "./stores/auth";
 import { clearTabs, restoreTabs, syncRoute, tabsStore } from "./stores/tabs";
 import AppSidebar from "./components/layout/AppSidebar.vue";
 import AppTopbar from "./components/layout/AppTopbar.vue";
@@ -47,7 +47,7 @@ async function checkPendingCleanup() {
   try {
     const info = await request<SystemInfo>("/system");
     cleanupChecked = true;
-    if (info.pendingOldData) {
+    if (!info.serverMode && info.pendingOldData) {
       pendingCleanup.value = info.pendingOldData;
       cleanupNewHome.value = info.homePath;
       cleanupDialogVisible.value = true;
@@ -116,12 +116,17 @@ async function confirmLogout() {
   }
   clearEditingSessions();
   clearAuthUser();
+  pwdDialogVisible.value = false;
   await router.push("/login");
 }
 
 // ===== 修改密码弹窗 =====
 const pwdDialogVisible = ref(false);
 const pwdSubmitting = ref(false);
+const pwdError = ref("");
+const mustChangePassword = computed(() =>
+  Boolean(authStore.user?.mustChangePassword),
+);
 const pwdFormRef = ref<FormInstance>();
 const pwdForm = ref({ oldPassword: "", newPassword: "", confirmPassword: "" });
 const pwdRules: FormRules = {
@@ -150,17 +155,32 @@ const pwdRules: FormRules = {
 
 function openPasswordDialog() {
   pwdForm.value = { oldPassword: "", newPassword: "", confirmPassword: "" };
+  pwdError.value = "";
   pwdDialogVisible.value = true;
 }
+watch(
+  () => authStore.user?.mustChangePassword,
+  (required) => {
+    if (required) openPasswordDialog();
+  },
+  { immediate: true },
+);
 
 async function submitChangePassword() {
   const valid = await pwdFormRef.value?.validate().catch(() => false);
-  if (!valid) return;
+  if (!valid || pwdSubmitting.value) return;
   pwdSubmitting.value = true;
+  pwdError.value = "";
   try {
     await changePassword(pwdForm.value.oldPassword, pwdForm.value.newPassword);
     pwdDialogVisible.value = false;
-    ElMessage.success("密码已修改，下次登录请使用新密码");
+    pwdForm.value = { oldPassword: "", newPassword: "", confirmPassword: "" };
+    clearEditingSessions();
+    clearAuthUser();
+    await router.push("/login");
+    ElMessage.success("密码已修改，请使用新密码重新登录");
+  } catch (error) {
+    pwdError.value = errorMessage(error);
   } finally {
     pwdSubmitting.value = false;
   }
@@ -198,14 +218,33 @@ async function submitChangePassword() {
   <el-dialog
     v-model="pwdDialogVisible"
     title="修改密码"
-    width="420px"
+    width="min(420px, 94vw)"
     :close-on-click-modal="false"
+    :close-on-press-escape="!mustChangePassword && !pwdSubmitting"
+    :show-close="!mustChangePassword && !pwdSubmitting"
   >
+    <el-alert
+      v-if="mustChangePassword"
+      title="首次登录或密码已重置，请先设置个人密码后继续使用。"
+      type="warning"
+      :closable="false"
+      show-icon
+      class="password-dialog-alert"
+    />
+    <el-alert
+      v-if="pwdError"
+      :title="pwdError"
+      type="error"
+      :closable="false"
+      show-icon
+      class="password-dialog-alert"
+    />
     <el-form
       ref="pwdFormRef"
       :model="pwdForm"
       :rules="pwdRules"
       label-width="96px"
+      :disabled="pwdSubmitting"
       @submit.prevent="submitChangePassword"
     >
       <el-form-item label="原密码" prop="oldPassword">
@@ -237,7 +276,18 @@ async function submitChangePassword() {
       </el-form-item>
     </el-form>
     <template #footer>
-      <el-button @click="pwdDialogVisible = false">取消</el-button>
+      <el-button
+        v-if="mustChangePassword"
+        :disabled="pwdSubmitting"
+        @click="confirmLogout"
+        >退出登录</el-button
+      >
+      <el-button
+        v-else
+        :disabled="pwdSubmitting"
+        @click="pwdDialogVisible = false"
+        >取消</el-button
+      >
       <el-button
         type="primary"
         :loading="pwdSubmitting"
@@ -271,6 +321,9 @@ async function submitChangePassword() {
 </template>
 
 <style scoped>
+.password-dialog-alert {
+  margin-bottom: 16px;
+}
 .cleanup-dialog {
   display: flex;
   flex-direction: column;

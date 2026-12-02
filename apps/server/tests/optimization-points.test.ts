@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, createApp } from "./mysql-legacy-helper.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,9 +9,10 @@ import type {
   OptimizationPointConversion,
   OptimizationPointSummary,
   Requirement,
+  RequirementListResult,
   RequirementOptimizationPointRef,
 } from "@superpm/shared";
-import { createApp } from "../src/app.js";
+
 import { authedInject } from "./auth-helper.js";
 
 describe("optimization points HTTP API", () => {
@@ -144,6 +146,21 @@ describe("optimization points HTTP API", () => {
     expect(evaluating.map((item) => item.id)).toEqual([first.id]);
   });
 
+  it("searches percent, underscore and exclamation marks literally", async () => {
+    const literal = await createPoint({ name: "折扣 50%_! 验证" });
+    await createPoint({ name: "折扣 50AB 验证" });
+
+    for (const keyword of ["%", "_", "!", "%_!"]) {
+      const response = await app.inject(
+        `/api/optimization-points?q=${encodeURIComponent(keyword)}`,
+      );
+      expect(response.statusCode).toBe(200);
+      expect(
+        response.json<OptimizationPointSummary[]>().map((item) => item.id),
+      ).toEqual([literal.id]);
+    }
+  });
+
   it("keeps status transitions inside the four editable states", async () => {
     const created = await createPoint();
 
@@ -238,6 +255,39 @@ describe("optimization points HTTP API", () => {
       payload: { status: "postponed" },
     });
     expect(statusChange.statusCode).toBe(409);
+  });
+
+  it("converts concurrent requests into exactly one requirement", async () => {
+    const point = await createPoint();
+    const responses = await Promise.all(
+      [1, 2].map(() =>
+        app.inject({
+          method: "POST",
+          url: `/api/optimization-points/${point.id}/convert`,
+          payload: {},
+        }),
+      ),
+    );
+    expect(responses.map((response) => response.statusCode).sort()).toEqual([
+      200, 409,
+    ]);
+    const conversion = responses
+      .find((response) => response.statusCode === 200)!
+      .json<OptimizationPointConversion>();
+    const requirements = (
+      await app.inject("/api/requirements")
+    ).json<RequirementListResult>();
+    expect(requirements.total).toBe(1);
+    expect(requirements.items.map((item) => item.id)).toEqual([
+      conversion.requirement.id,
+    ]);
+    const detail = (
+      await app.inject(`/api/optimization-points/${point.id}`)
+    ).json<OptimizationPoint>();
+    expect(detail.requirement).toMatchObject({
+      id: conversion.requirement.id,
+      exists: true,
+    });
   });
 
   it("keeps the association traceable after the requirement is removed", async () => {

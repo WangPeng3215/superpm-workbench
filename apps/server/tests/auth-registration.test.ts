@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { describe, openTestDatabase } from "./mysql-legacy-helper.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
 import type { FastifyInstance } from "fastify";
 import { createApp } from "../src/app";
 
@@ -13,10 +13,14 @@ describe("注册开关与账号状态", () => {
 
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), "superpm-register-"));
+    process.env.SUPERPM_ADMIN_PASSWORD = "admin123";
+    process.env.SUPERPM_MODE = "server";
   });
 
   afterEach(async () => {
     delete process.env.SUPERPM_ALLOW_REGISTRATION;
+    delete process.env.SUPERPM_ADMIN_PASSWORD;
+    delete process.env.SUPERPM_MODE;
     if (app) await app.close();
     app = undefined;
     try {
@@ -35,30 +39,34 @@ describe("注册开关与账号状态", () => {
     };
   }
 
-  it("默认开放注册，并可通过配置端点告知前端", async () => {
-    app = await createApp(options());
+  async function configuredApp() {
+    return createApp({
+      ...options(),
+      database: await openTestDatabase(options().databasePath),
+    });
+  }
+
+  it("默认关闭注册，并通过配置端点告知前端", async () => {
+    app = await configuredApp();
     const config = await app.inject({
       method: "GET",
       url: "/api/auth/config",
     });
     expect(config.statusCode).toBe(200);
-    expect(config.json()).toEqual({ registrationEnabled: true });
+    expect(config.json()).toEqual({ registrationEnabled: false });
 
     const created = await app.inject({
       method: "POST",
       url: "/api/auth/register",
       payload: { username: "teammate", password: "secret123" },
     });
-    expect(created.statusCode, created.body).toBe(201);
-    expect(created.json()).toMatchObject({
-      username: "teammate",
-      isAdmin: false,
-    });
+    expect(created.statusCode, created.body).toBe(403);
+    expect(created.json().error.code).toBe("REGISTRATION_DISABLED");
   });
 
   it("关闭开关后注册接口直接拒绝", async () => {
     process.env.SUPERPM_ALLOW_REGISTRATION = "off";
-    app = await createApp(options());
+    app = await configuredApp();
     const config = await app.inject({
       method: "GET",
       url: "/api/auth/config",
@@ -75,7 +83,9 @@ describe("注册开关与账号状态", () => {
   });
 
   it("停用账号无法登录，且已签发的会话立即失效", async () => {
-    app = await createApp(options());
+    delete process.env.SUPERPM_MODE;
+    process.env.SUPERPM_ALLOW_REGISTRATION = "on";
+    app = await configuredApp();
     const created = await app.inject({
       method: "POST",
       url: "/api/auth/register",
@@ -95,11 +105,11 @@ describe("注册开关与账号状态", () => {
     expect(before.statusCode).toBe(200);
 
     // 直接改库：模拟管理员在数据库层停用账号
-    const db = new Database(options().databasePath);
-    db.prepare("UPDATE users SET status = 'disabled' WHERE username = ?").run(
-      "leaver",
-    );
-    db.close();
+    const db = await openTestDatabase(options().databasePath);
+    await db
+      .prepare("UPDATE users SET status = 'disabled' WHERE username = ?")
+      .run("leaver");
+    await db.close();
 
     const login = await app.inject({
       method: "POST",

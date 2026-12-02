@@ -20,6 +20,7 @@ import {
   type ProjectLifecycleAction,
 } from "@superpm/shared";
 import { projectApi } from "../api/projects";
+import { productCapabilities } from "../product";
 import { deliveryApi } from "../api/deliveries";
 import { ApiError, errorMessage } from "../api/client";
 import { decorative } from "../components/decorativeIcon";
@@ -321,6 +322,7 @@ function updated(response: ProjectDetail) {
   clearDraftStorage();
 }
 async function openMembers() {
+  if (!productCapabilities.collaboration) return;
   if (await flush()) membersOpen.value = true;
 }
 async function waitForPanelRef<T>(read: () => T | undefined) {
@@ -401,7 +403,9 @@ async function lifecycle(action: ProjectLifecycleAction) {
       ).value.trim();
     else
       await ElMessageBox.confirm(
-        "确认项目与产品负责人后，即可开始推进项目。",
+        productCapabilities.collaboration
+          ? "确认项目与产品负责人后，即可开始推进项目。"
+          : "确认开始推进这个个人项目吗？",
         "开始项目",
         { confirmButtonText: "开始项目", cancelButtonText: "取消" },
       );
@@ -561,7 +565,10 @@ onBeforeUnmount(() => {
           </div>
           <div class="header-actions">
             <span role="status" class="save-state">{{ saveLabel }}</span
-            ><el-button size="small" @click="openMembers"
+            ><el-button
+              v-if="productCapabilities.collaboration"
+              size="small"
+              @click="openMembers"
               >成员
               {{
                 detail.members.filter((m) => m.status === "active").length
@@ -762,7 +769,7 @@ onBeforeUnmount(() => {
                   type="date"
                   @change="flush" /></el-form-item
             ></el-form>
-            <div class="project-meta">
+            <div v-if="productCapabilities.collaboration" class="project-meta">
               <span
                 >项目负责人：{{
                   detail.members.find(
@@ -812,6 +819,7 @@ onBeforeUnmount(() => {
         ></el-tabs>
       </section>
       <ProjectMembersDialog
+        v-if="productCapabilities.collaboration"
         v-model="membersOpen"
         :detail="detail"
         @updated="updated"

@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "../db/database.js";
 import { requirementVisibilitySql } from "./requirement-access.js";
 import { ownerFilterSql } from "../db/scope.js";
 import {
@@ -36,7 +36,7 @@ const selectColumns = `id, title, meeting_type, meeting_time, content_html,
   created_at, updated_at`;
 
 function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, "\\$&");
+  return value.replace(/[!%_]/g, "!$&");
 }
 
 // 列表摘要只保留纯文本，避免把整段富文本传给列表接口。
@@ -58,40 +58,40 @@ function htmlSummary(html: string, maxLength = 120): string {
 export class MeetingService {
   constructor(private readonly db: Database.Database) {}
 
-  list(input: unknown): MeetingSummary[] {
+  async list(input: unknown): Promise<Awaited<MeetingSummary[]>> {
     const query = meetingListSchema.parse(input);
     const clauses: string[] = [];
     const params: string[] = [];
     if (query.q) {
-      clauses.push("title LIKE ? ESCAPE '\\'");
+      clauses.push("title LIKE ? ESCAPE '!'");
       params.push(`%${escapeLike(query.q)}%`);
     }
     if (query.type) {
       clauses.push("meeting_type = ?");
       params.push(query.type);
     }
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `SELECT ${selectColumns} FROM meetings
          ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
          ORDER BY meeting_time DESC, id DESC`,
       )
-      .all(...params) as MeetingRow[];
-    const refs = this.requirementsFor(rows.map((row) => row.id));
+      .all(...params)) as MeetingRow[];
+    const refs = await this.requirementsFor(rows.map((row) => row.id));
     return rows.map((row) => this.summary(row, refs.get(row.id) ?? []));
   }
 
   /** MCP 分页列表：关键词只匹配标题，返回摘要投影。 */
-  query(input: unknown): MeetingQueryResult {
-    return this.paginate(meetingQuerySchema.parse(input), false);
+  async query(input: unknown): Promise<Awaited<MeetingQueryResult>> {
+    return await this.paginate(meetingQuerySchema.parse(input), false);
   }
 
   /** MCP 全文检索：关键词同时匹配标题与富文本正文，返回摘要投影。 */
-  search(input: unknown): MeetingQueryResult {
-    return this.paginate(meetingSearchSchema.parse(input), true);
+  async search(input: unknown): Promise<Awaited<MeetingQueryResult>> {
+    return await this.paginate(meetingSearchSchema.parse(input), true);
   }
 
-  private paginate(
+  private async paginate(
     query: {
       q: string;
       type?: MeetingType;
@@ -101,18 +101,18 @@ export class MeetingService {
       pageSize: number;
     },
     searchContent: boolean,
-  ): MeetingQueryResult {
+  ): Promise<Awaited<MeetingQueryResult>> {
     const clauses: string[] = [];
     const params: string[] = [];
     if (query.q) {
       const pattern = `%${escapeLike(query.q)}%`;
       if (searchContent) {
         clauses.push(
-          "(title LIKE ? ESCAPE '\\' OR content_html LIKE ? ESCAPE '\\')",
+          "(title LIKE ? ESCAPE '!' OR content_html LIKE ? ESCAPE '!')",
         );
         params.push(pattern, pattern);
       } else {
-        clauses.push("title LIKE ? ESCAPE '\\'");
+        clauses.push("title LIKE ? ESCAPE '!'");
         params.push(pattern);
       }
     }
@@ -130,18 +130,18 @@ export class MeetingService {
     }
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     const total = (
-      this.db
+      (await this.db
         .prepare(`SELECT COUNT(*) AS count FROM meetings ${where}`)
-        .get(...params) as { count: number }
+        .get(...params)) as { count: number }
     ).count;
     const offset = (query.page - 1) * query.pageSize;
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `SELECT ${selectColumns} FROM meetings ${where}
          ORDER BY meeting_time DESC, id DESC LIMIT ? OFFSET ?`,
       )
-      .all(...params, query.pageSize, offset) as MeetingRow[];
-    const refs = this.requirementsFor(rows.map((row) => row.id));
+      .all(...params, query.pageSize, offset)) as MeetingRow[];
+    const refs = await this.requirementsFor(rows.map((row) => row.id));
     return {
       items: rows.map((row) => this.summary(row, refs.get(row.id) ?? [])),
       total,
@@ -151,83 +151,91 @@ export class MeetingService {
     };
   }
 
-  get(id: number): Meeting {
-    const row = this.row(id);
-    const refs = this.requirementsFor([id]).get(id) ?? [];
+  async get(id: number): Promise<Awaited<Meeting>> {
+    const row = await this.row(id);
+    const refs = (await this.requirementsFor([id])).get(id) ?? [];
     return { ...this.summary(row, refs), contentHtml: row.content_html };
   }
 
-  create(input: unknown): Meeting {
+  async create(input: unknown): Promise<Awaited<Meeting>> {
     const parsed = meetingCreateSchema.parse(input);
-    const id = this.db.transaction(() => {
-      this.assertRequirements(parsed.requirementIds);
-      const timestamp = new Date().toISOString();
-      const result = this.db
-        .prepare(
-          `INSERT INTO meetings
+    const id = await this.db
+      .transaction(async () => {
+        await this.assertRequirements(parsed.requirementIds);
+        const timestamp = new Date().toISOString();
+        const result = await this.db
+          .prepare(
+            `INSERT INTO meetings
             (title, meeting_type, meeting_time, content_html, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          parsed.title,
-          parsed.type,
-          parsed.meetingTime,
-          parsed.contentHtml,
-          timestamp,
+          )
+          .run(
+            parsed.title,
+            parsed.type,
+            parsed.meetingTime,
+            parsed.contentHtml,
+            timestamp,
+            timestamp,
+          );
+        const meetingId = Number(result.lastInsertRowid);
+        await this.replaceRequirements(
+          meetingId,
+          parsed.requirementIds,
           timestamp,
         );
-      const meetingId = Number(result.lastInsertRowid);
-      this.replaceRequirements(meetingId, parsed.requirementIds, timestamp);
-      return meetingId;
-    })();
-    return this.get(id);
+        return meetingId;
+      })
+      .immediate();
+    return await this.get(id);
   }
 
-  update(id: number, input: unknown): Meeting {
+  async update(id: number, input: unknown): Promise<Awaited<Meeting>> {
     const parsed = meetingUpdateSchema.parse(input);
-    this.db.transaction(() => {
-      this.row(id);
-      // 实时保存会频繁提交完整快照：关联需求没变时不重建关联表，避免无谓写入
-      let nextRequirementIds: number[] | null = null;
-      if (
-        parsed.requirementIds !== undefined &&
-        !this.sameRequirements(id, parsed.requirementIds)
-      ) {
-        this.assertRequirements(parsed.requirementIds);
-        nextRequirementIds = parsed.requirementIds;
-      }
-      const assignments: string[] = [];
-      const values: (string | number)[] = [];
-      const set = (column: string, value: string | number) => {
-        assignments.push(`${column} = ?`);
-        values.push(value);
-      };
-      if (parsed.title !== undefined) set("title", parsed.title);
-      if (parsed.type !== undefined) set("meeting_type", parsed.type);
-      if (parsed.meetingTime !== undefined)
-        set("meeting_time", parsed.meetingTime);
-      if (parsed.contentHtml !== undefined)
-        set("content_html", parsed.contentHtml);
-      const timestamp = new Date().toISOString();
-      set("updated_at", timestamp);
-      this.db
-        .prepare(`UPDATE meetings SET ${assignments.join(", ")} WHERE id = ?`)
-        .run(...values, id);
-      if (nextRequirementIds)
-        this.replaceRequirements(id, nextRequirementIds, timestamp);
-    })();
-    return this.get(id);
+    await this.db
+      .transaction(async () => {
+        await this.row(id);
+        // 实时保存会频繁提交完整快照：关联需求没变时不重建关联表，避免无谓写入
+        let nextRequirementIds: number[] | null = null;
+        if (
+          parsed.requirementIds !== undefined &&
+          !(await this.sameRequirements(id, parsed.requirementIds))
+        ) {
+          await this.assertRequirements(parsed.requirementIds);
+          nextRequirementIds = parsed.requirementIds;
+        }
+        const assignments: string[] = [];
+        const values: (string | number)[] = [];
+        const set = (column: string, value: string | number) => {
+          assignments.push(`${column} = ?`);
+          values.push(value);
+        };
+        if (parsed.title !== undefined) set("title", parsed.title);
+        if (parsed.type !== undefined) set("meeting_type", parsed.type);
+        if (parsed.meetingTime !== undefined)
+          set("meeting_time", parsed.meetingTime);
+        if (parsed.contentHtml !== undefined)
+          set("content_html", parsed.contentHtml);
+        const timestamp = new Date().toISOString();
+        set("updated_at", timestamp);
+        await this.db
+          .prepare(`UPDATE meetings SET ${assignments.join(", ")} WHERE id = ?`)
+          .run(...values, id);
+        if (nextRequirementIds)
+          await this.replaceRequirements(id, nextRequirementIds, timestamp);
+      })
+      .immediate();
+    return await this.get(id);
   }
 
-  remove(id: number): void {
-    this.row(id);
-    this.db.prepare("DELETE FROM meetings WHERE id = ?").run(id);
+  async remove(id: number): Promise<Awaited<void>> {
+    await this.row(id);
+    await this.db.prepare("DELETE FROM meetings WHERE id = ?").run(id);
   }
 
-  private row(id: number): MeetingRow {
-    const row = this.db
+  private async row(id: number): Promise<Awaited<MeetingRow>> {
+    const row = (await this.db
       .prepare(`SELECT ${selectColumns} FROM meetings WHERE id = ?`)
-      .get(id) as MeetingRow | undefined;
+      .get(id)) as MeetingRow | undefined;
     if (!row) throw new DomainError("NOT_FOUND", "会议记录不存在", 404);
     return row;
   }
@@ -249,16 +257,16 @@ export class MeetingService {
     };
   }
 
-  private requirementsFor(
+  private async requirementsFor(
     meetingIds: number[],
-  ): Map<number, MeetingRequirementRef[]> {
+  ): Promise<Awaited<Map<number, MeetingRequirementRef[]>>> {
     const map = new Map<number, MeetingRequirementRef[]>(
       meetingIds.map((id) => [id, []]),
     );
     if (!meetingIds.length) return map;
     const placeholders = meetingIds.map(() => "?").join(", ");
     const owner = ownerFilterSql("mr");
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `SELECT mr.meeting_id, r.id, r.requirement_no, r.name
          FROM meeting_requirements mr
@@ -268,7 +276,7 @@ export class MeetingService {
       )
       .all(
         ...([...meetingIds, ...owner.params] as number[]),
-      ) as MeetingRequirementRow[];
+      )) as MeetingRequirementRow[];
     for (const row of rows) {
       map.get(row.meeting_id)?.push({
         id: row.id,
@@ -279,15 +287,15 @@ export class MeetingService {
     return map;
   }
 
-  private assertRequirements(ids: number[]) {
+  private async assertRequirements(ids: number[]) {
     if (!ids.length) return;
     const placeholders = ids.map(() => "?").join(", ");
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `SELECT r.id FROM requirements r
          WHERE r.deleted_at IS NULL AND r.id IN (${placeholders}) AND (${requirementVisibilitySql("r")})`,
       )
-      .all(...ids) as { id: number }[];
+      .all(...ids)) as { id: number }[];
     if (rows.length !== ids.length)
       throw new DomainError(
         "VALIDATION_ERROR",
@@ -296,23 +304,26 @@ export class MeetingService {
   }
 
   /** 关联需求是否与库中一致（按集合比较，不关心存储顺序） */
-  private sameRequirements(meetingId: number, ids: number[]): boolean {
-    const rows = this.db
+  private async sameRequirements(
+    meetingId: number,
+    ids: number[],
+  ): Promise<Awaited<boolean>> {
+    const rows = (await this.db
       .prepare(
         "SELECT requirement_id FROM meeting_requirements WHERE meeting_id = ?",
       )
-      .all(meetingId) as { requirement_id: number }[];
+      .all(meetingId)) as { requirement_id: number }[];
     if (rows.length !== ids.length) return false;
     const current = new Set(rows.map((row) => row.requirement_id));
     return ids.every((id) => current.has(id));
   }
 
-  private replaceRequirements(
+  private async replaceRequirements(
     meetingId: number,
     ids: number[],
     timestamp: string,
   ) {
-    this.db
+    await this.db
       .prepare("DELETE FROM meeting_requirements WHERE meeting_id = ?")
       .run(meetingId);
     const insert = this.db.prepare(
@@ -320,6 +331,6 @@ export class MeetingService {
        VALUES (?, ?, ?)`,
     );
     for (const requirementId of ids)
-      insert.run(meetingId, requirementId, timestamp);
+      await insert.run(meetingId, requirementId, timestamp);
   }
 }

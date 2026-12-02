@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "../db/database.js";
 import { z } from "zod";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -135,19 +135,19 @@ const LOCAL_ACTOR: IssueActor = {
 
 // 问题正文 md 文件路径：需求根目录下 issues/{id}.md（迁移 0009 起正文的唯一权威存储）。
 // 需求根目录由 RequirementDirectoryResolver 统一解析（可读目录名 + 路径安全）。
-function issueDescriptionFile(
+async function issueDescriptionFile(
   resolver: RequirementDirectoryResolver,
   requirementId: number,
   issueId: number,
   create: boolean,
-): string | null {
+): Promise<Awaited<string | null>> {
   if (create)
     return join(
-      resolver.resolve(requirementId, "issues", true, "contribute"),
+      await resolver.resolve(requirementId, "issues", true, "contribute"),
       `${issueId}.md`,
     );
   // 读取不得隐式建目录或补映射：目录未初始化时按"无正文"处理
-  const directory = resolver.tryResolveReadOnly(requirementId, "issues");
+  const directory = await resolver.tryResolveReadOnly(requirementId, "issues");
   return directory === null ? null : join(directory, `${issueId}.md`);
 }
 
@@ -166,8 +166,11 @@ export class IssueService {
         ? new RequirementDirectoryResolver(db, workspacePath)
         : undefined);
   }
-  list(requirementId: number, query: IssueListQuery = {}): IssueListResult {
-    this.requirements.get(requirementId);
+  async list(
+    requirementId: number,
+    query: IssueListQuery = {},
+  ): Promise<Awaited<IssueListResult>> {
+    await this.requirements.get(requirementId);
     const conditions = ["requirement_id=? AND is_deleted=0"];
     const params: (string | number)[] = [requirementId];
     if (query.stage) {
@@ -178,22 +181,24 @@ export class IssueService {
       conditions.push("issue_type=?");
       params.push(query.type);
     }
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `SELECT * FROM issues WHERE ${conditions.join(" AND ")} ORDER BY updated_at DESC, id DESC`,
       )
-      .all(...params) as IssueRow[];
+      .all(...params)) as IssueRow[];
     const keyword = query.q?.trim().toLowerCase() ?? "";
-    const matched = rows
-      .map((row) =>
-        toIssue(row, this.readDescription(row.requirement_id, row.id)),
+    const matched = (
+      await Promise.all(
+        rows.map(async (row) =>
+          toIssue(row, await this.readDescription(row.requirement_id, row.id)),
+        ),
       )
-      .filter(
-        (issue) =>
-          !keyword ||
-          issue.title.toLowerCase().includes(keyword) ||
-          issue.description.toLowerCase().includes(keyword),
-      );
+    ).filter(
+      (issue) =>
+        !keyword ||
+        issue.title.toLowerCase().includes(keyword) ||
+        issue.description.toLowerCase().includes(keyword),
+    );
     // 计数只按关键词/类型/阶段过滤，不受状态筛选影响
     const statusCounts = emptyStatusCounts();
     for (const issue of matched) statusCounts[issue.status] += 1;
@@ -217,17 +222,17 @@ export class IssueService {
   }
 
   /** 问题统计（只读，不读取正文）：进度快照与 MCP 使用 */
-  stats(requirementId: number): IssueStats {
-    this.requirements.get(requirementId);
+  async stats(requirementId: number): Promise<Awaited<IssueStats>> {
+    await this.requirements.get(requirementId);
     const statusCounts = emptyStatusCounts();
     const byStage = Object.fromEntries(
       issueStages.map((stage) => [stage, 0]),
     ) as Record<IssueStage, number>;
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         "SELECT status, stage, COUNT(*) AS total FROM issues WHERE requirement_id=? AND is_deleted=0 GROUP BY status, stage",
       )
-      .all(requirementId) as {
+      .all(requirementId)) as {
       status: IssueStatus;
       stage: IssueStage;
       total: number;
@@ -250,26 +255,29 @@ export class IssueService {
       byStage,
     };
   }
-  detail(requirementId: number, issueId: number): IssueDetail {
-    const issue = this.row(requirementId, issueId);
+  async detail(
+    requirementId: number,
+    issueId: number,
+  ): Promise<Awaited<IssueDetail>> {
+    const issue = await this.row(requirementId, issueId);
     const activities = (
-      this.db
+      (await this.db
         .prepare(
           "SELECT * FROM issue_activities WHERE issue_id=? ORDER BY id ASC",
         )
-        .all(issueId) as ActivityRow[]
+        .all(issueId)) as ActivityRow[]
     ).map(toActivity);
     return { ...issue, activities };
   }
-  create(requirementId: number, input: unknown) {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, requirementId, "contribute");
-        const requirement = this.requirements.get(requirementId);
+  async create(requirementId: number, input: unknown) {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, requirementId, "contribute");
+        const requirement = await this.requirements.get(requirementId);
         const data = issueCreateSchema.parse(input);
         const now = new Date().toISOString();
-        return this.db.transaction(() => {
-          const result = this.db
+        return await this.db.transaction(async () => {
+          const result = await this.db
             .prepare(
               "INSERT INTO issues(user_id, requirement_id, stage, title, issue_type, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
             )
@@ -284,9 +292,9 @@ export class IssueService {
             );
           const issueId = Number(result.lastInsertRowid);
           // 正文直接落盘为 md 文件；写盘失败随事务回滚，不产生半成品问题
-          this.writeDescription(requirementId, issueId, data.description);
+          await this.writeDescription(requirementId, issueId, data.description);
           // 创建即写入一条系统记录，保证时间线完整（统一约定）
-          this.db
+          await this.db
             .prepare(
               "INSERT INTO issue_activities(user_id, issue_id, activity_type, content, actor_type, actor_name, created_at) VALUES (?, ?, 'system', ?, ?, ?, ?)",
             )
@@ -295,27 +303,27 @@ export class IssueService {
               issueId,
               "创建问题",
               "system",
-              this.trustedActor(requirementId, LOCAL_ACTOR).actorName,
+              (await this.trustedActor(requirementId, LOCAL_ACTOR)).actorName,
               now,
             );
-          return this.row(requirementId, issueId);
+          return await this.row(requirementId, issueId);
         })();
       })
       .immediate();
   }
-  update(
+  async update(
     requirementId: number,
     issueId: number,
     input: unknown,
     actor: IssueActor = LOCAL_ACTOR,
   ) {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, requirementId, "edit");
-        const trustedActor = this.trustedActor(requirementId, actor);
-        const issue = this.row(requirementId, issueId);
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, requirementId, "edit");
+        const trustedActor = await this.trustedActor(requirementId, actor);
+        const issue = await this.row(requirementId, issueId);
         const patch = issueUpdateSchema.parse(input);
-        assertResourceVersion(
+        await assertResourceVersion(
           this.db,
           requirementId,
           issue.version,
@@ -331,13 +339,13 @@ export class IssueService {
             400,
           );
         const now = new Date().toISOString();
-        return this.db.transaction(() => {
+        return await this.db.transaction(async () => {
           // solution 变更：更新快照列并追加一条 solution 历史
           if (
             patch.solution !== undefined &&
             patch.solution !== issue.solution
           ) {
-            this.db
+            await this.db
               .prepare(
                 "INSERT INTO issue_activities(user_id, issue_id, activity_type, content, actor_type, actor_name, created_at) VALUES (?, ?, 'solution', ?, ?, ?, ?)",
               )
@@ -353,7 +361,7 @@ export class IssueService {
           // 状态变更：只允许在已解决时保留解决时间，离开已解决即清空
           const nextStatus = patch.status ?? issue.status;
           if (patch.status && patch.status !== issue.status) {
-            this.db
+            await this.db
               .prepare(
                 "INSERT INTO issue_activities(user_id, issue_id, activity_type, content, old_status, new_status, actor_type, actor_name, created_at) VALUES (?, ?, 'status_change', '', ?, ?, ?, ?, ?)",
               )
@@ -374,7 +382,7 @@ export class IssueService {
                 : now
               : null;
           // 标题/类型/阶段/状态/方案一次写回；描述单独落盘为 md 文件
-          this.db
+          await this.db
             .prepare(
               "UPDATE issues SET title=?, stage=?, issue_type=?, status=?, solution=?, resolved_at=?, version=version+1, updated_at=? WHERE id=?",
             )
@@ -392,29 +400,37 @@ export class IssueService {
             patch.description !== undefined &&
             patch.description !== issue.description
           )
-            this.writeDescription(requirementId, issueId, patch.description);
-          return this.row(requirementId, issueId);
+            await this.writeDescription(
+              requirementId,
+              issueId,
+              patch.description,
+            );
+          return await this.row(requirementId, issueId);
         })();
       })
       .immediate();
   }
   // 正文直读：返回 md 文件原始内容（缺失视为空串）
-  getDescription(requirementId: number, issueId: number) {
-    const issue = this.row(requirementId, issueId);
+  async getDescription(requirementId: number, issueId: number) {
+    const issue = await this.row(requirementId, issueId);
     return {
       content: issue.description,
       version: contentVersion(issue.description),
     };
   }
   // 正文直写：保存 md 文件并刷新 updated_at
-  saveDescription(requirementId: number, issueId: number, input: unknown) {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, requirementId, "edit");
-        const issue = this.row(requirementId, issueId);
+  async saveDescription(
+    requirementId: number,
+    issueId: number,
+    input: unknown,
+  ) {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, requirementId, "edit");
+        const issue = await this.row(requirementId, issueId);
         const { content, expectedVersion } =
           issueDescriptionSaveSchema.parse(input);
-        assertResourceVersion(
+        await assertResourceVersion(
           this.db,
           requirementId,
           contentVersion(issue.description),
@@ -422,26 +438,26 @@ export class IssueService {
           { content: issue.description },
         );
         const now = new Date().toISOString();
-        return this.db.transaction(() => {
-          this.db
+        return await this.db.transaction(async () => {
+          await this.db
             .prepare(
               "UPDATE issues SET version=version+1, updated_at=? WHERE id=?",
             )
             .run(now, issueId);
-          this.writeDescription(requirementId, issueId, content);
+          await this.writeDescription(requirementId, issueId, content);
           return { updatedAt: now, version: contentVersion(content) };
         })();
       })
       .immediate();
   }
-  comment(
+  async comment(
     requirementId: number,
     issueId: number,
     input: unknown,
     actor: IssueActor = LOCAL_ACTOR,
     idempotencyKey?: string,
   ) {
-    const requirement = assertRequirementAccess(
+    const requirement = await assertRequirementAccess(
       this.db,
       requirementId,
       "contribute",
@@ -458,10 +474,10 @@ export class IssueService {
       (idempotencyKey.length > 200 || /[\r\n]/.test(idempotencyKey))
     )
       throw new DomainError("VALIDATION_ERROR", "Idempotency-Key 无效", 400);
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, requirementId, "contribute");
-        this.row(requirementId, issueId);
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, requirementId, "contribute");
+        await this.row(requirementId, issueId);
         const userId = currentUserScope()?.userId ?? 0;
         const command = "issue.comment";
         const requestHash = contentVersion(
@@ -470,11 +486,11 @@ export class IssueService {
         const useCommand =
           requirement.project_id !== null && idempotencyKey !== undefined;
         if (useCommand) {
-          const previous = this.db
+          const previous = (await this.db
             .prepare(
               "SELECT request_hash FROM project_commands WHERE actor_user_id=? AND command=? AND idempotency_key=?",
             )
-            .get(userId, command, idempotencyKey) as
+            .get(userId, command, idempotencyKey)) as
             { request_hash: string } | undefined;
           if (previous) {
             if (previous.request_hash !== requestHash)
@@ -483,12 +499,12 @@ export class IssueService {
                 "同一幂等键不能用于不同讨论",
                 409,
               );
-            return this.detail(requirementId, issueId);
+            return await this.detail(requirementId, issueId);
           }
         }
         const now = new Date().toISOString();
-        const trustedActor = this.trustedActor(requirementId, actor);
-        const result = this.db
+        const trustedActor = await this.trustedActor(requirementId, actor);
+        const result = await this.db
           .prepare(
             "INSERT INTO issue_activities(user_id, issue_id, activity_type, content, actor_type, actor_name, created_at) VALUES (?, ?, 'comment', ?, ?, ?, ?)",
           )
@@ -500,11 +516,11 @@ export class IssueService {
             trustedActor.actorName,
             now,
           );
-        this.db
+        await this.db
           .prepare("UPDATE issues SET updated_at=? WHERE id=?")
           .run(now, issueId);
         if (useCommand)
-          this.db
+          await this.db
             .prepare(
               "INSERT INTO project_commands(project_id,actor_user_id,command,idempotency_key,request_hash,response,created_at) VALUES (?,?,?,?,?,?,?)",
             )
@@ -517,16 +533,20 @@ export class IssueService {
               JSON.stringify({ activityId: Number(result.lastInsertRowid) }),
               now,
             );
-        return this.detail(requirementId, issueId);
+        return await this.detail(requirementId, issueId);
       })
       .immediate();
   }
-  remove(requirementId: number, issueId: number, expectedVersion?: number) {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, requirementId, "edit");
-        const issue = this.row(requirementId, issueId);
-        assertResourceVersion(
+  async remove(
+    requirementId: number,
+    issueId: number,
+    expectedVersion?: number,
+  ) {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, requirementId, "edit");
+        const issue = await this.row(requirementId, issueId);
+        await assertResourceVersion(
           this.db,
           requirementId,
           issue.version,
@@ -534,14 +554,14 @@ export class IssueService {
           issue,
         );
         // 软删除：仅标记索引行；问题与产出物的关联行随之清理（md 文件与 images/ 图片保留）
-        this.row(requirementId, issueId);
-        this.db.transaction(() => {
-          this.db
+        await this.row(requirementId, issueId);
+        await this.db.transaction(async () => {
+          await this.db
             .prepare(
               "UPDATE issues SET is_deleted=1, version=version+1, updated_at=? WHERE id=?",
             )
             .run(new Date().toISOString(), issueId);
-          this.db
+          await this.db
             .prepare("DELETE FROM issue_artifact_links WHERE issue_id=?")
             .run(issueId);
         })();
@@ -549,14 +569,17 @@ export class IssueService {
       .immediate();
   }
   // 关联列表：join artifact_nodes 投影名称/类型/相对路径（节点硬删除后关联行级联清理，天然无悬空）
-  listAssets(requirementId: number, issueId: number): IssueAssetListResult {
-    this.row(requirementId, issueId);
+  async listAssets(
+    requirementId: number,
+    issueId: number,
+  ): Promise<Awaited<IssueAssetListResult>> {
+    await this.row(requirementId, issueId);
 
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `SELECT link.issue_id, link.artifact_id AS asset_id, link.relation_type, link.created_at AS link_created_at, node.id AS node_id, node.node_type AS node_type, node.name AS node_name, node.relative_path AS node_relative_path FROM issue_artifact_links AS link JOIN artifact_nodes AS node ON node.id = link.artifact_id WHERE link.issue_id=? AND node.requirement_id=? ORDER BY link.created_at DESC, link.artifact_id DESC`,
       )
-      .all(issueId, requirementId) as LinkRow[];
+      .all(issueId, requirementId)) as LinkRow[];
     const items = rows.map((row) => ({
       issueId: row.issue_id,
       assetId: row.asset_id,
@@ -572,17 +595,17 @@ export class IssueService {
     return { items, total: items.length };
   }
   // 建立关联：问题与 artifact 节点必须同属一个需求；重复关联被拒绝；文件夹与文件均可
-  linkAsset(requirementId: number, issueId: number, input: unknown) {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, requirementId, "contribute");
-        this.row(requirementId, issueId);
+  async linkAsset(requirementId: number, issueId: number, input: unknown) {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, requirementId, "contribute");
+        await this.row(requirementId, issueId);
         const data = issueAssetLinkSchema.parse(input);
-        const node = this.db
+        const node = (await this.db
           .prepare(
             "SELECT id, node_type, name, relative_path FROM artifact_nodes WHERE id=? AND requirement_id=?",
           )
-          .get(data.assetId, requirementId) as
+          .get(data.assetId, requirementId)) as
           | {
               id: number;
               node_type: IssueAssetLink["asset"]["nodeType"];
@@ -592,7 +615,7 @@ export class IssueService {
           | undefined;
         if (!node)
           throw new DomainError("NOT_FOUND", "产出物不存在或不属于该需求", 404);
-        const existing = this.db
+        const existing = await this.db
           .prepare(
             "SELECT 1 FROM issue_artifact_links WHERE issue_id=? AND artifact_id=?",
           )
@@ -600,7 +623,7 @@ export class IssueService {
         if (existing)
           throw new DomainError("CONFLICT", "该产出物已与当前问题关联", 409);
         const now = new Date().toISOString();
-        this.db
+        await this.db
           .prepare(
             "INSERT INTO issue_artifact_links(user_id, issue_id, artifact_id, relation_type, created_at) VALUES (?, ?, ?, ?, ?)",
           )
@@ -628,12 +651,12 @@ export class IssueService {
       .immediate();
   }
   // 取消关联：仅移除关联行，绝不触碰产出物本体与物理文件
-  unlinkAsset(requirementId: number, issueId: number, assetId: number) {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, requirementId, "contribute");
-        this.row(requirementId, issueId);
-        const result = this.db
+  async unlinkAsset(requirementId: number, issueId: number, assetId: number) {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, requirementId, "contribute");
+        await this.row(requirementId, issueId);
+        const result = await this.db
           .prepare(
             "DELETE FROM issue_artifact_links WHERE issue_id=? AND artifact_id=?",
           )
@@ -644,9 +667,12 @@ export class IssueService {
       .immediate();
   }
   // 读取正文 md 文件；工作区未配置或文件缺失时返回空串（只读，不建目录）
-  private readDescription(requirementId: number, issueId: number): string {
+  private async readDescription(
+    requirementId: number,
+    issueId: number,
+  ): Promise<Awaited<string>> {
     if (!this.directories) return "";
-    const file = issueDescriptionFile(
+    const file = await issueDescriptionFile(
       this.directories,
       requirementId,
       issueId,
@@ -654,13 +680,13 @@ export class IssueService {
     );
     return file && existsSync(file) ? readFileSync(file, "utf8") : "";
   }
-  private writeDescription(
+  private async writeDescription(
     requirementId: number,
     issueId: number,
     content: string,
   ) {
     if (!this.directories) return;
-    const file = issueDescriptionFile(
+    const file = await issueDescriptionFile(
       this.directories,
       requirementId,
       issueId,
@@ -669,23 +695,29 @@ export class IssueService {
     if (!file) return;
     writeFileSync(file, content, "utf8");
   }
-  private trustedActor(requirementId: number, actor: IssueActor): IssueActor {
-    if (assertRequirementAccess(this.db, requirementId).project_id === null)
+  private async trustedActor(
+    requirementId: number,
+    actor: IssueActor,
+  ): Promise<Awaited<IssueActor>> {
+    if (
+      (await assertRequirementAccess(this.db, requirementId)).project_id ===
+      null
+    )
       return actor;
     const userId = currentUserScope()?.userId;
-    const user = this.db
+    const user = (await this.db
       .prepare("SELECT display_name FROM users WHERE id=?")
-      .get(userId) as { display_name: string } | undefined;
+      .get(userId)) as { display_name: string } | undefined;
     if (!user) throw new DomainError("NOT_FOUND", "操作者不存在", 404);
     return { actorType: "user", actorName: user.display_name };
   }
-  private row(requirementId: number, issueId: number) {
-    this.requirements.get(requirementId);
-    const row = this.db
+  private async row(requirementId: number, issueId: number) {
+    await this.requirements.get(requirementId);
+    const row = (await this.db
       .prepare("SELECT * FROM issues WHERE id=? AND is_deleted=0")
-      .get(issueId) as IssueRow | undefined;
+      .get(issueId)) as IssueRow | undefined;
     if (!row || row.requirement_id !== requirementId)
       throw new DomainError("NOT_FOUND", "问题不存在", 404);
-    return toIssue(row, this.readDescription(requirementId, issueId));
+    return toIssue(row, await this.readDescription(requirementId, issueId));
   }
 }

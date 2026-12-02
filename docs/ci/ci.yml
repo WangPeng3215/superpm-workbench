@@ -2,16 +2,80 @@ name: CI
 on: [push, pull_request]
 jobs:
   check:
+    name: Windows 类型、单元与构建检查
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: "22"
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - name: 不依赖 MySQL 的单元与平台检查
+        run: npm test
+      - name: 分别构建 SQLite Lite 与 MySQL Full
+        run: npm run build
+      - name: SQLite 个人版实际数据库与能力边界
+        run: npx vitest run apps/server-lite/tests
+  mysql:
+    name: Linux MySQL 集成与浏览器验收
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      mysql:
+        image: mysql:8.0.46
+        env:
+          # 仅本作业销毁即失的测试服务；不使用生产账号或仓库 secret。
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_ROOT_HOST: "%"
+        ports:
+          - 127.0.0.1:3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=20
+          --health-start-period=20s
+    env:
+      SUPERPM_TEST_MYSQL_URL: mysql://root@127.0.0.1:3306/
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: 确认真实 MySQL 测试连接
+        run: |
+          node --input-type=module <<'NODE'
+          import mysql from "mysql2/promise";
+          const url = process.env.SUPERPM_TEST_MYSQL_URL;
+          if (!url) throw new Error("SUPERPM_TEST_MYSQL_URL is required in CI");
+          const connection = await mysql.createConnection(url);
+          try {
+            await connection.query("SELECT 1");
+            console.info("MySQL test connection ready");
+          } finally {
+            await connection.end();
+          }
+          NODE
+      - name: 真实 MySQL 业务与单元回归
+        run: npm test
       - run: npm run build
-      - run: npx playwright install chromium
+      - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
+      - name: SQLite Lite 个人工作流浏览器验收
+        run: npm run test:e2e:lite
+      - name: 保留浏览器回归失败现场
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-results/**/trace.zip
+            test-results/**/error-context.md
+            test-results/**/test-failed*.png
+            .local/validation/playwright-lite/**
+          if-no-files-found: ignore
+          retention-days: 7

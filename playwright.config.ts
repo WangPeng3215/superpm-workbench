@@ -17,7 +17,7 @@ export default defineConfig({
     command: "npx tsx scripts/e2e-server.ts",
     url: "http://127.0.0.1:3012/api/health",
     reuseExistingServer: false,
-    timeout: 30000,
+    timeout: 90000,
   },
   projects: [
     // 1) 全局登录准备：登录 admin 并保存 storageState 供后续项目复用

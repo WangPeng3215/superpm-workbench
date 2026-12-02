@@ -2,6 +2,8 @@
 
 本文件用于从 GitHub Release 完整包解压部署的 superPM Workbench。
 
+1.4.0 起区分 MySQL 团队完整版 `superPM-workbench` 和 SQLite 本机个人版 `superPM-workbench-lite`。先读安装目录的 `install.json` 判断产品，两个版本不可交叉覆盖。
+
 ## 识别安装目录
 
 安装目录同时具备以下文件（缺一不可）：
@@ -17,8 +19,8 @@
 
 数据与程序分离，更新只替换 `app/`：
 
-- 优先级：`SUPERPM_HOME` 环境变量 > `%APPDATA%\superPM\config.json` 指针 > 默认 `%LOCALAPPDATA%\superPM`。
-- 数据根包含 `data/`（SQLite）、`workspace/`（需求文件、图片、产出物）、`logs/`、`backups/`、`runtime/`、`updates/` 与可选 `.env`。
+- 优先级：`SUPERPM_HOME` 环境变量 > `%APPDATA%/<产品名>/config.json` 指针 > 默认 `%LOCALAPPDATA%/<产品名>`；目录名分别为 `superPM-workbench` / `superPM-workbench-lite`。旧 `superPM` 目录不自动接管。
+- Lite 数据根包含 `data/`（SQLite）、`workspace/`（需求文件、图片、产出物）、`logs/`、`backups/`、`runtime/`、`updates/` 与可选 `.env`。Full 业务数据在 MySQL，文件与运行状态位于独立数据根。
 - 查看当前版本与数据根：
 
 ```powershell
@@ -29,14 +31,14 @@ SuperPM.cmd --home
 ## 启动与停止
 
 ```powershell
-SuperPM.cmd                                  # 启动，默认 http://127.0.0.1:3001
+SuperPM.cmd                                  # 启动，Full 默认 3001，Lite 默认 3002
 Stop.cmd                                     # 优雅停止
 Stop.cmd -Home D:\data\superPM               # 显式指定数据根
 Stop.cmd -Force                              # 优雅停止失败时强制结束
 ```
 
 - 服务只监听本机，打开页面先登录。
-- 应用更新在「系统设置 → 版本与更新」；更新器会先备份数据根，失败自动回滚。
+- Lite 安装版在「系统设置 → 版本与更新」自动备份并更新，失败回滚。Full 只检查独立渠道，先备份 MySQL 与文件后由用户手动停机部署，不能执行 SQLite 文件回滚。
 - 更新后重启 MCP 客户端，使其加载新版本工具。
 - 不要用 `taskkill` 或其他通用进程工具代替 `Stop.cmd`。
 
@@ -55,6 +57,7 @@ MCP 由客户端以 stdio 拉起，与 HTTP 服务共用数据根：
 ```
 
 - 自定义数据根时在 `env` 增加 `SUPERPM_HOME`。
+- 两种安装版的 MCP 路径结构相同，但包内后端不同；为两个客户端使用不同的名称和数据根。Lite 使用个人拥有者上下文，Full 仍不把客户端名称当作可信团队身份。
 - 默认只注册 16 个只读工具；写入默认关闭，只有 `SUPERPM_MCP_WRITE=1` 时才注册 32 个（12 个受确认写 + 3 个低风险自动写）。
 - 工具能力与安全边界见 `references/mcp-guide.md`，完整契约见 `docs/mcp.md`。
 

@@ -1,39 +1,45 @@
 # superPM workbench
 
-本地优先的需求与项目管理工作台，可在 Windows 本机运行。1.3.0 新增项目协作、任务执行、交付验收与项目资料，保留个人需求和每日安排入口。版本变化及升级步骤见 [1.3.0 发布说明](docs/releases/1.3.0.md)。
+需求与项目管理工作台，同一仓库维护两个独立构建、独立数据和独立更新的产品：**superPM-workbench** 使用 MySQL，提供团队协作与云端/私有部署；**superPM-workbench-lite** 使用 SQLite，面向完全本地的个人工作，保留个人项目、需求、任务与资料管理。两种产品分别发布 GitHub Release 和 Windows 安装包，不能交叉安装更新。详见 [双版本使用与维护](docs/dual-edition.md) 和 [1.4.0 发布说明](docs/releases/1.4.0.md)。
+
+个人版不需要安装 MySQL：`npm ci` 后执行 `npm run dev:lite`，打开 `http://127.0.0.1:5174`。初始本机账号为 `admin` / `admin123`，登录后请修改密码；个人版关闭注册、团队、成员和角色管理。开发默认数据写入 `.local/lite`，不自动复制旧版数据。
 
 ## 运行
 
-需要 Node.js 22 LTS（>=22.12）和 npm。推荐当前项目验证过的 Node 22；SQLite 驱动在安装时下载预编译包，需联网。
+下面是 MySQL 完整版的运行方式。需要 Node.js 22（`>=22.12.0 <25`）、npm 和独立 MySQL 8.0.46 实例。先准备空业务 schema 与专用账号，再从 `.env.example` 建立独立服务器配置；已有 `.env.server` 直接编辑：
 
 ```powershell
-npm install
-npm run dev
+if (!(Test-Path -LiteralPath .env.server)) {
+  Copy-Item -LiteralPath .env.example -Destination .env.server
+}
+npm ci
 ```
 
-浏览器打开 http://127.0.0.1:5173，API 监听 http://127.0.0.1:3001。开发时前端代理 `/api`。首次启动自动建立数据库与迁移，不写入示例需求。
+在 `.env.server` 中填写 MySQL 连接信息、独立绝对路径 `SUPERPM_HOME` 和首次管理员口令 `SUPERPM_ADMIN_PASSWORD`。保留 `SUPERPM_MODE=server`；本机 HTTP 使用 `SUPERPM_COOKIE_SECURE=false`。不将服务器数据根指向现有个人数据或原型目录。安装时仍可能下载 `better-sqlite3` 原生包，该依赖仅用于读取旧 SQLite 数据和兼容性测试。
 
-生产模式在单个服务中提供前端和 API：
+构建后，一个进程提供前端和 API：
 
 ```powershell
-npm run build
-npm start
+npm run build:full
+node --env-file=.env.server apps/server/dist/db/mysql-migrate-cli.js
+node --env-file=.env.server apps/server/dist/index.js
 ```
 
-打开 http://127.0.0.1:3001。使用 Ctrl+C 停止服务。
+打开 http://127.0.0.1:3001，使用 Ctrl+C 停止服务。应用启动会核验并应用 MySQL 迁移，不写入示例需求；MySQL schema 需事先建立。完整权限要求、Compose 与 Linux 运行方式见 [服务器部署文档](docs/deploy-server.md)。根命令 `npm run dev:full` 使用独立开发端口（前端 5175、API 13317），`npm run dev:lite` 使用前端 5174、API 3002；可通过 `SUPERPM_WEB_PORT` / `SUPERPM_API_PORT` / `PORT` 覆盖。根命令 `npm run build` 会构建两种产品。
 
 ## 登录、注册与多用户
 
 - 打开任意页面会先进入登录页（`/login`，复用 ease-ui 浅色/深色主题，跟随系统与顶栏主题切换）。
-- 默认超管账号：`admin`，默认密码：`admin123`（首次登录后请在右上角用户菜单中修改密码）。
-- 登录页可切换到注册形态自助注册账号（账号 3-32 位字母/数字/下线线/中划线，密码至少 6 位），注册成功即登录；`admin` 为系统保留名。
+- 服务器首次创建系统管理员账号 `admin` 时必须配置 `SUPERPM_ADMIN_PASSWORD`，没有服务器默认口令；更改此环境变量不会重置已有账号。非服务器兼容开发模式仍保留 `admin123` 种子口令，仅供隔离开发和测试。
+- 服务器模式关闭自助注册，由“团队管理”统一创建人员、分配团队管理员或普通成员角色；账号被创建或重置口令后，必须修改初始密码并重新登录。非服务器模式可用 `SUPERPM_ALLOW_REGISTRATION=off` 关闭兼容注册入口；`admin` 为保留名。
 - 私人需求及其问题、文档，以及个人每日安排、会议、便签、优化点、工具箱按账号隔离；已有私人需求升级后保持私有，须先预览并明确确认，才会把整棵主子需求树共享到项目。
 - 项目数据按有效成员与项目角色共享。项目负责人管理成员、确认范围和结项；产品负责人维护需求并准备交付；执行成员处理授权任务；只读成员不能写入。个人会议和日程不会因关联项目需求自动公开，项目只汇总明确关联项目任务的工时。
-- 超管可以读取全部账号与项目数据（顶栏显示「超管」标识）；项目写入仍须拥有相应项目角色，超管身份不自动获得项目编辑权限。
+- 系统管理员与团队管理员负责各自范围的团队资料、账号、会话和有限责任交接，管理身份不授予他人私人内容或项目正文的访问权。业务访问仍按个人归属、有效项目成员身份和角色检查；执行成员的具体写入按任务/资源单独授权。
+- 团队管理提供版本冲突保护、停用与启用、口令重置、撤销会话、脱敏责任预览和审计。停用人员的项目、需求、任务及交付验收责任可在校验候选人权限后交接，不支持任意全表换人。
 - 会话使用 HMAC 签名 Token 写入 httpOnly Cookie，7 天有效；退出登录或 401 会回到登录页。
 - 密码使用 node crypto scrypt 派生密钥存储；签名密钥首次启动随机生成并保存在数据库 `app_meta` 表中，重启后登录态不失效。
-- 公网部署时可用 `SUPERPM_ALLOW_REGISTRATION=off` 关闭自助注册（登录页会自动隐藏入口），账号改由超管在数据库层创建。
-- 设计、迁移与越权测试清单见 [`docs/multi-user.md`](docs/multi-user.md)。
+- 服务器模式隐藏本地保存位置迁移与 Windows 自更新入口，也不允许调用服务器本机程序；部署维护使用显式离线命令。
+- 历史多用户设计见 [`docs/multi-user.md`](docs/multi-user.md)；当前 MySQL 团队运行与维护入口以 [`docs/deploy-server.md`](docs/deploy-server.md) 为准。
 
 ## 当前能力
 
@@ -56,7 +62,7 @@ npm start
 - 优化点管理：轻量记录主动发现的产品优化机会（名称、所属模块、优化点内容、备注），内容用与需求详情同款的富文本编辑器记录，问题与优化思路写在同一份正文里；支持名称搜索与状态筛选；状态待评估/评估中/暂缓/不采纳/已转正式需求只维护当前值、不记历史；评估通过后可在详情页头或列表操作列「转为正式需求」，复用现有建需流程生成需求编号、需求文件夹与标准目录，正文整段作为需求详情，并在需求详情反查来源优化点。
 - 富文本表格：需求描述、需求文档与会议正文的编辑器都支持插入表格（始终带表头）与行列增删、删除表格；表格按 GFM Markdown 保存，不提供合并/拆分单元格。
 - 需求物理目录自动初始化：可读目录名（`REQ-xxxx 名称`）、默认目录与系统级资源、失败可重试。
-- 前后端共享契约、真实 SQLite 集成测试、浏览器验收和 GitHub Actions CI 流水线。
+- 前后端共享契约、真实 MySQL 业务集成测试、SQLite 导入兼容测试、浏览器验收和 GitHub Actions CI 流水线。
 
 未实现：独立测试用例与执行管理、通知、自定义字段、表格视图持久化、FTS5、备份恢复界面。MCP 提供私人需求、问题、产出物、会议与便签的只读查询，以及默认关闭的写入（问题更新/评论/关联、会议维护、便签维护与转任务，以及需求记忆与白名单文本文件写入），详见 `docs/mcp.md`。当前 stdio 入口没有可信项目账号身份，项目共享需求及其资源不对 MCP 开放，也没有项目管理工具。软删除数据目前保留在数据库中，回收站界面随后建设。
 
@@ -74,11 +80,12 @@ apps/web/src/
 apps/server/src/
   config/                    根目录配置与 .env
   db/                        Drizzle 模型与迁移入口
-  repositories/              SQLite 读写
+  repositories/              MySQL 读写与访问边界
   services/                  事务、编号、父子关系等业务规则
   mcp/                       stdio MCP Server 与工具注册
   storage/                   Workspace 相对路径校验边界
-apps/server/drizzle/         版本化 SQL 迁移
+apps/server/drizzle-mysql/   当前业务数据库的版本化 MySQL 迁移
+apps/server/drizzle/         旧 SQLite 迁移与导入兼容基线
 packages/shared/src/         枚举、Zod Schema、类型
 tests/e2e/                  浏览器操作验收
 docs/superpowers/            本轮设计与执行计划
@@ -90,15 +97,21 @@ UI 基于 Vue 3 + Element Plus，并按用户指定集成 [Ease UI](https://gith
 
 ## 数据位置
 
-默认 `data/superpm.sqlite` 和 `workspace/`，均不进入 Git。复制 `.env.example` 为 `.env` 后可设置：
+业务数据保存在配置的 MySQL schema，需求文档和附件保存在独立 `workspace/`。`SUPERPM_HOME` 管理服务器文件、日志与备份根目录，不是 MySQL 数据目录；Compose 使用独立 MySQL 卷与业务文件卷。服务器配置示例：
 
 ```dotenv
+SUPERPM_MODE=server
 PORT=3001
+SUPERPM_HOME=D:/superpm-team-data
 SUPERPM_DATA_DIR=./data
 SUPERPM_WORKSPACE_DIR=./workspace
+SUPERPM_MYSQL_HOST=127.0.0.1
+SUPERPM_MYSQL_PORT=3306
+SUPERPM_MYSQL_DATABASE=superpm_team_dev
+SUPERPM_MYSQL_USER=superpm
 ```
 
-路径相对于项目根目录；变更后重启服务。开发端口代理固定为 3001，若修改 API 端口需同步 `apps/web/vite.config.ts`。
+口令单独填写 `.env.server` 中对应项；也可用 `SUPERPM_DATABASE_URL` 覆盖 MySQL 分项配置。相对数据路径在解析后的数据根下使用；变更后重启服务。`dev:full` 默认 API / 前端为 13317 / 5175，`dev:lite` 为 3002 / 5174；用 `SUPERPM_API_PORT`（或优先级更高的 `PORT`）覆盖 API 时，根命令会同步前端代理。旧 `data/superpm.sqlite` 仅作为显式导入源，Full 不会自动将其转换为 MySQL；Lite 使用独立 SQLite 数据根。
 
 需求分析正文来自工作区文件，不是数据库正文记录。`requirement_files` 表只保存所属需求、分类、文件名、确认状态等元数据；默认分析记录位于需求根目录的 `analysis/分析记录/analysis-record.md`，上传文件按分类保存并使用独立的实际文件名。
 
@@ -110,7 +123,7 @@ SUPERPM_WORKSPACE_DIR=./workspace
 
 Markdown 中插入的图片真实写入当前需求根目录的 `images/`，正文保存相对当前文档所在目录的路径（根目录文档为 `images/x.png`，子目录文档为 `../images/x.png`）。同名图片自动追加安全后缀，不会覆盖已有图片。
 
-数据库启用外键、WAL，启动自动执行 `apps/server/drizzle/*.sql` 中未应用迁移。也可运行 `npm run db:migrate`。新迁移应新增版本文件，避免修改已经应用的迁移。
+MySQL 使用 InnoDB 与外键，启动自动执行并校验 `apps/server/drizzle-mysql/*.sql` 中未应用迁移；显式迁移命令见上面的运行步骤。新迁移应新增版本文件，避免修改已经应用的迁移。Lite 使用 SQLite WAL 与 `apps/server-lite/drizzle`；Full 中的 SQLite 依赖仅保留旧库导入兼容能力。
 
 ## MCP（stdio）
 
@@ -118,8 +131,10 @@ M3 提供独立 stdio MCP Server，M4 完成安全攻击用例与敏感端点收
 
 ```powershell
 npm run build -w @superpm/server
-npm run mcp -w @superpm/server
+node --env-file=.env.server apps/server/dist/mcp/stdio.js
 ```
+
+使用与 HTTP 服务相同的 MySQL 和业务文件配置；`.env.server` 通过上面的显式参数加载。MCP 客户端配置中的命令与环境也需指向同一套独立服务器资源。
 
 默认注册 15 个业务只读工具（`requirement.*`、`issue.*`、`artifact.*`、`meeting.*`、`note.*`）与 `system.info`；显式设置 `SUPERPM_MCP_WRITE=1` 后，额外开放 15 个写入工具（问题 4 个、会议 3 个、便签 5 个的受确认写入，以及需求记忆更新与文本文件创建/更新 3 个低风险自动写入）与 `write.prepare`。受确认写入必须先取得 5 分钟有效、一次性、绑定参数与幂等键的确认令牌；自动写入不需要令牌，但仍受写开关、幂等键、路径/格式白名单与审计约束。调用来源记为 `mcp:<客户端名>` 并写入 `mcp_audit`。便签转每日任务复用现有任务服务，重复转换返回原任务；归档只切换标记，删除与会议删除标注为破坏性操作。需求创建、问题创建/删除、通用每日任务写入、文件删除/移动/重命名、SQL 与任意路径能力仍不开放。M4 安全用例覆盖非法参数、SQL/提示注入、路径穿越、符号链接、敏感信息泄露、数据库/文件系统异常与未授权写入。运行环境、Harness 配置、逐工具入参与返回、错误码、自动化测试与版本兼容性见 `docs/mcp.md`。
 
@@ -129,7 +144,10 @@ npm run mcp -w @superpm/server
 
 ## 检查
 
+业务集成与浏览器测试必须提供 `SUPERPM_TEST_MYSQL_URL`，指向独立测试实例。测试账号需要建立、迁移和删除 `superpm_test_*` schema 的权限；每个夹具创建随机 schema 并在关闭时删除，不使用应用生产连接。以下为无口令的独立本机测试实例示例，实际连接由测试环境提供，不写入 Git：
+
 ```powershell
+$env:SUPERPM_TEST_MYSQL_URL = 'mysql://root@127.0.0.1:13316/'
 npm run typecheck
 npm test
 npm run build
@@ -137,9 +155,13 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-集成与浏览器测试各使用临时 SQLite 和 Workspace，与默认业务数据隔离。浏览器验收需先构建前端；`npm run test:e2e` 会自动构建并启动隔离服务。
+未配置该变量时，MySQL 业务套件会显示跳过；此时 `npm test` 通过只代表不依赖 MySQL 的单元/兼容性检查，不能作为业务集成通过证据。Playwright 缺少该变量会启动失败。有 MySQL 配置时，Vitest 限制为 2 个 worker，并将测试与 hook 超时设为 60 秒，容纳建库、迁移与清理。
 
-CI 流水线位于 `.github/workflows/ci.yml`（与模板 `docs/ci/ci.yml` 一致），在 Windows runner 上执行安装、类型检查、单元测试、构建与 Playwright 浏览器验收。推送 `v*` 标签时，`.github/workflows/release.yml` 会重新测试、构建完整包、增量包与 AI Skill 包、执行安装冒烟测试并创建 GitHub Release。推送含 workflows 目录改动的提交需要 GitHub 凭证具备 `workflow` scope，缺失时整个提交会被远端拒收；可用 `gh auth refresh --hostname github.com -s workflow` 补齐。
+集成与浏览器测试使用临时 MySQL schema 和 Workspace，与默认业务数据隔离；部分 SQLite 用例只验证旧数据导入或历史安装兼容性。`npm run test:e2e` 会自动构建前端并启动隔离服务。
+
+CI 流水线位于 `.github/workflows/ci.yml`，模板 `docs/ci/ci.yml` 与之保持一致。Windows 作业执行安装、类型检查、不依赖 MySQL 的测试和构建；独立 Linux 作业启动 MySQL 8.0.46 服务、预检连接、设置 `SUPERPM_TEST_MYSQL_URL` 后执行完整 Vitest、构建与 Playwright 浏览器验收。测试数据库只存在于该次 CI 作业中，不使用生产凭证。
+
+`.github/workflows/release.yml` 按 `workbench-v*` 与 `lite-v*` 标签分别发布 MySQL Full 与 SQLite Lite Windows 包，两个新 Release 不占用旧 SQLite v1.3.0 的全仓 latest 更新入口。Full 只检查自己的更新渠道，完成离线备份后手动停机部署；Lite 使用独立自动更新渠道。两者均不自动接管旧个人安装数据，详见 [双版本说明](docs/dual-edition.md) 和 [服务器部署文档](docs/deploy-server.md)。推送含 workflows 目录改动的提交需要 GitHub 凭证具备 `workflow` scope。
 
 ## 版本管理
 
@@ -157,15 +179,21 @@ CI 流水线位于 `.github/workflows/ci.yml`（与模板 `docs/ci/ci.yml` 一�
 - 正式发布需打 Git 标签（如 `v0.2.0`），Git 标签、应用内版本号、发布包版本号三者一致，并记录版本号、日期、变更内容与升级说明。
 - 日常开发提交不修改版本号；只在准备正式发布时确定最终版本号。
 
-版本号以根 `package.json` 的 `version` 字段为准，发布时同步 `apps/server`、`apps/web`、`packages/shared` 与部署包。本规范自下一个正式版本起执行。
+版本号以根 `package.json` 的 `version` 字段为准，发布时同步 `apps/server`、`apps/server-lite`、`apps/web`、`packages/shared` 与部署包。两个产品使用各自标签和资产名称；同一产品的已发布版本不可覆盖。
 
 ## 部署与更新
+
+当前源码的 MySQL 团队服务器使用 [内部团队服务器版部署](docs/deploy-server.md)：提供原生与 Compose 启动、旧 SQLite 显式导入、离线成套备份和隔离恢复。服务器模式不使用 Windows 自动更新器或应用内本地数据根迁移。
+
+### 历史个人安装版
+
+以下保留已发布 1.3.0 及更早 SQLite 个人安装版的安装、更新与维护说明，仅适用于对应旧版本。它们不构成当前 MySQL 团队服务器的安装或自动迁移流程；旧 Linux 一键脚本也不负责新服务器的 MySQL 配置。
 
 **升级至 1.3.0 前，旧安装必须先获得更新器 1.1.3。** 本次清单要求 `minUpdaterVersion: "1.1.3"`，普通应用增量包不会替换 `bin/updater.mjs`。推荐停止 HTTP 和所有 MCP 后，用完整包覆盖程序目录并保留原数据根与配置；也可按修复包说明替换更新器后通过 `Update.cmd` 命令行更新。手工替换更新器不会刷新 `install.json`，应用内可能继续提示版本不足。具体步骤见 [1.3.0 升级说明](docs/install-update.md#120--130)。
 
 发布包自带 Node 22 运行时，解压后双击 `SuperPM.cmd` 即可使用，双击 `Stop.cmd` 停止服务（更新后静默启动的服务没有前台窗口，也用它停止；无响应时用 `Stop.cmd -Force`）。更新可在应用内「系统设置 → 版本与更新」完成检查、查看说明、下载校验并交给独立更新器安装；`Update.cmd` 保留为命令行与离线更新入口。安装布局、数据根、停止与更新命令、手动回滚与发布流程见 [`docs/install-update.md`](docs/install-update.md)，设计基线见 [`docs/deployment-update-strategy.md`](docs/deployment-update-strategy.md)。
 
-自有服务器部署（Ubuntu / Debian）：Release 只提供 `win32-x64` 安装包，Linux 侧从源码构建，由 systemd 守护并由 Nginx / Caddy 反代。执行 `sudo bash scripts/linux/install-superpm.sh` 即可完成建账号、拉源码、构建、装服务与首启口令生成；端口、数据根、监听地址、种子口令等变量与排错见 [`docs/deploy-linux.md`](docs/deploy-linux.md)。Linux 上没有内置更新器，升级重跑同一脚本。
+历史 SQLite 版本的 Ubuntu / Debian 源码安装说明保留于 [`docs/deploy-linux.md`](docs/deploy-linux.md)。当前仓库的旧一键脚本已停用，不要通过拉取 `main` 或重跑该脚本升级已有 SQLite 服务。当前 MySQL 团队服务器的 Linux 部署使用 [`docs/deploy-server.md`](docs/deploy-server.md)，明确配置独立 MySQL schema、账号与数据根。
 
 ```powershell
 # 启动发布版（安装目录内）
@@ -180,7 +208,7 @@ Update.cmd --manifest https://github.com/WangPeng3215/superpm-workbench/releases
 
 应用内更新由服务端读取并缓存版本清单、校验 SHA-256 后启动独立更新器；服务重启期间页面自动重连。开发环境仅支持检查更新，安装请使用 `Update.cmd` 或完整安装包。
 
-### 用户数据与备份
+### 历史个人安装版的数据与备份
 
 开发环境不设置 `SUPERPM_HOME`，数据沿用仓库内 `data/`、`workspace/` 与 `.env`。发布版默认数据根为 `%LOCALAPPDATA%\superPM`，设置 `SUPERPM_HOME` 可覆盖；`data/`、`workspace/`、`.env`、`logs/`、`backups/`、`updates/` 均位于数据根，替换 `app/` 不影响用户数据。
 
@@ -210,6 +238,8 @@ node scripts/release/rehearse-move-home.mjs
 ```
 
 ## API
+
+下表保留个人功能接口索引；注册、路径打开、数据根迁移和更新接口受运行模式限制，服务器模式下不会开放上述本地维护能力。团队接口集中在 `/api/team`，用于团队资料、人员、角色与本人权限预览、有限责任交接和审计；业务正文访问仍由相应业务接口校验。
 
 | 接口                                              | 用途                                               |
 | ------------------------------------------------- | -------------------------------------------------- |

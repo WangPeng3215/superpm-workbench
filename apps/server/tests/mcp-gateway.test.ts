@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, openTestDatabase } from "./mysql-legacy-helper.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   existsSync,
   mkdirSync,
@@ -11,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import Database from "better-sqlite3";
+import type Database from "../src/db/database.js";
 import type {
   ArtifactMemoryReadResult,
   ArtifactReadResult,
@@ -38,7 +39,7 @@ import {
   mcpWritePayloadSchemas,
   mcpWriteToolNames,
 } from "@superpm/shared";
-import { migrate } from "../src/db/migrate";
+
 import { ArtifactService } from "../src/services/artifacts";
 import { DailyTaskService } from "../src/services/daily-tasks";
 import { IssueService } from "../src/services/issues";
@@ -67,10 +68,10 @@ describe("MCP 只读契约（M2）", () => {
   let notes: NoteService;
   let gateway: McpGateway;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     directory = mkdtempSync(join(tmpdir(), "superpm-mcp-"));
-    db = new Database(join(directory, "test.sqlite"));
-    migrate(db);
+    db = await openTestDatabase(join(directory, "test.sqlite"));
+
     workspace = join(directory, "workspace");
     mkdirSync(workspace, { recursive: true });
     requirements = new RequirementService(db);
@@ -95,49 +96,58 @@ describe("MCP 只读契约（M2）", () => {
       writes: new McpWriteService(db),
     });
   });
-  afterEach(() => {
-    db.close();
+  afterEach(async () => {
+    await db.close();
     rmSync(directory, { recursive: true, force: true });
   });
 
-  const createRequirement = (name = "登录流程优化") => {
-    const requirement = requirements.create({
+  const createRequirement = async (name = "登录流程优化") => {
+    const requirement = (await requirements.create({
       name,
       description: "这是一个用于测试的较长需求描述",
       proposedAt: "2026-10-15",
-    }) as Requirement;
-    directories.initialize(requirement.id);
+    })) as Requirement;
+    await directories.initialize(requirement.id);
     return requirement;
   };
-  const createRawRequirement = (name = "尚未初始化的需求") =>
-    requirements.create({ name, proposedAt: "2026-10-15" }) as Requirement;
-  const createIssueDirect = (
+  const createRawRequirement = async (name = "尚未初始化的需求") =>
+    (await requirements.create({
+      name,
+      proposedAt: "2026-10-15",
+    })) as Requirement;
+  const createIssueDirect = async (
     requirementId: number,
     title: string,
     description = "",
   ) =>
-    issues.create(requirementId, {
+    (await issues.create(requirementId, {
       stage: "design",
       title,
       description,
-    }) as Issue;
+    })) as Issue;
 
-  const ok = <T>(name: string, input: unknown): McpReadResult<T> => {
-    const result = gateway.call(name, input);
+  const ok = async <T>(
+    name: string,
+    input: unknown,
+  ): Promise<McpReadResult<T>> => {
+    const result = await gateway.call(name, input);
     if (!result.ok)
       throw new Error(
         `工具 ${name} 失败：${result.error.code} ${result.error.message}`,
       );
     return result.data as McpReadResult<T>;
   };
-  const dataOf = <T>(name: string, input: unknown): T =>
-    ok<T>(name, input).data;
-  const errorOf = (name: string, input: unknown): StructuredError => {
-    const result = gateway.call(name, input);
+  const dataOf = async <T>(name: string, input: unknown): Promise<T> =>
+    (await ok<T>(name, input)).data;
+  const errorOf = async (
+    name: string,
+    input: unknown,
+  ): Promise<StructuredError> => {
+    const result = await gateway.call(name, input);
     if (result.ok) throw new Error(`工具 ${name} 本应失败`);
     return { error: result.error };
   };
-  const tableCount = (
+  const tableCount = async (
     table:
       | "requirements"
       | "requirement_directories"
@@ -147,7 +157,7 @@ describe("MCP 只读契约（M2）", () => {
       | "artifact_links",
   ) =>
     (
-      db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get() as {
+      (await db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get()) as {
         total: number;
       }
     ).total;
@@ -179,7 +189,7 @@ describe("MCP 只读契约（M2）", () => {
     }
   });
 
-  it("默认网关只注册只读工具，不暴露 asset.* 或写工具", () => {
+  it("默认网关只注册只读工具，不暴露 asset.* 或写工具", async () => {
     expect(gateway.tools.size).toBe(15);
     for (const contract of mcpToolContracts.filter(
       (item) => item.kind === "readonly",
@@ -197,27 +207,29 @@ describe("MCP 只读契约（M2）", () => {
     expect(names).not.toContain("artifact.createText");
     expect(names).not.toContain("artifact.updateText");
     expect(gateway.writeEnabled).toBe(false);
-    expect(errorOf("issue.update", {}).error.code).toBe("FORBIDDEN");
-    expect(errorOf("write.prepare", {}).error.code).toBe("FORBIDDEN");
+    expect((await errorOf("issue.update", {})).error.code).toBe("FORBIDDEN");
+    expect((await errorOf("write.prepare", {})).error.code).toBe("FORBIDDEN");
     expect(
-      errorOf("requirement.memory.update", {
-        requirementId: 1,
-        mode: "replace",
-        content: "x",
-        idempotencyKey: "idem-disabled-0001",
-      }).error.code,
+      (
+        await errorOf("requirement.memory.update", {
+          requirementId: 1,
+          mode: "replace",
+          content: "x",
+          idempotencyKey: "idem-disabled-0001",
+        })
+      ).error.code,
     ).toBe("FORBIDDEN");
   });
 
-  it("requirement.list / requirement.get：摘要与树形关系，不返回完整正文", () => {
-    const parent = createRequirement("主需求");
-    const child = requirements.create({
+  it("requirement.list / requirement.get：摘要与树形关系，不返回完整正文", async () => {
+    const parent = await createRequirement("主需求");
+    const child = (await requirements.create({
       name: "子需求",
       parentId: parent.id,
       proposedAt: "2026-10-16",
-    }) as Requirement;
+    })) as Requirement;
 
-    const listed = dataOf<McpRequirementListData>("requirement.list", {});
+    const listed = await dataOf<McpRequirementListData>("requirement.list", {});
     expect(listed.total).toBe(1);
     expect(listed.matchedCount).toBe(2);
     expect(listed.items).toHaveLength(1);
@@ -226,7 +238,7 @@ describe("MCP 只读契约（M2）", () => {
     expect(parentSummary).not.toHaveProperty("description");
     expect(parentSummary).not.toHaveProperty("descriptionHtml");
 
-    const detail = dataOf<McpRequirementDetailData>("requirement.get", {
+    const detail = await dataOf<McpRequirementDetailData>("requirement.get", {
       id: parent.id,
       maxChars: 4,
     });
@@ -238,18 +250,21 @@ describe("MCP 只读契约（M2）", () => {
     ]);
     expect(detail.relations.parent).toBeNull();
 
-    const childDetail = dataOf<McpRequirementDetailData>("requirement.get", {
-      id: child.id,
-    });
+    const childDetail = await dataOf<McpRequirementDetailData>(
+      "requirement.get",
+      {
+        id: child.id,
+      },
+    );
     expect(childDetail.relations.parent?.id).toBe(parent.id);
   });
 
-  it("requirement.memory.get：读取需求记忆且按 maxChars 截断", () => {
-    const requirement = createRequirement();
-    const node = artifacts.ensureMemory(requirement.id);
-    artifacts.saveText(node.id, { content: "# 需求记忆\n已确认事实" });
+  it("requirement.memory.get：读取需求记忆且按 maxChars 截断", async () => {
+    const requirement = await createRequirement();
+    const node = await artifacts.ensureMemory(requirement.id);
+    await artifacts.saveText(node.id, { content: "# 需求记忆\n已确认事实" });
 
-    const full = dataOf<McpMemoryData>("requirement.memory.get", {
+    const full = await dataOf<McpMemoryData>("requirement.memory.get", {
       requirementId: requirement.id,
     });
     expect(full.status).toBe("available");
@@ -261,7 +276,7 @@ describe("MCP 只读契约（M2）", () => {
         .digest("hex"),
     );
 
-    const clipped = dataOf<McpMemoryData>("requirement.memory.get", {
+    const clipped = await dataOf<McpMemoryData>("requirement.memory.get", {
       requirementId: requirement.id,
       maxChars: 5,
     });
@@ -271,11 +286,11 @@ describe("MCP 只读契约（M2）", () => {
     expect(clipped.version).toBe(full.version);
   });
 
-  it("requirement.memory.get：未初始化需求不创建目录、不写映射", () => {
-    const requirement = createRawRequirement();
-    expect(tableCount("requirement_directories")).toBe(0);
+  it("requirement.memory.get：未初始化需求不创建目录、不写映射", async () => {
+    const requirement = await createRawRequirement();
+    expect(await tableCount("requirement_directories")).toBe(0);
 
-    const memory = dataOf<McpMemoryData>("requirement.memory.get", {
+    const memory = await dataOf<McpMemoryData>("requirement.memory.get", {
       requirementId: requirement.id,
     });
     expect(memory).toMatchObject({
@@ -283,28 +298,30 @@ describe("MCP 只读契约（M2）", () => {
       status: "not_initialized",
       content: "",
     });
-    expect(tableCount("requirement_directories")).toBe(0);
+    expect(await tableCount("requirement_directories")).toBe(0);
     expect(existsSync(join(workspace, "requirements"))).toBe(false);
   });
 
-  it("requirement.progress.get：组合需求、工作区、阶段历史、问题与产出物统计", () => {
-    const requirement = createRequirement();
-    requirements.update(requirement.id, {
+  it("requirement.progress.get：组合需求、工作区、阶段历史、问题与产出物统计", async () => {
+    const requirement = await createRequirement();
+    await requirements.update(requirement.id, {
       currentStage: "design",
       stageNote: "进入 UI 设计",
     });
-    const openIssue = createIssueDirect(requirement.id, "待分析问题");
-    const resolvedIssue = createIssueDirect(requirement.id, "已解决问题");
-    issues.update(requirement.id, resolvedIssue.id, {
+    const openIssue = await createIssueDirect(requirement.id, "待分析问题");
+    const resolvedIssue = await createIssueDirect(requirement.id, "已解决问题");
+    await issues.update(requirement.id, resolvedIssue.id, {
       solution: "调整间距后解决",
     });
-    issues.update(requirement.id, resolvedIssue.id, { status: "resolved" });
-    artifacts.createFile(requirement.id, {
+    await issues.update(requirement.id, resolvedIssue.id, {
+      status: "resolved",
+    });
+    await artifacts.createFile(requirement.id, {
       name: "分析说明.md",
       initialContent: "正文",
     });
 
-    const snapshot = dataOf<McpProgressData>("requirement.progress.get", {
+    const snapshot = await dataOf<McpProgressData>("requirement.progress.get", {
       requirementId: requirement.id,
     });
     expect(snapshot.requirement).toMatchObject({
@@ -322,12 +339,12 @@ describe("MCP 只读契约（M2）", () => {
     expect(openIssue.id).toBeDefined();
   });
 
-  it("issue.list：分页、状态计数与摘要，不返回完整描述", () => {
-    const requirement = createRequirement();
+  it("issue.list：分页、状态计数与摘要，不返回完整描述", async () => {
+    const requirement = await createRequirement();
     for (let index = 1; index <= 3; index += 1)
-      createIssueDirect(requirement.id, `问题 ${index}`, `描述 ${index}`);
+      await createIssueDirect(requirement.id, `问题 ${index}`, `描述 ${index}`);
 
-    const firstPage = dataOf<McpIssueListData>("issue.list", {
+    const firstPage = await dataOf<McpIssueListData>("issue.list", {
       requirementId: requirement.id,
       limit: 2,
       offset: 0,
@@ -343,7 +360,7 @@ describe("MCP 只读契约（M2）", () => {
     ).toBe(true);
     expect(firstPage.items[0].descriptionLength).toBe(4);
 
-    const secondPage = dataOf<McpIssueListData>("issue.list", {
+    const secondPage = await dataOf<McpIssueListData>("issue.list", {
       requirementId: requirement.id,
       limit: 2,
       offset: 2,
@@ -351,7 +368,7 @@ describe("MCP 只读契约（M2）", () => {
     expect(secondPage.items).toHaveLength(1);
     expect(secondPage.hasMore).toBe(false);
 
-    const filtered = dataOf<McpIssueListData>("issue.list", {
+    const filtered = await dataOf<McpIssueListData>("issue.list", {
       requirementId: requirement.id,
       q: "问题 2",
     });
@@ -359,15 +376,19 @@ describe("MCP 只读契约（M2）", () => {
     expect(filtered.items[0].title).toBe("问题 2");
   });
 
-  it("issue.get / issue.activities：文本按 maxChars 截断并标记字段", () => {
-    const requirement = createRequirement();
-    const issue = createIssueDirect(requirement.id, "截断测试", "0123456789");
-    issues.update(requirement.id, issue.id, { solution: "abcdefghij" });
-    issues.comment(requirement.id, issue.id, {
+  it("issue.get / issue.activities：文本按 maxChars 截断并标记字段", async () => {
+    const requirement = await createRequirement();
+    const issue = await createIssueDirect(
+      requirement.id,
+      "截断测试",
+      "0123456789",
+    );
+    await issues.update(requirement.id, issue.id, { solution: "abcdefghij" });
+    await issues.comment(requirement.id, issue.id, {
       content: "这是一条很长的处理说明",
     });
 
-    const detail = dataOf<McpIssueDetailData>("issue.get", {
+    const detail = await dataOf<McpIssueDetailData>("issue.get", {
       requirementId: requirement.id,
       issueId: issue.id,
       maxChars: 4,
@@ -381,11 +402,14 @@ describe("MCP 只读契约（M2）", () => {
     );
     expect(detail.issue).not.toHaveProperty("activities");
 
-    const activities = dataOf<McpIssueActivitiesData>("issue.activities", {
-      requirementId: requirement.id,
-      issueId: issue.id,
-      maxChars: 5,
-    });
+    const activities = await dataOf<McpIssueActivitiesData>(
+      "issue.activities",
+      {
+        requirementId: requirement.id,
+        issueId: issue.id,
+        maxChars: 5,
+      },
+    );
     const comment = activities.items.find(
       (item) => item.activityType === "comment",
     )!;
@@ -395,18 +419,18 @@ describe("MCP 只读契约（M2）", () => {
     );
   });
 
-  it("artifact.list：sync=false 不拾取磁盘新文件、不写索引；limit 生效", () => {
-    const requirement = createRequirement();
+  it("artifact.list：sync=false 不拾取磁盘新文件、不写索引；limit 生效", async () => {
+    const requirement = await createRequirement();
     for (let index = 1; index <= 3; index += 1)
-      artifacts.createFile(requirement.id, {
+      await artifacts.createFile(requirement.id, {
         name: `文件${index}.md`,
         initialContent: `内容${index}`,
       });
-    const root = directories.absoluteRoot(requirement.id);
+    const root = await directories.absoluteRoot(requirement.id);
     writeFileSync(join(root, "外部新增.md"), "外部文件", "utf8");
-    const rowsBefore = tableCount("artifact_nodes");
+    const rowsBefore = await tableCount("artifact_nodes");
 
-    const listed = dataOf<McpArtifactDirectoryData>("artifact.list", {
+    const listed = await dataOf<McpArtifactDirectoryData>("artifact.list", {
       requirementId: requirement.id,
       limit: 2,
     });
@@ -415,14 +439,14 @@ describe("MCP 只读契约（M2）", () => {
     expect(listed.limit).toBe(2);
     expect(listed.truncated).toBe(true);
     expect(listed.files.map((file) => file.name)).not.toContain("外部新增.md");
-    expect(tableCount("artifact_nodes")).toBe(rowsBefore);
+    expect(await tableCount("artifact_nodes")).toBe(rowsBefore);
     expect(existsSync(join(root, "外部新增.md"))).toBe(true);
 
     // 对照：HTTP 界面路径 sync=true 会拾取磁盘新文件（默认目录也会一并登记）
-    artifacts.listNodes(requirement.id, null, "", { sync: true });
-    expect(tableCount("artifact_nodes")).toBeGreaterThan(rowsBefore);
+    await artifacts.listNodes(requirement.id, null, "", { sync: true });
+    expect(await tableCount("artifact_nodes")).toBeGreaterThan(rowsBefore);
     expect(
-      db
+      await db
         .prepare(
           "SELECT 1 FROM artifact_nodes WHERE requirement_id=? AND name='外部新增.md'",
         )
@@ -430,19 +454,21 @@ describe("MCP 只读契约（M2）", () => {
     ).toBeTruthy();
   });
 
-  it("artifact.get：文本截断 / 二进制不返回内容 / 文件夹详情", () => {
-    const requirement = createRequirement();
-    const text = artifacts.createFile(requirement.id, {
+  it("artifact.get：文本截断 / 二进制不返回内容 / 文件夹详情", async () => {
+    const requirement = await createRequirement();
+    const text = await artifacts.createFile(requirement.id, {
       name: "说明.md",
       initialContent: "0123456789",
     });
-    const binary = artifacts.createFile(requirement.id, {
+    const binary = await artifacts.createFile(requirement.id, {
       name: "data.bin",
       initialContent: "\u0000\u0001binary",
     });
-    const folder = artifacts.createFolder(requirement.id, { name: "设计稿" });
+    const folder = await artifacts.createFolder(requirement.id, {
+      name: "设计稿",
+    });
 
-    const textResult = dataOf<ArtifactReadResult>("artifact.get", {
+    const textResult = await dataOf<ArtifactReadResult>("artifact.get", {
       requirementId: requirement.id,
       nodeId: text.id,
       maxChars: 4,
@@ -454,7 +480,7 @@ describe("MCP 只读契约（M2）", () => {
       createHash("sha256").update("0123456789", "utf8").digest("hex"),
     );
 
-    const binaryResult = dataOf<ArtifactReadResult>("artifact.get", {
+    const binaryResult = await dataOf<ArtifactReadResult>("artifact.get", {
       requirementId: requirement.id,
       nodeId: binary.id,
     });
@@ -462,7 +488,7 @@ describe("MCP 只读契约（M2）", () => {
     expect(binaryResult.content).toBeNull();
     expect(binaryResult.version).toBeNull();
 
-    const folderResult = dataOf<ArtifactReadResult>("artifact.get", {
+    const folderResult = await dataOf<ArtifactReadResult>("artifact.get", {
       requirementId: requirement.id,
       nodeId: folder.id,
     });
@@ -472,105 +498,120 @@ describe("MCP 只读契约（M2）", () => {
     expect(folderResult.version).toBeNull();
   });
 
-  it("需求作用域：跨需求的 issue / artifact 一律 NOT_FOUND", () => {
-    const first = createRequirement("需求一");
-    const second = createRequirement("需求二");
-    const issue = createIssueDirect(second.id, "第二个需求的问题");
-    const file = artifacts.createFile(second.id, {
+  it("需求作用域：跨需求的 issue / artifact 一律 NOT_FOUND", async () => {
+    const first = await createRequirement("需求一");
+    const second = await createRequirement("需求二");
+    const issue = await createIssueDirect(second.id, "第二个需求的问题");
+    const file = await artifacts.createFile(second.id, {
       name: "第二个需求的文档.md",
       initialContent: "正文",
     });
 
     expect(
-      errorOf("issue.get", {
-        requirementId: first.id,
-        issueId: issue.id,
-      }).error.code,
+      (
+        await errorOf("issue.get", {
+          requirementId: first.id,
+          issueId: issue.id,
+        })
+      ).error.code,
     ).toBe("NOT_FOUND");
     expect(
-      dataOf<McpIssueListData>("issue.list", {
-        requirementId: first.id,
-      }).total,
+      (
+        await dataOf<McpIssueListData>("issue.list", {
+          requirementId: first.id,
+        })
+      ).total,
     ).toBe(0);
     expect(
-      errorOf("artifact.get", {
-        requirementId: first.id,
-        nodeId: file.id,
-      }).error.code,
+      (
+        await errorOf("artifact.get", {
+          requirementId: first.id,
+          nodeId: file.id,
+        })
+      ).error.code,
     ).toBe("NOT_FOUND");
     expect(
-      dataOf<McpArtifactDirectoryData>("artifact.list", {
-        requirementId: first.id,
-      }).files,
+      (
+        await dataOf<McpArtifactDirectoryData>("artifact.list", {
+          requirementId: first.id,
+        })
+      ).files,
     ).toHaveLength(0);
   });
 
-  it("只读副作用约束：调用全部工具前后数据库与需求记忆均不变化", () => {
-    const requirement = createRequirement();
-    const issue = createIssueDirect(requirement.id, "只读检查", "描述");
-    issues.update(requirement.id, issue.id, { solution: "结论" });
-    const file = artifacts.createFile(requirement.id, {
+  it("只读副作用约束：调用全部工具前后数据库与需求记忆均不变化", async () => {
+    const requirement = await createRequirement();
+    const issue = await createIssueDirect(requirement.id, "只读检查", "描述");
+    await issues.update(requirement.id, issue.id, { solution: "结论" });
+    const file = await artifacts.createFile(requirement.id, {
       name: "只读.md",
       initialContent: "内容",
     });
-    const memory = artifacts.ensureMemory(requirement.id);
+    const memory = await artifacts.ensureMemory(requirement.id);
     const memoryPath = join(
-      directories.absoluteRoot(requirement.id),
+      await directories.absoluteRoot(requirement.id),
       "需求记忆.md",
     );
     const memoryMtime = statSync(memoryPath).mtimeMs;
     const memoryContent = readFileSync(memoryPath, "utf8");
     const snapshot = {
-      requirements: tableCount("requirements"),
-      requirement_directories: tableCount("requirement_directories"),
-      issues: tableCount("issues"),
-      issue_activities: tableCount("issue_activities"),
-      artifact_nodes: tableCount("artifact_nodes"),
-      artifact_links: tableCount("artifact_links"),
+      requirements: await tableCount("requirements"),
+      requirement_directories: await tableCount("requirement_directories"),
+      issues: await tableCount("issues"),
+      issue_activities: await tableCount("issue_activities"),
+      artifact_nodes: await tableCount("artifact_nodes"),
+      artifact_links: await tableCount("artifact_links"),
     };
 
-    ok("requirement.list", {});
-    ok("requirement.get", { id: requirement.id });
-    ok("requirement.memory.get", { requirementId: requirement.id });
-    ok("requirement.progress.get", { requirementId: requirement.id });
-    ok("issue.list", { requirementId: requirement.id });
-    ok("issue.get", { requirementId: requirement.id, issueId: issue.id });
-    ok("issue.activities", {
+    await ok("requirement.list", {});
+    await ok("requirement.get", { id: requirement.id });
+    await ok("requirement.memory.get", { requirementId: requirement.id });
+    await ok("requirement.progress.get", { requirementId: requirement.id });
+    await ok("issue.list", { requirementId: requirement.id });
+    await ok("issue.get", { requirementId: requirement.id, issueId: issue.id });
+    await ok("issue.activities", {
       requirementId: requirement.id,
       issueId: issue.id,
     });
-    ok("artifact.list", { requirementId: requirement.id });
-    ok("artifact.get", { requirementId: requirement.id, nodeId: file.id });
+    await ok("artifact.list", { requirementId: requirement.id });
+    await ok("artifact.get", {
+      requirementId: requirement.id,
+      nodeId: file.id,
+    });
 
     expect({
-      requirements: tableCount("requirements"),
-      requirement_directories: tableCount("requirement_directories"),
-      issues: tableCount("issues"),
-      issue_activities: tableCount("issue_activities"),
-      artifact_nodes: tableCount("artifact_nodes"),
-      artifact_links: tableCount("artifact_links"),
+      requirements: await tableCount("requirements"),
+      requirement_directories: await tableCount("requirement_directories"),
+      issues: await tableCount("issues"),
+      issue_activities: await tableCount("issue_activities"),
+      artifact_nodes: await tableCount("artifact_nodes"),
+      artifact_links: await tableCount("artifact_links"),
     }).toEqual(snapshot);
     expect(statSync(memoryPath).mtimeMs).toBe(memoryMtime);
     expect(readFileSync(memoryPath, "utf8")).toBe(memoryContent);
     expect(memory.id).toBeDefined();
   });
 
-  it("结果附带不可信内容提示；未知工具与非法入参返回结构化错误", () => {
-    const requirement = createRequirement();
-    const result = ok<McpRequirementListData>("requirement.list", {});
+  it("结果附带不可信内容提示；未知工具与非法入参返回结构化错误", async () => {
+    const requirement = await createRequirement();
+    const result = await ok<McpRequirementListData>("requirement.list", {});
     expect(result.notice).toBe(MCP_UNTRUSTED_CONTENT_NOTICE);
 
-    expect(errorOf("requirement.delete", {})).toMatchObject({
+    expect(await errorOf("requirement.delete", {})).toMatchObject({
       error: { code: "NOT_FOUND" },
     });
-    expect(errorOf("requirement.get", { id: "abc" }).error.code).toBe(
+    expect((await errorOf("requirement.get", { id: "abc" })).error.code).toBe(
       "VALIDATION_ERROR",
     );
     expect(
-      errorOf("issue.list", { requirementId: requirement.id, limit: 500 }).error
-        .code,
+      (
+        await errorOf("issue.list", {
+          requirementId: requirement.id,
+          limit: 500,
+        })
+      ).error.code,
     ).toBe("VALIDATION_ERROR");
-    expect(errorOf("requirement.get", { id: 999999 }).error.code).toBe(
+    expect((await errorOf("requirement.get", { id: 999999 })).error.code).toBe(
       "NOT_FOUND",
     );
   });
@@ -631,9 +672,9 @@ describe("MCP 只读契约（M2）", () => {
     ]);
   });
 
-  it("ArtifactMemoryReadResult 类型可被服务直接返回", () => {
-    const requirement = createRequirement();
-    const result: ArtifactMemoryReadResult = artifacts.readMemory(
+  it("ArtifactMemoryReadResult 类型可被服务直接返回", async () => {
+    const requirement = await createRequirement();
+    const result: ArtifactMemoryReadResult = await artifacts.readMemory(
       requirement.id,
     );
     expect(result.status).toBe("available");

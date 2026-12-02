@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, createApp } from "./mysql-legacy-helper.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { createApp } from "../src/app";
-import { SCHEMA_VERSION } from "../src/db/migrate";
+
+import { MYSQL_SCHEMA_VERSION as SCHEMA_VERSION } from "../src/db/mysql-migrate.js";
 
 /** M4：本机路径属于敏感信息，未认证调用者不得读取 /api/system。 */
 describe("HTTP 敏感端点鉴权", () => {

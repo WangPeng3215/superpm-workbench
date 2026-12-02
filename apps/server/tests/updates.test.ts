@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance } from "fastify";
 import type { UpdateManifest } from "@superpm/shared";
-import { createApp } from "../src/app";
+import { createApp, describe as mysqlDescribe } from "./mysql-legacy-helper.js";
 import { SCHEMA_VERSION } from "../src/db/migrate";
 import { DomainError } from "../src/services/requirements";
 import {
@@ -166,6 +166,75 @@ describe("版本比较", () => {
 });
 
 describe("更新检查", () => {
+  it("完整版本拒绝 Lite 清单与缺少数据库身份的旧 SQLite 清单", async () => {
+    for (const value of [
+      manifest({
+        name: "superpm-workbench-lite",
+        edition: "lite",
+        databaseEngine: "sqlite",
+      }),
+      manifest(),
+    ]) {
+      const service = createService(tempDirectory(), {
+        edition: "full",
+        fetchImpl: async () => jsonResponse(value),
+      });
+      await expect(service.check()).rejects.toThrow(/产品/);
+    }
+  });
+
+  it("独立发布渠道过滤另一产品、草稿和预发行版并取最高正式版本", async () => {
+    const calls: string[] = [];
+    const service = createService(tempDirectory(), {
+      edition: "full",
+      manifestUrl:
+        "https://api.github.com/repos/WangPeng3215/superpm-workbench/releases?per_page=100",
+      fetchImpl: async (input) => {
+        const url = String(input);
+        calls.push(url);
+        if (url.includes("api.github.com"))
+          return jsonResponse([
+            {
+              tag_name: "lite-v9.0.0",
+              assets: [
+                {
+                  name: "update-manifest.json",
+                  browser_download_url:
+                    "https://github.com/lite/update-manifest.json",
+                },
+              ],
+            },
+            { tag_name: "workbench-v9.0.0", prerelease: true, assets: [] },
+            { tag_name: "workbench-v8.0.0", draft: true, assets: [] },
+            {
+              tag_name: "workbench-v0.4.0",
+              assets: [
+                {
+                  name: "update-manifest.json",
+                  browser_download_url:
+                    "https://github.com/full/update-manifest.json",
+                },
+              ],
+            },
+            { tag_name: "workbench-v0.3.0", assets: [] },
+          ]);
+        return jsonResponse(
+          manifest({
+            version: "0.4.0",
+            edition: "full",
+            databaseEngine: "mysql",
+          }),
+        );
+      },
+    });
+    const result = await service.check();
+    expect(result.latestVersion).toBe("0.4.0");
+    expect(result.installable).toBe(false);
+    expect(result.blockedReason).toContain("MySQL");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toBe("https://github.com/full/update-manifest.json");
+  });
+
   it("读取并缓存 GitHub 清单，返回可用更新", async () => {
     const directory = tempDirectory();
     const { fetchImpl } = routeFetch(manifest());
@@ -543,7 +612,7 @@ describe("更新状态", () => {
   });
 });
 
-describe("更新接口", () => {
+mysqlDescribe("更新接口", () => {
   it("要求登录，并在开发环境拒绝安装", async () => {
     const directory = tempDirectory();
     const app = await createApp({
@@ -576,6 +645,8 @@ describe("更新接口", () => {
   it("检查更新返回清单摘要", async () => {
     const directory = tempDirectory();
     const value = manifest({
+      edition: "full",
+      databaseEngine: "mysql",
       version: "99.0.0",
       platform: `${process.platform}-${process.arch}`,
       schemaVersion: SCHEMA_VERSION,
@@ -597,12 +668,12 @@ describe("更新接口", () => {
       method: "POST",
       url: "/api/update/check",
     });
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode, response.body).toBe(200);
     expect(response.json()).toMatchObject({
       latestVersion: "99.0.0",
       available: true,
       installable: false,
-      blockedReason: expect.stringContaining("未检测到发布安装布局"),
+      blockedReason: expect.stringContaining("MySQL 完整版请先执行服务端备份"),
     });
   });
 });

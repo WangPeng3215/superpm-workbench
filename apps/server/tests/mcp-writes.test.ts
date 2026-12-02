@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import Database from "better-sqlite3";
+import { describe, openTestDatabase } from "./mysql-legacy-helper.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import type Database from "../src/db/database.js";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ import type {
   McpWritePrepareData,
   Requirement,
 } from "@superpm/shared";
-import { migrate } from "../src/db/migrate.js";
+
 import { ArtifactService } from "../src/services/artifacts.js";
 import { DailyTaskService } from "../src/services/daily-tasks.js";
 import { IssueService } from "../src/services/issues.js";
@@ -62,13 +63,13 @@ describe("MCP 受控写入（M3）", () => {
   let gateway: McpGateway;
   let clock: Date;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     directory = mkdtempSync(join(tmpdir(), "superpm-mcp-write-"));
     databaseFile = join(directory, "test.sqlite");
     workspace = join(directory, "workspace");
     mkdirSync(workspace, { recursive: true });
-    db = new Database(databaseFile);
-    migrate(db);
+    db = await openTestDatabase(databaseFile);
+
     requirements = new RequirementService(db);
     directories = new RequirementDirectoryResolver(db, workspace);
     artifacts = new ArtifactService(db, workspace, requirements, directories);
@@ -98,95 +99,101 @@ describe("MCP 受控写入（M3）", () => {
     });
   });
 
-  afterEach(() => {
-    db.close();
+  afterEach(async () => {
+    await db.close();
     rmSync(directory, { recursive: true, force: true });
   });
 
-  const createRequirement = (name = "MCP 写入需求") => {
-    const requirement = requirements.create({
+  const createRequirement = async (name = "MCP 写入需求") => {
+    const requirement = (await requirements.create({
       name,
       proposedAt: "2026-10-15",
-    }) as Requirement;
-    directories.initialize(requirement.id);
+    })) as Requirement;
+    await directories.initialize(requirement.id);
     return requirement;
   };
-  const createIssue = (requirementId: number, title = "待修改问题") =>
-    issues.create(requirementId, { stage: "design", title }) as Issue;
+  const createIssue = async (requirementId: number, title = "待修改问题") =>
+    (await issues.create(requirementId, { stage: "design", title })) as Issue;
 
-  const dataOf = <T>(
+  const dataOf = async <T>(
     name: string,
     input: unknown,
     options?: McpToolCallOptions,
-  ): McpReadResult<T> => {
-    const result = gateway.call(name, input, options);
+  ): Promise<McpReadResult<T>> => {
+    const result = await gateway.call(name, input, options);
     if (!result.ok)
       throw new Error(
         `工具 ${name} 失败：${result.error.code} ${result.error.message}`,
       );
     return result.data as McpReadResult<T>;
   };
-  const errorOf = (
+  const errorOf = async (
     name: string,
     input: unknown,
     options?: McpToolCallOptions,
   ) => {
-    const result = gateway.call(name, input, options);
+    const result = await gateway.call(name, input, options);
     if (result.ok) throw new Error(`工具 ${name} 本应失败`);
     return result.error;
   };
-  const prepare = (
+  const prepare = async (
     tool: string,
     input: Record<string, unknown>,
     idempotencyKey: string,
   ) =>
-    dataOf<McpWritePrepareData>(
-      "write.prepare",
-      { tool, input, idempotencyKey },
-      ACTOR,
-    ).data;
-  const auditRows = () =>
-    db.prepare("SELECT * FROM mcp_audit ORDER BY id ASC").all() as AuditRow[];
-  const activityCount = (issueId: number) =>
     (
-      db
+      await dataOf<McpWritePrepareData>(
+        "write.prepare",
+        { tool, input, idempotencyKey },
+        ACTOR,
+      )
+    ).data;
+  const auditRows = async () =>
+    (await db
+      .prepare("SELECT * FROM mcp_audit ORDER BY id ASC")
+      .all()) as AuditRow[];
+  const activityCount = async (issueId: number) =>
+    (
+      (await db
         .prepare(
           "SELECT COUNT(*) AS total FROM issue_activities WHERE issue_id=?",
         )
-        .get(issueId) as { total: number }
+        .get(issueId)) as { total: number }
     ).total;
-  const linkCount = (issueId: number) =>
+  const linkCount = async (issueId: number) =>
     (
-      db
+      (await db
         .prepare(
           "SELECT COUNT(*) AS total FROM issue_artifact_links WHERE issue_id=?",
         )
-        .get(issueId) as { total: number }
+        .get(issueId)) as { total: number }
     ).total;
 
-  it("issue.update：确认令牌执行成功，活动与审计记录 AI 来源且不落正文", () => {
-    const requirement = createRequirement();
-    const issue = createIssue(requirement.id);
+  it("issue.update：确认令牌执行成功，活动与审计记录 AI 来源且不落正文", async () => {
+    const requirement = await createRequirement();
+    const issue = await createIssue(requirement.id);
     const payload = {
       requirementId: requirement.id,
       issueId: issue.id,
       title: "AI 修正标题",
       status: "processing",
     };
-    const prepared = prepare("issue.update", payload, "idem-update-0001");
+    const prepared = await prepare("issue.update", payload, "idem-update-0001");
     expect(prepared.tool).toBe("issue.update");
     expect(prepared.summary).toContain("title");
     expect(prepared.summary).not.toContain("AI 修正标题");
     expect(prepared.confirmationToken.length).toBeGreaterThanOrEqual(32);
 
-    const result = dataOf<McpIssueWriteData>(
-      "issue.update",
-      {
-        ...payload,
-        confirmationToken: prepared.confirmationToken,
-        idempotencyKey: "idem-update-0001",
-      },
-      ACTOR,
+    const result = (
+      await dataOf<McpIssueWriteData>(
+        "issue.update",
+        {
+          ...payload,
+          confirmationToken: prepared.confirmationToken,
+          idempotencyKey: "idem-update-0001",
+        },
+        ACTOR,
+      )
     ).data;
     expect(result.issue).toMatchObject({
       id: issue.id,
@@ -198,7 +205,7 @@ describe("MCP 受控写入（M3）", () => {
     );
     expect(result.activityId).not.toBeNull();
 
-    const detail = issues.detail(requirement.id, issue.id);
+    const detail = await issues.detail(requirement.id, issue.id);
     expect(detail.title).toBe("AI 修正标题");
     expect(detail.activities.at(-1)).toMatchObject({
       activityType: "status_change",
@@ -208,7 +215,7 @@ describe("MCP 受控写入（M3）", () => {
       actorName: "mcp:claude-code",
     });
 
-    const rows = auditRows();
+    const rows = await auditRows();
     expect(rows.map((row) => row.outcome)).toEqual(["prepared", "success"]);
     expect(rows[0]).toMatchObject({
       tool: "issue.update",
@@ -235,27 +242,33 @@ describe("MCP 受控写入（M3）", () => {
     expect(serialized).not.toContain(workspace);
   });
 
-  it("issue.comment：追加评论并返回新增活动 ID", () => {
-    const requirement = createRequirement();
-    const issue = createIssue(requirement.id);
+  it("issue.comment：追加评论并返回新增活动 ID", async () => {
+    const requirement = await createRequirement();
+    const issue = await createIssue(requirement.id);
     const payload = {
       requirementId: requirement.id,
       issueId: issue.id,
       content: "已定位到原因",
     };
-    const prepared = prepare("issue.comment", payload, "idem-comment-0001");
-    const result = dataOf<McpIssueWriteData>(
+    const prepared = await prepare(
       "issue.comment",
-      {
-        ...payload,
-        confirmationToken: prepared.confirmationToken,
-        idempotencyKey: "idem-comment-0001",
-      },
-      ACTOR,
+      payload,
+      "idem-comment-0001",
+    );
+    const result = (
+      await dataOf<McpIssueWriteData>(
+        "issue.comment",
+        {
+          ...payload,
+          confirmationToken: prepared.confirmationToken,
+          idempotencyKey: "idem-comment-0001",
+        },
+        ACTOR,
+      )
     ).data;
     expect(result.changedFields).toEqual(["comment"]);
     expect(result.activityId).not.toBeNull();
-    const detail = issues.detail(requirement.id, issue.id);
+    const detail = await issues.detail(requirement.id, issue.id);
     const comment = detail.activities.find(
       (activity) => activity.id === result.activityId,
     );
@@ -267,10 +280,10 @@ describe("MCP 受控写入（M3）", () => {
     });
   });
 
-  it("缺少确认令牌时拒绝写入，不产生业务记录与审计", () => {
-    const requirement = createRequirement();
-    const issue = createIssue(requirement.id);
-    const error = errorOf(
+  it("缺少确认令牌时拒绝写入，不产生业务记录与审计", async () => {
+    const requirement = await createRequirement();
+    const issue = await createIssue(requirement.id);
+    const error = await errorOf(
       "issue.update",
       {
         requirementId: requirement.id,
@@ -282,21 +295,27 @@ describe("MCP 受控写入（M3）", () => {
     );
     expect(error.code).toBe("FORBIDDEN");
     expect(error.message).toContain("write.prepare");
-    expect(issues.detail(requirement.id, issue.id).title).toBe("待修改问题");
-    expect(auditRows()).toHaveLength(0);
+    expect((await issues.detail(requirement.id, issue.id)).title).toBe(
+      "待修改问题",
+    );
+    expect(await auditRows()).toHaveLength(0);
   });
 
-  it("确认令牌过期后拒绝写入", () => {
-    const requirement = createRequirement();
-    const issue = createIssue(requirement.id);
+  it("确认令牌过期后拒绝写入", async () => {
+    const requirement = await createRequirement();
+    const issue = await createIssue(requirement.id);
     const payload = {
       requirementId: requirement.id,
       issueId: issue.id,
       title: "过期后的标题",
     };
-    const prepared = prepare("issue.update", payload, "idem-expired-0001");
+    const prepared = await prepare(
+      "issue.update",
+      payload,
+      "idem-expired-0001",
+    );
     clock = new Date(clock.getTime() + 60_001);
-    const error = errorOf(
+    const error = await errorOf(
       "issue.update",
       {
         ...payload,
@@ -307,24 +326,26 @@ describe("MCP 受控写入（M3）", () => {
     );
     expect(error.code).toBe("FORBIDDEN");
     expect(error.message).toContain("过期");
-    expect(issues.detail(requirement.id, issue.id).title).toBe("待修改问题");
-    expect(auditRows().map((row) => row.outcome)).toEqual(["prepared"]);
+    expect((await issues.detail(requirement.id, issue.id)).title).toBe(
+      "待修改问题",
+    );
+    expect((await auditRows()).map((row) => row.outcome)).toEqual(["prepared"]);
   });
 
-  it("参数与 prepare 不一致时拒绝写入，且不消耗令牌", () => {
-    const requirement = createRequirement();
-    const issue = createIssue(requirement.id);
+  it("参数与 prepare 不一致时拒绝写入，且不消耗令牌", async () => {
+    const requirement = await createRequirement();
+    const issue = await createIssue(requirement.id);
     const preparedPayload = {
       requirementId: requirement.id,
       issueId: issue.id,
       title: "确认时的标题",
     };
-    const prepared = prepare(
+    const prepared = await prepare(
       "issue.update",
       preparedPayload,
       "idem-mismatch-0001",
     );
-    const error = errorOf(
+    const error = await errorOf(
       "issue.update",
       {
         ...preparedPayload,
@@ -336,31 +357,35 @@ describe("MCP 受控写入（M3）", () => {
     );
     expect(error.code).toBe("FORBIDDEN");
     expect(error.message).toContain("不匹配");
-    expect(issues.detail(requirement.id, issue.id).title).toBe("待修改问题");
+    expect((await issues.detail(requirement.id, issue.id)).title).toBe(
+      "待修改问题",
+    );
 
     // 参数不匹配不消耗令牌：按 prepare 时的参数重试可成功
-    const result = dataOf<McpIssueWriteData>(
-      "issue.update",
-      {
-        ...preparedPayload,
-        confirmationToken: prepared.confirmationToken,
-        idempotencyKey: "idem-mismatch-0001",
-      },
-      ACTOR,
+    const result = (
+      await dataOf<McpIssueWriteData>(
+        "issue.update",
+        {
+          ...preparedPayload,
+          confirmationToken: prepared.confirmationToken,
+          idempotencyKey: "idem-mismatch-0001",
+        },
+        ACTOR,
+      )
     ).data;
     expect(result.issue.title).toBe("确认时的标题");
   });
 
-  it("确认令牌只能使用一次", () => {
-    const requirement = createRequirement();
-    const issue = createIssue(requirement.id);
+  it("确认令牌只能使用一次", async () => {
+    const requirement = await createRequirement();
+    const issue = await createIssue(requirement.id);
     const payload = {
       requirementId: requirement.id,
       issueId: issue.id,
       content: "一次性评论",
     };
-    const prepared = prepare("issue.comment", payload, "idem-reuse-0001");
-    dataOf<McpIssueWriteData>(
+    const prepared = await prepare("issue.comment", payload, "idem-reuse-0001");
+    await dataOf<McpIssueWriteData>(
       "issue.comment",
       {
         ...payload,
@@ -369,8 +394,8 @@ describe("MCP 受控写入（M3）", () => {
       },
       ACTOR,
     );
-    const countAfterFirst = activityCount(issue.id);
-    const error = errorOf(
+    const countAfterFirst = await activityCount(issue.id);
+    const error = await errorOf(
       "issue.comment",
       {
         ...payload,
@@ -381,19 +406,23 @@ describe("MCP 受控写入（M3）", () => {
     );
     expect(error.code).toBe("FORBIDDEN");
     expect(error.message).toContain("已使用");
-    expect(activityCount(issue.id)).toBe(countAfterFirst);
+    expect(await activityCount(issue.id)).toBe(countAfterFirst);
   });
 
-  it("idempotencyKey 重复的 prepare 与重放均被拒绝", () => {
-    const requirement = createRequirement();
-    const issue = createIssue(requirement.id);
+  it("idempotencyKey 重复的 prepare 与重放均被拒绝", async () => {
+    const requirement = await createRequirement();
+    const issue = await createIssue(requirement.id);
     const payload = {
       requirementId: requirement.id,
       issueId: issue.id,
       content: "幂等评论",
     };
-    const prepared = prepare("issue.comment", payload, "idem-duplicate-0001");
-    const duplicatePrepare = errorOf(
+    const prepared = await prepare(
+      "issue.comment",
+      payload,
+      "idem-duplicate-0001",
+    );
+    const duplicatePrepare = await errorOf(
       "write.prepare",
       {
         tool: "issue.comment",
@@ -404,7 +433,7 @@ describe("MCP 受控写入（M3）", () => {
     );
     expect(duplicatePrepare.code).toBe("CONFLICT");
 
-    dataOf<McpIssueWriteData>(
+    await dataOf<McpIssueWriteData>(
       "issue.comment",
       {
         ...payload,
@@ -413,8 +442,8 @@ describe("MCP 受控写入（M3）", () => {
       },
       ACTOR,
     );
-    const countAfterFirst = activityCount(issue.id);
-    const replay = errorOf(
+    const countAfterFirst = await activityCount(issue.id);
+    const replay = await errorOf(
       "write.prepare",
       {
         tool: "issue.comment",
@@ -424,21 +453,25 @@ describe("MCP 受控写入（M3）", () => {
       ACTOR,
     );
     expect(replay.code).toBe("CONFLICT");
-    expect(activityCount(issue.id)).toBe(countAfterFirst);
+    expect(await activityCount(issue.id)).toBe(countAfterFirst);
   });
 
-  it("业务校验失败时不产生部分写入，确认令牌被消耗并记录错误审计", () => {
-    const requirement = createRequirement();
-    const issue = createIssue(requirement.id);
-    const before = issues.detail(requirement.id, issue.id);
+  it("业务校验失败时不产生部分写入，确认令牌被消耗并记录错误审计", async () => {
+    const requirement = await createRequirement();
+    const issue = await createIssue(requirement.id);
+    const before = await issues.detail(requirement.id, issue.id);
     const payload = {
       requirementId: requirement.id,
       issueId: issue.id,
       title: "不应写入的标题",
       status: "resolved",
     };
-    const prepared = prepare("issue.update", payload, "idem-invalid-0001");
-    const error = errorOf(
+    const prepared = await prepare(
+      "issue.update",
+      payload,
+      "idem-invalid-0001",
+    );
+    const error = await errorOf(
       "issue.update",
       {
         ...payload,
@@ -449,13 +482,13 @@ describe("MCP 受控写入（M3）", () => {
     );
     expect(error.code).toBe("VALIDATION_ERROR");
     expect(error.message).toContain("解决方案");
-    const after = issues.detail(requirement.id, issue.id);
+    const after = await issues.detail(requirement.id, issue.id);
     expect(after.title).toBe(before.title);
     expect(after.status).toBe(before.status);
     expect(after.updatedAt).toBe(before.updatedAt);
     expect(after.activities).toHaveLength(before.activities.length);
 
-    const rows = auditRows();
+    const rows = await auditRows();
     expect(rows.map((row) => row.outcome)).toEqual(["prepared", "error"]);
     expect(rows[1]).toMatchObject({
       error_code: "VALIDATION_ERROR",
@@ -466,7 +499,7 @@ describe("MCP 受控写入（M3）", () => {
     expect(rows[1].result_summary).not.toContain("不应写入的标题");
 
     // 业务失败后令牌已消耗，必须重新 prepare
-    const retry = errorOf(
+    const retry = await errorOf(
       "issue.update",
       {
         ...payload,
@@ -479,33 +512,35 @@ describe("MCP 受控写入（M3）", () => {
     expect(retry.message).toContain("已使用");
   });
 
-  it("issue.linkAsset / issue.unlinkAsset：确认后建立与移除关联，不触碰节点", () => {
-    const requirement = createRequirement();
-    const issue = createIssue(requirement.id);
-    const artifact = artifacts.createFile(requirement.id, {
+  it("issue.linkAsset / issue.unlinkAsset：确认后建立与移除关联，不触碰节点", async () => {
+    const requirement = await createRequirement();
+    const issue = await createIssue(requirement.id);
+    const artifact = (await artifacts.createFile(requirement.id, {
       parentId: null,
       name: "证据截图.md",
       initialContent: "证据内容",
-    }) as { id: number };
+    })) as { id: number };
     const linkPayload = {
       requirementId: requirement.id,
       issueId: issue.id,
       assetId: artifact.id,
       relationType: "evidence",
     };
-    const preparedLink = prepare(
+    const preparedLink = await prepare(
       "issue.linkAsset",
       linkPayload,
       "idem-link-0001",
     );
-    const linked = dataOf<McpIssueLinkWriteData>(
-      "issue.linkAsset",
-      {
-        ...linkPayload,
-        confirmationToken: preparedLink.confirmationToken,
-        idempotencyKey: "idem-link-0001",
-      },
-      ACTOR,
+    const linked = (
+      await dataOf<McpIssueLinkWriteData>(
+        "issue.linkAsset",
+        {
+          ...linkPayload,
+          confirmationToken: preparedLink.confirmationToken,
+          idempotencyKey: "idem-link-0001",
+        },
+        ACTOR,
+      )
     ).data;
     expect(linked).toEqual({
       issueId: issue.id,
@@ -513,22 +548,22 @@ describe("MCP 受控写入（M3）", () => {
       relationType: "evidence",
       linked: true,
     });
-    expect(linkCount(issue.id)).toBe(1);
-    const stored = db
+    expect(await linkCount(issue.id)).toBe(1);
+    const stored = (await db
       .prepare(
         "SELECT relation_type FROM issue_artifact_links WHERE issue_id=? AND artifact_id=?",
       )
-      .get(issue.id, artifact.id) as { relation_type: string };
+      .get(issue.id, artifact.id)) as { relation_type: string };
     expect(stored.relation_type).toBe("evidence");
 
     // 重复关联由业务层拒绝，审计记录错误
     const duplicatePayload = { ...linkPayload };
-    const duplicatePrepared = prepare(
+    const duplicatePrepared = await prepare(
       "issue.linkAsset",
       duplicatePayload,
       "idem-link-0002",
     );
-    const duplicate = errorOf(
+    const duplicate = await errorOf(
       "issue.linkAsset",
       {
         ...duplicatePayload,
@@ -538,50 +573,52 @@ describe("MCP 受控写入（M3）", () => {
       ACTOR,
     );
     expect(duplicate.code).toBe("CONFLICT");
-    expect(linkCount(issue.id)).toBe(1);
+    expect(await linkCount(issue.id)).toBe(1);
 
     const unlinkPayload = {
       requirementId: requirement.id,
       issueId: issue.id,
       assetId: artifact.id,
     };
-    const preparedUnlink = prepare(
+    const preparedUnlink = await prepare(
       "issue.unlinkAsset",
       unlinkPayload,
       "idem-unlink-0001",
     );
-    const unlinked = dataOf<McpIssueUnlinkWriteData>(
-      "issue.unlinkAsset",
-      {
-        ...unlinkPayload,
-        confirmationToken: preparedUnlink.confirmationToken,
-        idempotencyKey: "idem-unlink-0001",
-      },
-      ACTOR,
+    const unlinked = (
+      await dataOf<McpIssueUnlinkWriteData>(
+        "issue.unlinkAsset",
+        {
+          ...unlinkPayload,
+          confirmationToken: preparedUnlink.confirmationToken,
+          idempotencyKey: "idem-unlink-0001",
+        },
+        ACTOR,
+      )
     ).data;
     expect(unlinked).toEqual({
       issueId: issue.id,
       assetId: artifact.id,
       unlinked: true,
     });
-    expect(linkCount(issue.id)).toBe(0);
+    expect(await linkCount(issue.id)).toBe(0);
     expect(
-      db.prepare("SELECT COUNT(*) AS total FROM artifact_nodes").get(),
+      await db.prepare("SELECT COUNT(*) AS total FROM artifact_nodes").get(),
     ).toEqual({ total: 1 });
-    expect(JSON.stringify(auditRows())).not.toContain(workspace);
+    expect(JSON.stringify(await auditRows())).not.toContain(workspace);
   });
 
-  it("跨需求访问返回 NOT_FOUND，不写入任何记录", () => {
-    const requirementA = createRequirement("需求 A");
-    const requirementB = createRequirement("需求 B");
-    const issueA = createIssue(requirementA.id);
+  it("跨需求访问返回 NOT_FOUND，不写入任何记录", async () => {
+    const requirementA = await createRequirement("需求 A");
+    const requirementB = await createRequirement("需求 B");
+    const issueA = await createIssue(requirementA.id);
     const payload = {
       requirementId: requirementB.id,
       issueId: issueA.id,
       content: "越权评论",
     };
-    const prepared = prepare("issue.comment", payload, "idem-cross-0001");
-    const error = errorOf(
+    const prepared = await prepare("issue.comment", payload, "idem-cross-0001");
+    const error = await errorOf(
       "issue.comment",
       {
         ...payload,
@@ -591,27 +628,21 @@ describe("MCP 受控写入（M3）", () => {
       ACTOR,
     );
     expect(error.code).toBe("NOT_FOUND");
-    expect(activityCount(issueA.id)).toBe(1); // 仅创建时的系统记录
-    const rows = auditRows();
+    expect(await activityCount(issueA.id)).toBe(1); // 仅创建时的系统记录
+    const rows = await auditRows();
     expect(rows.map((row) => row.outcome)).toEqual(["prepared", "error"]);
     expect(rows[1].error_code).toBe("NOT_FOUND");
   });
 
-  it("WAL 与 busy_timeout 生效，跨连接幂等键唯一约束仍有效", () => {
-    expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
-    expect(db.pragma("busy_timeout", { simple: true })).toBe(5000);
-
-    const second = new Database(databaseFile);
+  it("真实 MySQL 跨连接幂等键唯一约束有效", async () => {
+    const second = await openTestDatabase(databaseFile);
     try {
-      second.pragma("busy_timeout = 5000");
-      second.pragma("foreign_keys = ON");
-      second.pragma("journal_mode = WAL");
       const secondWrites = new McpWriteService(second, {
         enabled: true,
         now: () => clock,
       });
-      const requirement = createRequirement();
-      const issue = createIssue(requirement.id);
+      const requirement = await createRequirement();
+      const issue = await createIssue(requirement.id);
       const payload = {
         requirementId: requirement.id,
         issueId: issue.id,
@@ -622,7 +653,7 @@ describe("MCP 受控写入（M3）", () => {
         targetType: "issue",
         targetId: String(issue.id),
       };
-      writes.prepare({
+      await writes.prepare({
         tool: "issue.comment",
         payload,
         idempotencyKey: "idem-cross-conn-0001",
@@ -632,7 +663,7 @@ describe("MCP 受控写入（M3）", () => {
       });
       let code: string | undefined;
       try {
-        secondWrites.prepare({
+        await secondWrites.prepare({
           tool: "issue.comment",
           payload,
           idempotencyKey: "idem-cross-conn-0001",
@@ -647,13 +678,13 @@ describe("MCP 受控写入（M3）", () => {
       // 第二连接可读到第一连接的确认记录
       expect(
         (
-          second
+          (await second
             .prepare("SELECT COUNT(*) AS total FROM mcp_write_confirmations")
-            .get() as { total: number }
+            .get()) as { total: number }
         ).total,
       ).toBe(1);
     } finally {
-      second.close();
+      await second.close();
     }
   });
 });

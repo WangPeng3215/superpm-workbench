@@ -24,8 +24,13 @@
           <div class="brand-logo">
             <img :src="logoUrl" alt="superPM" />
           </div>
-          <h1 class="brand-title">superPM</h1>
-          <p class="brand-desc">本地优先的需求管理工作台</p>
+          <h1 class="brand-title">
+            superPM{{ appProduct.edition === "lite" ? " Lite" : "" }}
+          </h1>
+          <p class="brand-desc">
+            {{ appProduct.label }} ·
+            {{ appProduct.databaseEngine === "sqlite" ? "SQLite" : "MySQL" }}
+          </p>
           <ul class="brand-features">
             <li v-for="f in features" :key="f">
               <CheckCircleFilled
@@ -37,7 +42,7 @@
           </ul>
         </div>
         <div class="brand-footer">
-          <span>© 2026 superPM workbench</span>
+          <span>© 2026 {{ appProduct.name }}</span>
           <span>v{{ appVersion }}</span>
         </div>
       </div>
@@ -180,14 +185,19 @@
 
     <!-- 全局底部版权 -->
     <footer class="classic-page-footer">
-      <span>© 2026 superPM workbench</span>
+      <span>© 2026 {{ appProduct.name }}</span>
       <span class="footer-dot">·</span>
-      <span>数据保存在这台电脑</span>
+      <span>{{
+        appProduct.edition === "lite"
+          ? "数据保存在这台电脑"
+          : "数据由部署服务器统一保存"
+      }}</span>
     </footer>
   </div>
 </template>
 
 <script setup lang="ts">
+import { appProduct } from "../../../../product";
 import { computed, reactive, ref } from "vue";
 import {
   ArrowRightOutlined,

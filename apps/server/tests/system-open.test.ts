@@ -16,6 +16,10 @@ import {
   resolveWindowsExplorer,
 } from "../src/services/system-open";
 import { authedInject } from "./auth-helper";
+import {
+  describe as mysqlDescribe,
+  useSuiteFixtures,
+} from "./mysql-legacy-helper.js";
 import { requirementRootPath } from "./workspace-helper";
 
 // 真实 spawn 会弹出资源管理器，测试里拦截并断言命令拼装
@@ -162,7 +166,7 @@ describe("resolveWindowsExplorer", () => {
 });
 
 // 显式关闭时：打开目录与定位文件只做展示，应始终可用；仅文件默认程序打开被拒绝
-describe("physical folder open with SUPERPM_ALLOW_SYSTEM_OPEN=0", () => {
+mysqlDescribe("physical folder open with SUPERPM_ALLOW_SYSTEM_OPEN=0", () => {
   let app: FastifyInstance;
   let directory: string;
   let requirementId: number;
@@ -173,8 +177,9 @@ describe("physical folder open with SUPERPM_ALLOW_SYSTEM_OPEN=0", () => {
   let fileId: number;
 
   beforeAll(async () => {
+    useSuiteFixtures();
     vi.stubEnv("SUPERPM_ALLOW_SYSTEM_OPEN", "0");
-    const { createApp } = await import("../src/app");
+    const { createApp } = await import("./mysql-legacy-helper.js");
     directory = mkdtempSync(join(tmpdir(), "superpm-open-disabled-"));
     app = await createApp({
       databasePath: join(directory, "test.sqlite"),

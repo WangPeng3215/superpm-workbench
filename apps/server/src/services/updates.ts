@@ -18,6 +18,9 @@ import {
   UPDATE_DEFAULT_MANIFEST_URL,
   updateAllowedHosts,
   updateManifestSchema,
+  getProduct,
+  type ProductEdition,
+  type ProductDefinition,
   type UpdateCheckResult,
   type UpdateInstallState,
   type UpdateLastResult,
@@ -53,6 +56,8 @@ export type LaunchUpdater = (
 ) => { pid?: number } | Promise<{ pid?: number }>;
 
 export interface UpdateServiceOptions {
+  /** 新双版本必须显式声明；未声明仅兼容旧版本的离线更新测试。 */
+  edition?: ProductEdition;
   home: string;
   installRoot: string;
   appRoot: string;
@@ -179,6 +184,7 @@ async function launchDetached(input: LaunchUpdaterInput) {
 }
 
 export class UpdateService {
+  private readonly product: ProductDefinition | null;
   private readonly home: string;
   private readonly installRoot: string;
   private readonly appRoot: string;
@@ -194,6 +200,9 @@ export class UpdateService {
   private checkTask: Promise<UpdateCheckResult> | null = null;
 
   constructor(options: UpdateServiceOptions) {
+    this.product = options.edition
+      ? getProduct({ SUPERPM_EDITION: options.edition })
+      : null;
     this.home = resolve(options.home);
     this.installRoot = resolve(options.installRoot);
     this.appRoot = resolve(options.appRoot);
@@ -237,6 +246,12 @@ export class UpdateService {
   }
 
   private support(): { supported: boolean; reason: string | null } {
+    if (this.product?.edition === "full")
+      return {
+        supported: false,
+        reason:
+          "MySQL 完整版请先执行服务端备份，再停机替换部署包；不支持 SQLite 文件式自动更新与回滚。",
+      };
     if (!this.isPackaged)
       return {
         supported: false,
@@ -631,6 +646,17 @@ export class UpdateService {
   }
 
   private assertCompatible(manifest: UpdateManifest) {
+    if (
+      this.product &&
+      (manifest.name !== this.product.name ||
+        manifest.edition !== this.product.edition ||
+        manifest.databaseEngine !== this.product.databaseEngine)
+    )
+      throw new DomainError(
+        "UPDATE_MANIFEST_INVALID",
+        "更新清单产品身份不匹配，不能在 SQLite 个人版与 MySQL 完整版之间更新。",
+        502,
+      );
     if (manifest.platform !== this.platform)
       throw new DomainError(
         "UPDATE_MANIFEST_INVALID",
@@ -723,7 +749,10 @@ export class UpdateService {
     return response;
   }
 
-  private async fetchManifest(source: string): Promise<UpdateManifest> {
+  private async fetchManifest(
+    source: string,
+    releaseVersion?: string,
+  ): Promise<UpdateManifest> {
     let buffer: Buffer;
     try {
       const response = await this.fetchWithRedirects(source, {
@@ -754,11 +783,61 @@ export class UpdateService {
         502,
       );
     }
+    if (
+      Array.isArray(parsed) &&
+      new URL(source).hostname === "api.github.com"
+    ) {
+      const product = this.product ?? getProduct();
+      const releases = parsed
+        .filter(
+          (
+            release,
+          ): release is {
+            tag_name: string;
+            assets: { name: string; browser_download_url: string }[];
+          } =>
+            release &&
+            typeof release.tag_name === "string" &&
+            !release.draft &&
+            !release.prerelease &&
+            release.tag_name.startsWith(product.tagPrefix) &&
+            /^\d+\.\d+\.\d+$/.test(
+              release.tag_name.slice(product.tagPrefix.length),
+            ) &&
+            Array.isArray(release.assets),
+        )
+        .sort((a, b) =>
+          compareVersions(
+            b.tag_name.slice(product.tagPrefix.length),
+            a.tag_name.slice(product.tagPrefix.length),
+          ),
+        );
+      const latest = releases[0];
+      const asset = latest?.assets.find(
+        (item) => item.name === "update-manifest.json",
+      );
+      if (!latest || !asset || typeof asset.browser_download_url !== "string")
+        throw new DomainError(
+          "UPDATE_SOURCE_FAILED",
+          `尚未找到 ${product.displayName} 的正式发布清单。`,
+          502,
+        );
+      return this.fetchManifest(
+        this.allowedUrl(asset.browser_download_url),
+        latest.tag_name.slice(product.tagPrefix.length),
+      );
+    }
     const result = updateManifestSchema.safeParse(parsed);
     if (!result.success)
       throw new DomainError(
         "UPDATE_MANIFEST_INVALID",
         `更新清单无效：${result.error.issues[0]?.message ?? "格式错误"}`,
+        502,
+      );
+    if (releaseVersion && result.data.version !== releaseVersion)
+      throw new DomainError(
+        "UPDATE_MANIFEST_INVALID",
+        "Release 标签与更新清单版本不一致。",
         502,
       );
     return result.data;

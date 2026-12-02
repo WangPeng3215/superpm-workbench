@@ -1,11 +1,15 @@
 import { request } from "./client";
+import type { TeamRole } from "@superpm/shared";
 
 export interface AuthUser {
   id: number;
   username: string;
   displayName: string;
-  /** 超管账号可见全部用户数据，前端据此展示提示 */
+  /** 系统维护身份；业务内容仍以个人归属和项目角色授权。 */
   isAdmin: boolean;
+  teamId: number;
+  teamRole: TeamRole;
+  mustChangePassword: boolean;
 }
 // 会话 Token 由服务端写入 httpOnly Cookie，前端无需感知其内容
 export function login(username: string, password: string) {

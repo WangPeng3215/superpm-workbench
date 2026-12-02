@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "../db/database.js";
 import { requirementVisibilitySql } from "./requirement-access.js";
 import {
   dailyLimitSeconds,
@@ -80,13 +80,13 @@ export interface DailyTaskServiceOptions {
   projectTaskAccess?: (
     taskId: number,
     purpose: "plan" | "start",
-  ) => {
+  ) => Promise<{
     id: number;
     projectId: number;
     requirementId: number | null;
     assigneeUserId: number;
     version: number;
-  };
+  }>;
 }
 
 function toTimeEntry(row: TimeEntryRow): DailyTimeEntry {
@@ -123,7 +123,10 @@ export class DailyTaskService {
     this.projectTaskAccess = options.projectTaskAccess;
   }
 
-  planProjectTask(taskId: number, input: unknown): DailyTask {
+  async planProjectTask(
+    taskId: number,
+    input: unknown,
+  ): Promise<Awaited<DailyTask>> {
     const parsed = projectTaskDailyPlanSchema.parse(input);
     if (!this.projectTaskAccess)
       throw new DomainError(
@@ -131,37 +134,37 @@ export class DailyTaskService {
         "项目任务安排暂不可用",
         503,
       );
-    return this.transaction(() => {
-      const source = this.projectTaskAccess!(taskId, "plan");
+    return await this.transaction(async () => {
+      const source = await this.projectTaskAccess!(taskId, "plan");
       if (source.version !== parsed.expectedVersion)
         throw new DomainError(
           "VERSION_CONFLICT",
           "项目任务已更新，请刷新后重新安排",
           409,
         );
-      const existing = this.db
+      const existing = (await this.db
         .prepare(
           "SELECT id FROM daily_tasks WHERE project_task_id=? AND plan_date=? AND deleted_at IS NULL",
         )
-        .get(taskId, parsed.date) as { id: number } | undefined;
-      if (existing) return this.getTask(existing.id);
-      const projectTask = this.db
+        .get(taskId, parsed.date)) as { id: number } | undefined;
+      if (existing) return await this.getTask(existing.id);
+      const projectTask = (await this.db
         .prepare(
           "SELECT title,description FROM project_tasks WHERE id=? AND project_id=?",
         )
-        .get(taskId, source.projectId) as
+        .get(taskId, source.projectId)) as
         { title: string; description: string } | undefined;
       if (!projectTask)
         throw new DomainError("NOT_FOUND", "项目任务不存在", 404);
       const timestamp = this.now().toISOString();
       const sortOrder = (
-        this.db
+        (await this.db
           .prepare(
             "SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM daily_tasks WHERE plan_date=? AND deleted_at IS NULL",
           )
-          .get(parsed.date) as { next: number }
+          .get(parsed.date)) as { next: number }
       ).next;
-      const result = this.db
+      const result = await this.db
         .prepare(
           `INSERT INTO daily_tasks
             (title,description,plan_date,requirement_id,project_task_id,planned_start_at,planned_end_at,estimated_minutes,status,sort_order,created_at,updated_at)
@@ -180,26 +183,26 @@ export class DailyTaskService {
           timestamp,
           timestamp,
         );
-      return this.getTask(Number(result.lastInsertRowid));
+      return await this.getTask(Number(result.lastInsertRowid));
     });
   }
 
-  create(input: unknown) {
+  async create(input: unknown) {
     const parsed = dailyTaskCreateSchema.parse(input);
-    this.assertRequirement(parsed.requirementId ?? null);
+    await this.assertRequirement(parsed.requirementId ?? null);
     this.assertPlannedRange(parsed.plannedStartAt, parsed.plannedEndAt);
     const timestamp = this.now().toISOString();
-    const id = this.transaction(() => {
+    const id = await this.transaction(async () => {
       const sortOrder =
         parsed.sortOrder ??
         ((
-          this.db
+          (await this.db
             .prepare(
               "SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM daily_tasks WHERE plan_date = ? AND deleted_at IS NULL",
             )
-            .get(parsed.planDate) as { next: number }
+            .get(parsed.planDate)) as { next: number }
         ).next as number);
-      const result = this.db
+      const result = await this.db
         .prepare(
           `INSERT INTO daily_tasks
             (title, description, plan_date, requirement_id, planned_start_at, planned_end_at,
@@ -220,15 +223,15 @@ export class DailyTaskService {
         );
       return Number(result.lastInsertRowid);
     });
-    return this.getTask(id);
+    return await this.getTask(id);
   }
 
-  update(id: number, input: unknown) {
+  async update(id: number, input: unknown) {
     const parsed = dailyTaskUpdateSchema.parse(input);
-    return this.transaction(() => {
-      const existing = this.taskRow(id);
+    return await this.transaction(async () => {
+      const existing = await this.taskRow(id);
       if (!existing) throw new DomainError("NOT_FOUND", "任务不存在", 404);
-      const active = this.activeRowForTask(id);
+      const active = await this.activeRowForTask(id);
       if (active && parsed.status && parsed.status !== "in_progress")
         throw new DomainError(
           "CONFLICT",
@@ -241,7 +244,7 @@ export class DailyTaskService {
         parsed.requirementId === undefined
           ? existing.requirement_id
           : parsed.requirementId;
-      this.assertRequirement(nextRequirementId);
+      await this.assertRequirement(nextRequirementId);
       const nextStart =
         parsed.plannedStartAt === undefined
           ? existing.planned_start_at
@@ -273,54 +276,54 @@ export class DailyTaskService {
         throw new DomainError("VALIDATION_ERROR", "请提交需要更新的字段");
       assignments.push("updated_at = ?");
       values.push(this.now().toISOString(), id);
-      this.db
+      await this.db
         .prepare(
           `UPDATE daily_tasks SET ${assignments.join(", ")} WHERE id = ?`,
         )
         .run(...values);
-      return this.getTask(id);
+      return await this.getTask(id);
     });
   }
 
-  remove(id: number) {
-    return this.transaction(() => {
-      const existing = this.taskRow(id);
+  async remove(id: number) {
+    return await this.transaction(async () => {
+      const existing = await this.taskRow(id);
       if (!existing) throw new DomainError("NOT_FOUND", "任务不存在", 404);
-      if (this.activeRowForTask(id))
+      if (await this.activeRowForTask(id))
         throw new DomainError(
           "CONFLICT",
           "任务正在计时，请先结束计时再删除",
           409,
         );
       const entryCount = (
-        this.db
+        (await this.db
           .prepare(
             "SELECT COUNT(*) AS count FROM daily_time_entries WHERE task_id = ?",
           )
-          .get(id) as { count: number }
+          .get(id)) as { count: number }
       ).count;
       if (entryCount > 0) {
         const timestamp = this.now().toISOString();
-        this.db
+        await this.db
           .prepare(
             "UPDATE daily_tasks SET deleted_at = ?, updated_at = ? WHERE id = ?",
           )
           .run(timestamp, timestamp, id);
         return { archived: true };
       }
-      this.db.prepare("DELETE FROM daily_tasks WHERE id = ?").run(id);
+      await this.db.prepare("DELETE FROM daily_tasks WHERE id = ?").run(id);
       return { archived: false };
     });
   }
 
-  reorder(input: unknown) {
+  async reorder(input: unknown) {
     const parsed = dailyTaskOrderSchema.parse(input);
-    return this.transaction(() => {
-      const rows = this.db
+    return await this.transaction(async () => {
+      const rows = (await this.db
         .prepare(
           "SELECT id FROM daily_tasks WHERE plan_date = ? AND deleted_at IS NULL ORDER BY sort_order, id",
         )
-        .all(parsed.date) as { id: number }[];
+        .all(parsed.date)) as { id: number }[];
       const current = rows.map((row) => row.id).sort((a, b) => a - b);
       const requested = [...parsed.ids].sort((a, b) => a - b);
       if (
@@ -336,26 +339,30 @@ export class DailyTaskService {
         "UPDATE daily_tasks SET sort_order = ?, updated_at = ? WHERE id = ?",
       );
       const timestamp = this.now().toISOString();
-      parsed.ids.forEach((id, index) => update.run(index, timestamp, id));
+      await Promise.all(
+        parsed.ids.map(
+          async (id, index) => await update.run(index, timestamp, id),
+        ),
+      );
       return { ok: true };
     });
   }
 
-  listTaskEntries(taskId: number) {
-    this.taskRowOrThrow(taskId);
+  async listTaskEntries(taskId: number) {
+    await this.taskRowOrThrow(taskId);
     return (
-      this.db
+      (await this.db
         .prepare(
           "SELECT * FROM daily_time_entries WHERE task_id = ? ORDER BY started_at DESC, id DESC",
         )
-        .all(taskId) as TimeEntryRow[]
+        .all(taskId)) as TimeEntryRow[]
     ).map(toTimeEntry);
   }
 
-  day(date?: string): DailyTaskDay {
+  async day(date?: string): Promise<Awaited<DailyTaskDay>> {
     const now = this.now();
-    this.reconcile(now);
-    return this.buildDay(date ?? businessDate(now), now);
+    await this.reconcile(now);
+    return await this.buildDay(date ?? businessDate(now), now);
   }
 
   today() {
@@ -366,24 +373,24 @@ export class DailyTaskService {
     return businessMonth(this.now());
   }
 
-  activeState(): DailyTaskActiveState {
+  async activeState(): Promise<Awaited<DailyTaskActiveState>> {
     const now = this.now();
-    this.reconcile(now);
+    await this.reconcile(now);
     return {
       today: businessDate(now),
       timezone: businessTimeZone,
-      activeTimer: this.activeTimer(now),
+      activeTimer: await this.activeTimer(now),
     };
   }
 
-  calendar(month: string): DailyTaskCalendar {
+  async calendar(month: string): Promise<Awaited<DailyTaskCalendar>> {
     const now = this.now();
-    this.reconcile(now);
+    await this.reconcile(now);
     const firstDate = `${month}-01`;
     const nextMonth = addMonths(month, 1);
     const rangeStart = businessDayStart(firstDate);
     const rangeEnd = businessDayStart(`${nextMonth}-01`);
-    const taskRows = this.db
+    const taskRows = (await this.db
       .prepare(
         `SELECT plan_date AS plan_date,
                 COUNT(*) AS task_count,
@@ -395,16 +402,16 @@ export class DailyTaskService {
       .all(
         firstDate,
         `${month}-${String(daysInMonth(month)).padStart(2, "0")}`,
-      ) as {
+      )) as {
       plan_date: string;
       task_count: number;
       completed_count: number;
     }[];
-    const entries = this.db
+    const entries = (await this.db
       .prepare(
         "SELECT * FROM daily_time_entries WHERE started_at >= ? AND started_at < ?",
       )
-      .all(rangeStart.toISOString(), rangeEnd.toISOString()) as TimeEntryRow[];
+      .all(rangeStart.toISOString(), rangeEnd.toISOString())) as TimeEntryRow[];
     const byDate = new Map<
       string,
       { actualSeconds: number; hasActive: boolean }
@@ -414,7 +421,7 @@ export class DailyTaskService {
       const item = byDate.get(date) ?? { actualSeconds: 0, hasActive: false };
       if (entry.status === "active") {
         item.hasActive = true;
-        item.actualSeconds += this.elapsedSeconds(entry, now);
+        item.actualSeconds += await this.elapsedSeconds(entry, now);
       } else {
         item.actualSeconds += entry.duration_seconds;
       }
@@ -427,7 +434,7 @@ export class DailyTaskService {
       return {
         date,
         taskCount: task?.task_count ?? 0,
-        completedCount: task?.completed_count ?? 0,
+        completedCount: Number(task?.completed_count ?? 0),
         actualSeconds: entry?.actualSeconds ?? 0,
         hasActive: entry?.hasActive ?? false,
       };
@@ -440,33 +447,36 @@ export class DailyTaskService {
     };
   }
 
-  summaryText(date: string): DailyTaskSummaryText {
+  async summaryText(date: string): Promise<Awaited<DailyTaskSummaryText>> {
     const now = this.now();
-    this.reconcile(now);
-    const day = this.buildDay(date, now);
+    await this.reconcile(now);
+    const day = await this.buildDay(date, now);
     return { date, text: day.summaryText };
   }
 
-  start(taskId: number): DailyTaskActiveState {
+  async start(taskId: number): Promise<Awaited<DailyTaskActiveState>> {
     const now = this.now();
-    this.reconcile(now);
-    this.transaction(() => {
-      const task = this.taskRowOrThrow(taskId);
+    await this.reconcile(now);
+    await this.transaction(async () => {
+      const task = await this.taskRowOrThrow(taskId);
       const projectTask =
         task.project_task_id === null
           ? null
-          : this.requireProjectTaskAccess(task.project_task_id, "start");
-      const active = this.activeRow();
+          : await this.requireProjectTaskAccess(task.project_task_id, "start");
+      const active = await this.activeRow();
       if (active)
         throw new DomainError(
           "CONFLICT",
-          `“${this.activeTaskTitle(active)}”正在计时，请先结束当前计时`,
+          `“${await this.activeTaskTitle(active)}”正在计时，请先结束当前计时`,
           409,
         );
       const today = businessDate(now);
       if (now.getTime() >= businessDayEnd(today).getTime())
         throw new DomainError("CONFLICT", "今天 18:00 后不能开始新的计时", 409);
-      const usedSeconds = this.completedSecondsForDate(today, task.user_id);
+      const usedSeconds = await this.completedSecondsForDate(
+        today,
+        task.user_id,
+      );
       if (usedSeconds >= dailyLimitSeconds)
         throw new DomainError(
           "CONFLICT",
@@ -474,7 +484,7 @@ export class DailyTaskService {
           409,
         );
       const timestamp = now.toISOString();
-      this.db
+      await this.db
         .prepare(
           `INSERT INTO daily_time_entries
             (task_id, project_id, project_task_id, started_at, ended_at, duration_seconds, status, end_reason, created_at, updated_at)
@@ -488,47 +498,47 @@ export class DailyTaskService {
           timestamp,
           timestamp,
         );
-      this.db
+      await this.db
         .prepare(
           "UPDATE daily_tasks SET status = 'in_progress', updated_at = ? WHERE id = ? AND deleted_at IS NULL",
         )
         .run(timestamp, task.id);
     });
-    return this.activeState();
+    return await this.activeState();
   }
 
-  stop(taskId: number): DailyTaskActiveState {
+  async stop(taskId: number): Promise<Awaited<DailyTaskActiveState>> {
     const now = this.now();
-    this.reconcile(now);
-    this.transaction(() => {
-      const task = this.taskRowOrThrow(taskId);
-      const active = this.activeRow();
+    await this.reconcile(now);
+    await this.transaction(async () => {
+      const task = await this.taskRowOrThrow(taskId);
+      const active = await this.activeRow();
       if (!active) return;
       if (active.task_id !== task.id)
         throw new DomainError(
           "CONFLICT",
-          `“${this.activeTaskTitle(active)}”正在计时，请先结束该任务`,
+          `“${await this.activeTaskTitle(active)}”正在计时，请先结束该任务`,
           409,
         );
-      const boundary = this.activeBoundary(active);
+      const boundary = await this.activeBoundary(active);
       const endedAt =
         now.getTime() >= boundary.endAt.getTime() ? boundary.endAt : now;
       const endReason =
         now.getTime() >= boundary.endAt.getTime()
           ? boundary.endReason
           : "manual";
-      this.closeEntry(active, endedAt, endReason, now);
+      await this.closeEntry(active, endedAt, endReason, now);
     });
-    return this.activeState();
+    return await this.activeState();
   }
 
-  updateTimeEntry(entryId: number, input: unknown) {
+  async updateTimeEntry(entryId: number, input: unknown) {
     const parsed = dailyTimeEntryUpdateSchema.parse(input);
     const now = this.now();
-    return this.transaction(() => {
-      const entry = this.db
+    return await this.transaction(async () => {
+      const entry = (await this.db
         .prepare("SELECT * FROM daily_time_entries WHERE id = ?")
-        .get(entryId) as TimeEntryRow | undefined;
+        .get(entryId)) as TimeEntryRow | undefined;
       if (!entry) throw new DomainError("NOT_FOUND", "工时记录不存在", 404);
       if (entry.status !== "completed")
         throw new DomainError(
@@ -559,18 +569,18 @@ export class DailyTaskService {
         );
       const dayStart = businessDayStart(date).toISOString();
       const dayEnd = nextBusinessDayStart(date).toISOString();
-      const others = this.db
+      const others = (await this.db
         .prepare(
           `SELECT * FROM daily_time_entries
            WHERE status IN ('completed', 'active') AND id <> ?
              AND started_at >= ? AND started_at < ? AND user_id = ?`,
         )
-        .all(entry.id, dayStart, dayEnd, entry.user_id) as TimeEntryRow[];
+        .all(entry.id, dayStart, dayEnd, entry.user_id)) as TimeEntryRow[];
       for (const other of others) {
         const otherStart = new Date(other.started_at).getTime();
         const otherEnd =
           other.status === "active"
-            ? this.activeBoundary(other).endAt.getTime()
+            ? (await this.activeBoundary(other)).endAt.getTime()
             : other.ended_at
               ? new Date(other.ended_at).getTime()
               : otherStart + other.duration_seconds * 1000;
@@ -584,15 +594,12 @@ export class DailyTaskService {
       const durationSeconds = floorSeconds(
         endedAt.getTime() - startedAt.getTime(),
       );
-      const usedSeconds =
-        others.reduce(
-          (sum, other) =>
-            sum +
-            (other.status === "active"
-              ? this.elapsedSeconds(other, now)
-              : other.duration_seconds),
-          0,
-        ) + durationSeconds;
+      let usedSeconds = durationSeconds;
+      for (const other of others)
+        usedSeconds +=
+          other.status === "active"
+            ? await this.elapsedSeconds(other, now)
+            : other.duration_seconds;
       if (usedSeconds > dailyLimitSeconds)
         throw new DomainError(
           "CONFLICT",
@@ -600,7 +607,7 @@ export class DailyTaskService {
           409,
         );
       const timestamp = now.toISOString();
-      this.db
+      await this.db
         .prepare(
           `UPDATE daily_time_entries
            SET started_at = ?, ended_at = ?, duration_seconds = ?, updated_at = ?
@@ -613,7 +620,7 @@ export class DailyTaskService {
           timestamp,
           entry.id,
         );
-      this.db
+      await this.db
         .prepare(
           `INSERT INTO daily_time_entry_audits
             (entry_id, before_started_at, before_ended_at, after_started_at, after_ended_at, reason, created_at)
@@ -628,26 +635,29 @@ export class DailyTaskService {
           parsed.reason,
           timestamp,
         );
-      const updated = this.db
+      const updated = (await this.db
         .prepare("SELECT * FROM daily_time_entries WHERE id = ?")
-        .get(entryId) as TimeEntryRow;
-      return { entry: toTimeEntry(updated), day: this.buildDay(date, now) };
+        .get(entryId)) as TimeEntryRow;
+      return {
+        entry: toTimeEntry(updated),
+        day: await this.buildDay(date, now),
+      };
     });
   }
 
   /** 关闭已到 18:00 或当日 8 小时上限的活动计时；可重复调用。 */
-  reconcile(now = this.now()) {
+  async reconcile(now = this.now()) {
     // 多用户下可能同时存在多条活动计时：系统身份（定时补偿）一次扫全部，
     // 请求作用域内只看得到本人的那一条，行为与改造前一致。
     const closed: number[] = [];
-    for (const active of this.activeRows()) {
-      const boundary = this.activeBoundary(active);
+    for (const active of await this.activeRows()) {
+      const boundary = await this.activeBoundary(active);
       if (now.getTime() < boundary.endAt.getTime()) continue;
-      this.transaction(() => {
+      await this.transaction(async () => {
         // 重新读取，避免并发关闭重复写入
-        const current = this.activeRowById(active.id);
+        const current = await this.activeRowById(active.id);
         if (!current || current.status !== "active") return;
-        this.closeEntry(current, boundary.endAt, boundary.endReason, now);
+        await this.closeEntry(current, boundary.endAt, boundary.endReason, now);
       });
       closed.push(active.id);
     }
@@ -655,9 +665,9 @@ export class DailyTaskService {
   }
 
   /** 全部活动计时（当前作用域内）；系统身份下即全库 */
-  private activeRows(): ActiveTimerRow[] {
+  private async activeRows(): Promise<Awaited<ActiveTimerRow[]>> {
     const owner = ownerFilterSql("e");
-    return this.db
+    return (await this.db
       .prepare(
         `SELECT e.*, t.title AS task_title, t.plan_date AS task_plan_date
          FROM daily_time_entries e
@@ -665,16 +675,18 @@ export class DailyTaskService {
          WHERE e.status = 'active'${owner.sql}
          ORDER BY e.id`,
       )
-      .all(...owner.params) as ActiveTimerRow[];
+      .all(...owner.params)) as ActiveTimerRow[];
   }
 
-  private activeRowById(id: number): TimeEntryRow | undefined {
-    return this.db
+  private async activeRowById(
+    id: number,
+  ): Promise<Awaited<TimeEntryRow | undefined>> {
+    return (await this.db
       .prepare("SELECT * FROM daily_time_entries WHERE id = ?")
-      .get(id) as TimeEntryRow | undefined;
+      .get(id)) as TimeEntryRow | undefined;
   }
 
-  private closeEntry(
+  private async closeEntry(
     row: ActiveTimerRow | TimeEntryRow,
     endedAt: Date,
     reason: DailyTimeEntryEndReason,
@@ -685,24 +697,27 @@ export class DailyTaskService {
       endedAt.getTime() - startedAt.getTime(),
     );
     const timestamp = now.toISOString();
-    this.db
+    await this.db
       .prepare(
         `UPDATE daily_time_entries
          SET ended_at = ?, duration_seconds = ?, status = 'completed', end_reason = ?, updated_at = ?
          WHERE id = ? AND status = 'active'`,
       )
       .run(endedAt.toISOString(), durationSeconds, reason, timestamp, row.id);
-    this.db
+    await this.db
       .prepare(
         "UPDATE daily_tasks SET status = 'completed', updated_at = ? WHERE id = ? AND deleted_at IS NULL",
       )
       .run(timestamp, row.task_id);
   }
 
-  private buildDay(date: string, now: Date): DailyTaskDay {
+  private async buildDay(
+    date: string,
+    now: Date,
+  ): Promise<Awaited<DailyTaskDay>> {
     // 关联需求是多表联查，隔离条件必须显式书写（代理只在单表语句上自动追加）
     const owner = ownerFilterSql("t");
-    const taskRows = this.db
+    const taskRows = (await this.db
       .prepare(
         `SELECT t.*, r.requirement_no AS requirement_no, r.name AS requirement_name
          FROM daily_tasks t
@@ -710,45 +725,47 @@ export class DailyTaskService {
          WHERE t.plan_date = ? AND t.deleted_at IS NULL${owner.sql}
          ORDER BY t.sort_order, t.id`,
       )
-      .all(date, ...owner.params) as TaskRow[];
+      .all(date, ...owner.params)) as TaskRow[];
     const rangeStart = businessDayStart(date).toISOString();
     const rangeEnd = nextBusinessDayStart(date).toISOString();
-    const entryRows = this.db
+    const entryRows = (await this.db
       .prepare(
         `SELECT * FROM daily_time_entries
          WHERE started_at >= ? AND started_at < ?
          ORDER BY started_at DESC, id DESC`,
       )
-      .all(rangeStart, rangeEnd) as TimeEntryRow[];
-    const active = this.activeRow();
+      .all(rangeStart, rangeEnd)) as TimeEntryRow[];
+    const active = await this.activeRow();
     return {
       date,
       today: businessDate(now),
       timezone: businessTimeZone,
-      tasks: taskRows.map((row) => this.toTask(row, entryRows, active, now)),
-      stats: this.stats(taskRows, entryRows, active, now),
-      activeTimer: this.toActiveTimer(active, now),
-      summaryText: this.buildSummary(date, taskRows, entryRows),
+      tasks: await Promise.all(
+        taskRows.map(
+          async (row) => await this.toTask(row, entryRows, active, now),
+        ),
+      ),
+      stats: await this.stats(taskRows, entryRows, active, now),
+      activeTimer: await this.toActiveTimer(active, now),
+      summaryText: await this.buildSummary(date, taskRows, entryRows),
     };
   }
 
-  private toTask(
+  private async toTask(
     row: TaskRow,
     allEntries: TimeEntryRow[],
     active: ActiveTimerRow | null,
     now: Date,
-  ): DailyTask {
+  ): Promise<DailyTask> {
     const entries = allEntries.filter((entry) => entry.task_id === row.id);
-    let actualSeconds = entries.reduce(
-      (sum, entry) =>
-        sum +
-        (entry.status === "completed"
+    let actualSeconds = 0;
+    for (const entry of entries)
+      actualSeconds +=
+        entry.status === "completed"
           ? entry.duration_seconds
           : entry.id === active?.id
-            ? this.elapsedSeconds(entry, now)
-            : 0),
-      0,
-    );
+            ? await this.elapsedSeconds(entry, now)
+            : 0;
     actualSeconds = Math.min(actualSeconds, dailyLimitSeconds);
     return {
       id: row.id,
@@ -778,12 +795,12 @@ export class DailyTaskService {
     };
   }
 
-  private stats(
+  private async stats(
     tasks: TaskRow[],
     entries: TimeEntryRow[],
     active: ActiveTimerRow | null,
     now: Date,
-  ): DailyTaskStats {
+  ): Promise<Awaited<DailyTaskStats>> {
     const plannedMinutes = tasks.reduce(
       (sum, task) => sum + task.estimated_minutes,
       0,
@@ -792,7 +809,7 @@ export class DailyTaskService {
     for (const entry of entries) {
       if (entry.status === "completed") actualSeconds += entry.duration_seconds;
       else if (entry.id === active?.id)
-        actualSeconds += this.elapsedSeconds(entry, now);
+        actualSeconds += await this.elapsedSeconds(entry, now);
     }
     actualSeconds = Math.min(actualSeconds, dailyLimitSeconds);
     return {
@@ -813,36 +830,36 @@ export class DailyTaskService {
     };
   }
 
-  private toActiveTimer(
+  private async toActiveTimer(
     active: ActiveTimerRow | null,
     now: Date,
-  ): ActiveDailyTimer | null {
+  ): Promise<Awaited<ActiveDailyTimer | null>> {
     if (!active) return null;
-    const boundary = this.activeBoundary(active);
+    const boundary = await this.activeBoundary(active);
     return {
       id: active.id,
       taskId: active.task_id,
       taskTitle: active.task_title,
       taskPlanDate: active.task_plan_date,
       startedAt: active.started_at,
-      elapsedSeconds: this.elapsedSeconds(active, now),
+      elapsedSeconds: await this.elapsedSeconds(active, now),
       autoEndAt: boundary.endAt.toISOString(),
     };
   }
 
-  private activeTimer(now: Date) {
-    return this.toActiveTimer(this.activeRow(), now);
+  private async activeTimer(now: Date) {
+    return await this.toActiveTimer(await this.activeRow(), now);
   }
 
-  private elapsedSeconds(entry: TimeEntryRow, now: Date) {
+  private async elapsedSeconds(entry: TimeEntryRow, now: Date) {
     const startedAt = new Date(entry.started_at).getTime();
-    const boundary = this.activeBoundary(entry).endAt.getTime();
+    const boundary = (await this.activeBoundary(entry)).endAt.getTime();
     const end = Math.min(now.getTime(), boundary);
     return floorSeconds(end - startedAt);
   }
 
   /** Current actual seconds, using the same limits as the personal timer. */
-  worklogSeconds(
+  async worklogSeconds(
     entry: Pick<
       TimeEntryRow,
       "id" | "user_id" | "started_at" | "duration_seconds" | "status"
@@ -851,18 +868,18 @@ export class DailyTaskService {
   ) {
     return entry.status === "completed"
       ? entry.duration_seconds
-      : this.elapsedSeconds(entry as TimeEntryRow, now);
+      : await this.elapsedSeconds(entry as TimeEntryRow, now);
   }
 
   /**
    * 活动计时的结束边界：18:00 与“当日剩余额度用完的时刻”取较早者。
    * 结束原因按先到达的边界判定。
    */
-  private activeBoundary(entry: TimeEntryRow) {
+  private async activeBoundary(entry: TimeEntryRow) {
     const startedAt = new Date(entry.started_at);
     const date = businessDate(startedAt);
     const dayEnd = businessDayEnd(date);
-    const usedSeconds = this.completedSecondsForDate(
+    const usedSeconds = await this.completedSecondsForDate(
       date,
       entry.user_id,
       entry.id,
@@ -880,12 +897,12 @@ export class DailyTaskService {
     };
   }
 
-  private completedSecondsForDate(
+  private async completedSecondsForDate(
     date: string,
     userId: number,
     excludeEntryId?: number,
   ) {
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `SELECT COALESCE(SUM(duration_seconds), 0) AS total
          FROM daily_time_entries
@@ -898,11 +915,11 @@ export class DailyTaskService {
         nextBusinessDayStart(date).toISOString(),
         userId,
         excludeEntryId ?? 0,
-      ) as { total: number };
-    return rows.total;
+      )) as { total: number };
+    return Number(rows.total);
   }
 
-  private buildSummary(
+  private async buildSummary(
     date: string,
     tasks: TaskRow[],
     entries: TimeEntryRow[],
@@ -924,11 +941,11 @@ export class DailyTaskService {
     const archivedTitles = new Map<number, string>();
     if (archivedIds.length) {
       const placeholders = archivedIds.map(() => "?").join(", ");
-      const rows = this.db
+      const rows = (await this.db
         .prepare(
           `SELECT id, title FROM daily_tasks WHERE id IN (${placeholders})`,
         )
-        .all(...archivedIds) as { id: number; title: string }[];
+        .all(...archivedIds)) as { id: number; title: string }[];
       for (const row of rows) archivedTitles.set(row.id, row.title);
     }
     const completed: { title: string; seconds: number }[] = [];
@@ -968,9 +985,9 @@ export class DailyTaskService {
     return lines.join("\n");
   }
 
-  private activeRow(): ActiveTimerRow | null {
+  private async activeRow(): Promise<Awaited<ActiveTimerRow | null>> {
     const owner = ownerFilterSql("e");
-    const row = this.db
+    const row = (await this.db
       .prepare(
         `SELECT e.*, t.title AS task_title, t.plan_date AS task_plan_date
          FROM daily_time_entries e
@@ -978,59 +995,59 @@ export class DailyTaskService {
          WHERE e.status = 'active'${owner.sql}
          LIMIT 1`,
       )
-      .get(...owner.params) as ActiveTimerRow | undefined;
+      .get(...owner.params)) as ActiveTimerRow | undefined;
     return row ?? null;
   }
 
-  private activeRowForTask(taskId: number) {
-    return this.db
+  private async activeRowForTask(taskId: number) {
+    return (await this.db
       .prepare(
         "SELECT * FROM daily_time_entries WHERE task_id = ? AND status = 'active'",
       )
-      .get(taskId) as TimeEntryRow | undefined;
+      .get(taskId)) as TimeEntryRow | undefined;
   }
 
-  private activeTaskTitle(row: TimeEntryRow) {
-    const task = this.db
+  private async activeTaskTitle(row: TimeEntryRow) {
+    const task = (await this.db
       .prepare("SELECT title FROM daily_tasks WHERE id = ?")
-      .get(row.task_id) as { title: string } | undefined;
+      .get(row.task_id)) as { title: string } | undefined;
     return task?.title ?? "其他任务";
   }
 
-  private taskRow(id: number) {
-    return this.db
+  private async taskRow(id: number) {
+    return (await this.db
       .prepare("SELECT * FROM daily_tasks WHERE id = ? AND deleted_at IS NULL")
-      .get(id) as TaskRow | undefined;
+      .get(id)) as TaskRow | undefined;
   }
 
-  private taskRowOrThrow(id: number) {
-    const row = this.taskRow(id);
+  private async taskRowOrThrow(id: number) {
+    const row = await this.taskRow(id);
     if (!row) throw new DomainError("NOT_FOUND", "任务不存在", 404);
     return row;
   }
 
-  private getTask(id: number) {
+  private async getTask(id: number) {
     const owner = ownerFilterSql("t");
-    const row = this.db
+    const row = (await this.db
       .prepare(
         `SELECT t.*, r.requirement_no AS requirement_no, r.name AS requirement_name
          FROM daily_tasks t
          LEFT JOIN requirements r ON r.id = t.requirement_id AND r.deleted_at IS NULL AND (${requirementVisibilitySql("r")})
          WHERE t.id = ? AND t.deleted_at IS NULL${owner.sql}`,
       )
-      .get(id, ...owner.params) as TaskRow | undefined;
+      .get(id, ...owner.params)) as TaskRow | undefined;
     if (!row) throw new DomainError("NOT_FOUND", "任务不存在", 404);
-    const entries = this.db
+    const entries = (await this.db
       .prepare(
         "SELECT * FROM daily_time_entries WHERE task_id = ? ORDER BY started_at DESC, id DESC",
       )
-      .all(id) as TimeEntryRow[];
-    return this.toTask(row, entries, this.activeRow(), this.now());
+      .all(id)) as TimeEntryRow[];
+    return await this.toTask(row, entries, await this.activeRow(), this.now());
   }
 
-  private assertRequirement(requirementId: number | null) {
+  private async assertRequirement(requirementId: number | null) {
     if (requirementId === null || requirementId === undefined) return;
-    const row = this.db
+    const row = await this.db
       .prepare(
         `SELECT r.id FROM requirements r WHERE r.id = ? AND r.deleted_at IS NULL AND (${requirementVisibilitySql("r")})`,
       )
@@ -1039,14 +1056,17 @@ export class DailyTaskService {
       throw new DomainError("VALIDATION_ERROR", "关联需求不存在或已删除");
   }
 
-  private requireProjectTaskAccess(taskId: number, purpose: "plan" | "start") {
+  private async requireProjectTaskAccess(
+    taskId: number,
+    purpose: "plan" | "start",
+  ) {
     if (!this.projectTaskAccess)
       throw new DomainError(
         "PROJECT_TASKS_UNAVAILABLE",
         "项目任务权限校验暂不可用",
         503,
       );
-    return this.projectTaskAccess(taskId, purpose);
+    return await this.projectTaskAccess(taskId, purpose);
   }
 
   private assertPlannedRange(
@@ -1057,7 +1077,7 @@ export class DailyTaskService {
       throw new DomainError("VALIDATION_ERROR", "计划结束时间必须晚于开始时间");
   }
 
-  private transaction<T>(fn: () => T) {
-    return this.db.transaction(fn).immediate();
+  private async transaction<T>(fn: () => T) {
+    return await this.db.transaction(fn).immediate();
   }
 }

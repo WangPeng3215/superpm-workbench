@@ -236,6 +236,12 @@ async function main() {
   const installRoot = resolve(
     String(jobRaw.installRoot || process.env.SUPERPM_INSTALL_ROOT || ""),
   );
+  const installedApp = readJson(join(installRoot, "app", "package.json"));
+  if (installedApp?.edition === "full")
+    throw new Error(
+      "MySQL 完整版不支持 SQLite 数据根迁移助手，请使用服务端部署与备份流程。",
+    );
+  if (installedApp?.edition === "lite") process.env.SUPERPM_EDITION = "lite";
   if (
     schemaVersion !== 1 ||
     !jobId ||

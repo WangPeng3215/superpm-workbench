@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { productCapabilities } from "../../product";
 import { computed, onMounted, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
 import {
@@ -140,7 +141,11 @@ async function remove(item: ProjectDocument) {
   if (!editable.value || deletingId.value) return;
   try {
     await ElMessageBox.confirm(
-      "确定删除“" + item.title + "”吗？删除后项目成员将无法查看。",
+      "确定删除“" +
+        item.title +
+        (productCapabilities.collaboration
+          ? "”吗？删除后项目成员将无法查看。"
+          : "”吗？此操作会删除这项项目资料。"),
       "删除项目资料",
       { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" },
     );
@@ -237,7 +242,13 @@ defineExpose({
     <header class="panel-heading">
       <div>
         <h2>项目资料</h2>
-        <p>项目成员可查看的笔记、决策、纪要、链接与需求产物。</p>
+        <p>
+          {{
+            productCapabilities.collaboration
+              ? "项目成员可查看的笔记、决策、纪要、链接与需求产物。"
+              : "整理项目的笔记、决策、纪要、链接与需求产物。"
+          }}
+        </p>
       </div>
       <div class="heading-actions">
         <el-tag v-if="readonly" size="small" type="info">只读</el-tag>

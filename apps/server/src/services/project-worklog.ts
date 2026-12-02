@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "../db/database.js";
 import { assertProjectAccess } from "./project-access.js";
 import type { DailyTaskService } from "./daily-tasks.js";
 import { DomainError } from "./domain-error.js";
@@ -43,12 +43,12 @@ export class ProjectWorklogService {
     private readonly now: () => Date = () => new Date(),
   ) {}
 
-  get(projectId: number): ProjectWorklog {
+  async get(projectId: number): Promise<Awaited<ProjectWorklog>> {
     if (!Number.isSafeInteger(projectId) || projectId < 1)
       throw new DomainError("NOT_FOUND", "项目不存在", 404);
-    assertProjectAccess(this.db, projectId, "read", true);
+    await assertProjectAccess(this.db, projectId, "read", true);
 
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `SELECT e.id, e.user_id, e.task_id, e.project_id, e.project_task_id,
                 e.started_at, e.ended_at, e.duration_seconds, e.status,
@@ -63,12 +63,12 @@ export class ProjectWorklogService {
          WHERE e.project_id = ? AND e.project_task_id IS NOT NULL
          ORDER BY e.id`,
       )
-      .all(projectId) as WorklogRow[];
+      .all(projectId)) as WorklogRow[];
 
     const items = new Map<string, ProjectWorklogItem>();
     const now = this.now();
     for (const row of rows) {
-      const seconds = this.dailyTasks.worklogSeconds(row, now);
+      const seconds = await this.dailyTasks.worklogSeconds(row, now);
       if (seconds <= 0) continue;
       const key = `${row.project_task_id}:${row.worker_user_id}`;
       const item = items.get(key) ?? {

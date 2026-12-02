@@ -1,4 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  describe,
+  openTestDatabase,
+  createApp,
+} from "./mysql-legacy-helper.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   existsSync,
   mkdtempSync,
@@ -9,14 +14,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import type Database from "../src/db/database.js";
 import type { FastifyInstance } from "fastify";
 import type {
   ArtifactImageUploadResult,
   ArtifactNode,
   RequirementWorkspaceState,
 } from "@superpm/shared";
-import { createApp } from "../src/app";
+
 import { authedInject } from "./auth-helper";
 import {
   requirementRootPath,
@@ -122,9 +127,9 @@ describe("requirement directory (§12)", () => {
     // 用同名普通文件占住需求根目录位置，制造初始化失败
     rmSync(root, { recursive: true, force: true });
     writeFileSync(root, "占位", "utf8");
-    const inspection = new Database(join(directory, "test.sqlite"));
-    inspection.prepare("DELETE FROM requirement_directories").run();
-    inspection.close();
+    const inspection = await openTestDatabase(join(directory, "test.sqlite"));
+    await inspection.prepare("DELETE FROM requirement_directories").run();
+    await inspection.close();
     const failed = await app.inject({
       method: "POST",
       url: `/api/requirements/${requirement.id}/directory/initialize`,
@@ -513,9 +518,9 @@ describe("requirement directory (§12)", () => {
     // 还原成迁移前的旧库形态：目录为数字名、映射表为空
     renameSync(root, legacy);
     writeFileSync(join(legacy, "旧文件.md"), "# 旧内容", "utf8");
-    const inspection = new Database(join(directory, "test.sqlite"));
-    inspection.prepare("DELETE FROM requirement_directories").run();
-    inspection.close();
+    const inspection = await openTestDatabase(join(directory, "test.sqlite"));
+    await inspection.prepare("DELETE FROM requirement_directories").run();
+    await inspection.close();
     // 再次解析映射：收养改名，文件随目录一起迁移
     const state = await directoryState(requirement.id);
     expect(state.directoryName).toBe(directoryName);

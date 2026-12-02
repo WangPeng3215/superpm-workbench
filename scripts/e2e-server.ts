@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
 import { dailyDateSchema, dailyTimeSchema } from "@superpm/shared";
+import { createMysqlTestDatabase } from "../apps/server/tests/mysql-test-helper.js";
 
 process.env.SUPERPM_BUSINESS_TZ = "Asia/Shanghai";
 const businessDate = new Intl.DateTimeFormat("en-CA", {
@@ -16,6 +17,7 @@ const { createApp } = await import("../apps/server/src/app");
 
 const directory = mkdtempSync(join(tmpdir(), "superpm-browser-"));
 const app = await createApp({
+  database: await createMysqlTestDatabase(),
   databasePath: join(directory, "test.sqlite"),
   workspacePath: join(directory, "workspace"),
   logger: false,

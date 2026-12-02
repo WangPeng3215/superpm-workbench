@@ -1,0 +1,8 @@
+# The default listener is local. Set both variables explicitly for an approved
+# HTTPS deployment, e.g. SUPERPM_SITE_ADDRESS=pm.example.com and
+# SUPERPM_PROXY_BIND=0.0.0.0. The app and MySQL stay off public host ports.
+{$SUPERPM_SITE_ADDRESS:http://localhost:8080} {
+    bind {$SUPERPM_PROXY_BIND:127.0.0.1}
+    encode zstd gzip
+    reverse_proxy {$SUPERPM_PROXY_UPSTREAM:127.0.0.1:3001}
+}

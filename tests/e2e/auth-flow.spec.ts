@@ -93,11 +93,18 @@ test("修改密码后旧密码失效、新密码可登录", async ({ page, reque
   await dialog.getByPlaceholder("请输入原密码").fill("admin123");
   await dialog.getByPlaceholder("至少 6 位").fill("newpass456");
   await dialog.getByPlaceholder("再次输入新密码").fill("newpass456");
+  const passwordChanged = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/api/auth/change-password",
+  );
   await dialog.getByRole("button", { name: "确认修改" }).click();
-  await expect(page.locator(".el-message")).toContainText("密码已修改");
-  // 退出登录
-  await openUserMenu(page, "退出登录");
-  await page.getByRole("button", { name: "退出", exact: true }).click();
+  const passwordResponse = await passwordChanged;
+  expect(passwordResponse.status(), await passwordResponse.text()).toBe(200);
+  await expect(page.locator(".el-message")).toContainText(
+    "密码已修改，请使用新密码重新登录",
+  );
+  // 修改密码后会清除当前会话并自动回到登录页
   await expect(page).toHaveURL(/\/login/);
   // 旧密码已失效
   const oldLogin = await request.post("/api/auth/login", {

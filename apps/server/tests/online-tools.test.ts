@@ -1,12 +1,16 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  describe,
+  openTestDatabase,
+  createApp,
+} from "./mysql-legacy-helper.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import type Database from "../src/db/database.js";
 import type { FastifyInstance } from "fastify";
 import type { OnlineTool } from "@superpm/shared";
-import { createApp } from "../src/app.js";
-import { migrate } from "../src/db/migrate.js";
+
 import { OnlineToolService } from "../src/services/online-tools.js";
 import { authedInject } from "./auth-helper.js";
 
@@ -15,15 +19,15 @@ describe("online tool service", () => {
   let db: Database.Database;
   let service: OnlineToolService;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     directory = mkdtempSync(join(tmpdir(), "superpm-tools-"));
-    db = new Database(join(directory, "test.sqlite"));
-    migrate(db);
+    db = await openTestDatabase(join(directory, "test.sqlite"));
+
     service = new OnlineToolService(db);
   });
 
-  afterEach(() => {
-    db.close();
+  afterEach(async () => {
+    await db.close();
     rmSync(directory, { recursive: true, force: true });
   });
 
@@ -36,8 +40,8 @@ describe("online tool service", () => {
     });
   }
 
-  it("creates tools with defaults and appends sort order", () => {
-    const first = create();
+  it("creates tools with defaults and appends sort order", async () => {
+    const first = await create();
     expect(first).toMatchObject({
       name: "draw.io",
       icon: null,
@@ -46,23 +50,25 @@ describe("online tool service", () => {
       isFavorite: false,
       sortOrder: 0,
     });
-    const second = create({ name: "Xmind", category: "mindmap" });
+    const second = await create({ name: "Xmind", category: "mindmap" });
     expect(second.sortOrder).toBe(1);
   });
 
-  it("keeps enabled and favorite independent", () => {
-    const tool = create({ isFavorite: true });
-    expect(service.favorites().map((item) => item.id)).toEqual([tool.id]);
-    service.update(tool.id, { enabled: false });
-    expect(service.favorites()).toEqual([]);
+  it("keeps enabled and favorite independent", async () => {
+    const tool = await create({ isFavorite: true });
+    expect((await service.favorites()).map((item) => item.id)).toEqual([
+      tool.id,
+    ]);
+    await service.update(tool.id, { enabled: false });
+    expect(await service.favorites()).toEqual([]);
     // 停用后仍保留收藏标记，便于恢复
-    expect(service.get(tool.id).isFavorite).toBe(true);
-    service.update(tool.id, { enabled: true, isFavorite: false });
-    expect(service.favorites()).toEqual([]);
-    expect(service.list()).toHaveLength(1);
+    expect((await service.get(tool.id)).isFavorite).toBe(true);
+    await service.update(tool.id, { enabled: true, isFavorite: false });
+    expect(await service.favorites()).toEqual([]);
+    expect(await service.list()).toHaveLength(1);
   });
 
-  it("only accepts http and https urls", () => {
+  it("only accepts http and https urls", async () => {
     for (const [index, url] of [
       "javascript:alert(1)",
       "data:text/html,<script>alert(1)</script>",
@@ -70,39 +76,50 @@ describe("online tool service", () => {
       "ftp://example.com",
       "not a url",
     ].entries())
-      expect(() => create({ name: `危险地址 ${index}`, url })).toThrowError();
+      await expect(() =>
+        create({ name: `危险地址 ${index}`, url }),
+      ).rejects.toThrowError();
   });
 
-  it("rejects duplicate names", () => {
-    create();
-    expect(() => create({ url: "https://example.com" })).toThrowError(
-      "工具名称已存在",
-    );
-    const other = create({ name: "Figma" });
-    expect(() => service.update(other.id, { name: "draw.io" })).toThrowError(
-      "工具名称已存在",
+  it("rejects duplicate names", async () => {
+    await create();
+    await expect(() =>
+      create({ url: "https://example.com" }),
+    ).rejects.toThrowError("工具名称已存在");
+    const other = await create({ name: "Figma" });
+    await expect(() =>
+      service.update(other.id, { name: "draw.io" }),
+    ).rejects.toThrowError("工具名称已存在");
+  });
+
+  it("reorders only favorite tools and validates ids", async () => {
+    const a = await create({ name: "A", isFavorite: true });
+    const b = await create({ name: "B", isFavorite: true });
+    const plain = await create({ name: "C" });
+    await service.reorder({ ids: [b.id, a.id] });
+    expect((await service.favorites()).map((item) => item.id)).toEqual([
+      b.id,
+      a.id,
+    ]);
+    await expect(() =>
+      service.reorder({ ids: [a.id, a.id] }),
+    ).rejects.toThrowError();
+    await expect(() =>
+      service.reorder({ ids: [plain.id] }),
+    ).rejects.toThrowError("只能调整快捷工具箱中工具的排序");
+    await expect(() => service.reorder({ ids: [9999] })).rejects.toThrowError(
+      "工具不存在",
     );
   });
 
-  it("reorders only favorite tools and validates ids", () => {
-    const a = create({ name: "A", isFavorite: true });
-    const b = create({ name: "B", isFavorite: true });
-    const plain = create({ name: "C" });
-    service.reorder({ ids: [b.id, a.id] });
-    expect(service.favorites().map((item) => item.id)).toEqual([b.id, a.id]);
-    expect(() => service.reorder({ ids: [a.id, a.id] })).toThrowError();
-    expect(() => service.reorder({ ids: [plain.id] })).toThrowError(
-      "只能调整快捷工具箱中工具的排序",
+  it("removes tools and reports missing ids", async () => {
+    const tool = await create();
+    await service.remove(tool.id);
+    expect(await service.list()).toEqual([]);
+    await expect(() => service.get(tool.id)).rejects.toThrowError("工具不存在");
+    await expect(() => service.remove(tool.id)).rejects.toThrowError(
+      "工具不存在",
     );
-    expect(() => service.reorder({ ids: [9999] })).toThrowError("工具不存在");
-  });
-
-  it("removes tools and reports missing ids", () => {
-    const tool = create();
-    service.remove(tool.id);
-    expect(service.list()).toEqual([]);
-    expect(() => service.get(tool.id)).toThrowError("工具不存在");
-    expect(() => service.remove(tool.id)).toThrowError("工具不存在");
   });
 });
 

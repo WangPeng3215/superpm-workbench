@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import Database from "better-sqlite3";
+import { describe, openTestDatabase } from "./mysql-legacy-helper.js";
+import { expect, it } from "vitest";
+import type Database from "../src/db/database.js";
 import {
   createScopedDatabase,
   rewriteStatement,
@@ -101,9 +102,13 @@ describe("隔离语句改写", () => {
     ).toBeNull();
   });
 
-  it("超管不做过滤，但新增仍写入自己的归属", () => {
-    expect(rewrite("SELECT * FROM requirements", admin)).toBeNull();
-    expect(rewrite("DELETE FROM notes WHERE id=?", admin)).toBeNull();
+  it("超管也过滤个人归属，新增写入自己的归属", () => {
+    expect(rewrite("SELECT * FROM requirements", admin)?.sql).toContain(
+      "user_id = ?",
+    );
+    expect(rewrite("DELETE FROM notes WHERE id=?", admin)?.sql).toContain(
+      "user_id = ?",
+    );
     const inserted = rewrite("INSERT INTO notes(title) VALUES (?)", admin);
     expect(inserted?.sql).toContain("user_id");
   });
@@ -124,11 +129,12 @@ describe("隔离语句改写", () => {
 });
 
 describe("隔离数据库代理", () => {
-  function createDatabase() {
-    const db = new Database(":memory:");
-    db.exec(`
+  async function createDatabase() {
+    const db = await openTestDatabase(":memory:");
+    await db.exec("DROP TABLE notes");
+    await db.exec(`
       CREATE TABLE notes (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id INTEGER PRIMARY KEY AUTO_INCREMENT,
         title TEXT NOT NULL,
         user_id INTEGER NOT NULL DEFAULT 0
       );
@@ -136,99 +142,110 @@ describe("隔离数据库代理", () => {
     return createScopedDatabase(db);
   }
 
-  it("不同用户互不可见、互不可改", () => {
-    const db = createDatabase();
-    const id = runAsUser({ userId: 1, isAdmin: false }, () =>
+  it("不同用户互不可见、互不可改", async () => {
+    const db = await createDatabase();
+    const id = await runAsUser({ userId: 1, isAdmin: false }, async () =>
       Number(
-        db.prepare("INSERT INTO notes(title) VALUES (?)").run("甲的便签")
-          .lastInsertRowid,
+        (
+          await db
+            .prepare("INSERT INTO notes(title) VALUES (?)")
+            .run("甲的便签")
+        ).lastInsertRowid,
       ),
     );
-    runAsUser({ userId: 2, isAdmin: false }, () => {
-      expect(db.prepare("SELECT * FROM notes").all()).toHaveLength(0);
+    await runAsUser({ userId: 2, isAdmin: false }, async () => {
+      expect(await db.prepare("SELECT * FROM notes").all()).toHaveLength(0);
       expect(
-        db.prepare("SELECT * FROM notes WHERE id=?").get(id),
+        await db.prepare("SELECT * FROM notes WHERE id=?").get(id),
       ).toBeUndefined();
-      const changes = db
-        .prepare("UPDATE notes SET title=? WHERE id=?")
-        .run("被改掉", id).changes;
+      const changes = (
+        await db
+          .prepare("UPDATE notes SET title=? WHERE id=?")
+          .run("被改掉", id)
+      ).changes;
       expect(changes).toBe(0);
-      const deleted = db
-        .prepare("DELETE FROM notes WHERE id=?")
-        .run(id).changes;
+      const deleted = (await db.prepare("DELETE FROM notes WHERE id=?").run(id))
+        .changes;
       expect(deleted).toBe(0);
     });
     // 甲的数据仍然完好
-    runAsUser({ userId: 1, isAdmin: false }, () => {
-      const row = db.prepare("SELECT title FROM notes WHERE id=?").get(id) as {
+    await runAsUser({ userId: 1, isAdmin: false }, async () => {
+      const row = (await db
+        .prepare("SELECT title FROM notes WHERE id=?")
+        .get(id)) as {
         title: string;
       };
       expect(row.title).toBe("甲的便签");
     });
   });
 
-  it("数组式传参同样插入作用域参数", () => {
-    const db = createDatabase();
-    runAsUser({ userId: 3, isAdmin: false }, () => {
-      db.prepare("INSERT INTO notes(title) VALUES (?)").run(["三条"]);
-      const rows = db
+  it("数组式传参同样插入作用域参数", async () => {
+    const db = await createDatabase();
+    await runAsUser({ userId: 3, isAdmin: false }, async () => {
+      await db.prepare("INSERT INTO notes(title) VALUES (?)").run(["三条"]);
+      const rows = await db
         .prepare("SELECT title FROM notes WHERE title=?")
         .all(["三条"]);
       expect(rows).toHaveLength(1);
     });
-    runAsUser({ userId: 4, isAdmin: false }, () => {
+    await runAsUser({ userId: 4, isAdmin: false }, async () => {
       expect(
-        db.prepare("SELECT title FROM notes WHERE title=?").all(["三条"]),
+        await db.prepare("SELECT title FROM notes WHERE title=?").all(["三条"]),
       ).toHaveLength(0);
     });
   });
 
   it.each([
     "SELECT title FROM notes WHERE title='甲'",
-    "SELECT title FROM notes WHERE title LIKE '甲%' ESCAPE '\\'",
+    "SELECT title FROM notes WHERE title LIKE '甲%' ESCAPE '!'",
     "SELECT title FROM notes WHERE title='甲' -- trailing comment",
     "SELECT title FROM notes WHERE title='甲' /* trailing comment */",
     "SELECT title FROM notes WHERE title='甲' ORDER BY id LIMIT 3 -- tail",
-  ])("字面量、ESCAPE 和尾部注释在真实执行时保持隔离：%s", (sql) => {
-    const db = createDatabase();
+  ])("字面量、ESCAPE 和尾部注释在真实执行时保持隔离：%s", async (sql) => {
+    const db = await createDatabase();
     try {
-      runAsUser({ userId: 1, isAdmin: false }, () =>
+      await runAsUser({ userId: 1, isAdmin: false }, () =>
         db.prepare("INSERT INTO notes(title) VALUES (?)").run("甲"),
       );
-      runAsUser({ userId: 2, isAdmin: false }, () => {
-        expect(db.prepare(sql).all()).toEqual([]);
+      await runAsUser({ userId: 2, isAdmin: false }, async () => {
+        expect(await db.prepare(sql).all()).toEqual([]);
       });
-      runAsUser({ userId: 1, isAdmin: false }, () => {
-        expect(db.prepare(sql).all()).toEqual([{ title: "甲" }]);
+      await runAsUser({ userId: 1, isAdmin: false }, async () => {
+        expect(await db.prepare(sql).all()).toEqual([{ title: "甲" }]);
       });
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
-  it("尾部注释与字面量 UPDATE/DELETE 不允许改动其他账号", () => {
-    const db = createDatabase();
+  it("尾部注释与字面量 UPDATE/DELETE 不允许改动其他账号", async () => {
+    const db = await createDatabase();
     try {
-      const id = runAsUser({ userId: 1, isAdmin: false }, () =>
+      const id = await runAsUser({ userId: 1, isAdmin: false }, async () =>
         Number(
-          db.prepare("INSERT INTO notes(title) VALUES (?)").run("甲")
+          (await db.prepare("INSERT INTO notes(title) VALUES (?)").run("甲"))
             .lastInsertRowid,
         ),
       );
-      runAsUser({ userId: 2, isAdmin: false }, () => {
+      await runAsUser({ userId: 2, isAdmin: false }, async () => {
         expect(
-          db
-            .prepare("UPDATE notes SET title='乙' WHERE title='甲' -- tail")
-            .run().changes,
+          (
+            await db
+              .prepare("UPDATE notes SET title='乙' WHERE title='甲' -- tail")
+              .run()
+          ).changes,
         ).toBe(0);
         expect(
-          db.prepare("DELETE FROM notes WHERE title='甲' /* tail */").run()
-            .changes,
+          (
+            await db
+              .prepare("DELETE FROM notes WHERE title='甲' /* tail */")
+              .run()
+          ).changes,
         ).toBe(0);
       });
-      runAsUser({ userId: 1, isAdmin: false }, () => {
+      await runAsUser({ userId: 1, isAdmin: false }, async () => {
         expect(
-          db
+          await db
             .prepare(
               "SELECT title FROM notes WHERE id=? ORDER BY id LIMIT ? -- tail",
             )
@@ -236,57 +253,63 @@ describe("隔离数据库代理", () => {
         ).toEqual([{ title: "甲" }]);
       });
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
-  it("顶层 OR 条件不能绕过账号边界，且保留ORDER/LIMIT参数顺序", () => {
-    const db = createDatabase();
+  it("顶层 OR 条件不能绕过账号边界，且保留ORDER/LIMIT参数顺序", async () => {
+    const db = await createDatabase();
     try {
-      runAsUser({ userId: 1, isAdmin: false }, () =>
+      await runAsUser({ userId: 1, isAdmin: false }, () =>
         db.prepare("INSERT INTO notes(title) VALUES (?)").run("甲"),
       );
-      runAsUser({ userId: 2, isAdmin: false }, () => {
+      await runAsUser({ userId: 2, isAdmin: false }, async () => {
         expect(
-          db
+          await db
             .prepare(
               "SELECT title FROM notes WHERE title='甲' OR title=? ORDER BY id LIMIT ? -- tail",
             )
             .all("乙", 10),
         ).toEqual([]);
         expect(
-          db
-            .prepare(
-              "UPDATE notes SET title='恶改' WHERE title='甲' OR title='乙' /* tail */",
-            )
-            .run().changes,
+          (
+            await db
+              .prepare(
+                "UPDATE notes SET title='恶改' WHERE title='甲' OR title='乙' /* tail */",
+              )
+              .run()
+          ).changes,
         ).toBe(0);
         expect(
-          db
-            .prepare("DELETE FROM notes WHERE title='甲' OR title='乙' -- tail")
-            .run().changes,
+          (
+            await db
+              .prepare(
+                "DELETE FROM notes WHERE title='甲' OR title='乙' -- tail",
+              )
+              .run()
+          ).changes,
         ).toBe(0);
       });
-      runAsUser({ userId: 1, isAdmin: false }, () =>
-        expect(db.prepare("SELECT title FROM notes").all()).toEqual([
+      await runAsUser({ userId: 1, isAdmin: false }, async () =>
+        expect(await db.prepare("SELECT title FROM notes").all()).toEqual([
           { title: "甲" },
         ]),
       );
     } finally {
-      db.close();
+      await db.close();
     }
   });
 
-  it("超管可见全部用户数据", () => {
-    const db = createDatabase();
-    runAsUser({ userId: 1, isAdmin: false }, () =>
+  it("超管也不能读取其他用户个人数据", async () => {
+    const db = await createDatabase();
+    await runAsUser({ userId: 1, isAdmin: false }, () =>
       db.prepare("INSERT INTO notes(title) VALUES (?)").run("甲"),
     );
-    runAsUser({ userId: 2, isAdmin: false }, () =>
+    await runAsUser({ userId: 2, isAdmin: false }, () =>
       db.prepare("INSERT INTO notes(title) VALUES (?)").run("乙"),
     );
-    runAsUser({ userId: 99, isAdmin: true }, () => {
-      expect(db.prepare("SELECT title FROM notes").all()).toHaveLength(2);
+    await runAsUser({ userId: 99, isAdmin: true }, async () => {
+      expect(await db.prepare("SELECT title FROM notes").all()).toHaveLength(0);
     });
   });
 });

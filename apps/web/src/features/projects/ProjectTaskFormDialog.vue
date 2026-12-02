@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
 import type { ProjectMember } from "@superpm/shared";
+import { productCapabilities } from "../../product";
+import { authStore } from "../../stores/auth";
 import {
   projectTaskApi,
   type ProjectTask,
@@ -98,8 +100,12 @@ async function submit() {
     requirementId: props.task
       ? (form.requirementId ?? null)
       : form.requirementId,
-    assigneeUserId: form.assigneeUserId!,
-    confirmerUserId: form.confirmerUserId!,
+    assigneeUserId: productCapabilities.collaboration
+      ? form.assigneeUserId!
+      : authStore.user!.id,
+    confirmerUserId: productCapabilities.collaboration
+      ? form.confirmerUserId!
+      : authStore.user!.id,
     dueDate: form.dueDate,
     description: form.description,
   });
@@ -187,7 +193,7 @@ async function submit() {
           disabled
         />
       </el-form-item>
-      <div class="form-row">
+      <div v-if="productCapabilities.collaboration" class="form-row">
         <el-form-item
           label="执行人"
           class="half"

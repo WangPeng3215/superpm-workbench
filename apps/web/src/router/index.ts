@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from "vue-router";
 import { ensureAuth } from "../stores/auth";
+import { appEdition, canAccessProductRoute } from "../product";
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -81,6 +82,20 @@ export const router = createRouter({
       component: () => import("../pages/PlannedPage.vue"),
       meta: { title: "系统通知", module: "notifications" },
     },
+    ...(appEdition === "full"
+      ? [
+          {
+            path: "/team",
+            component: () => import("../features/team/TeamManagementPage.vue"),
+            meta: { title: "团队管理", teamManagement: true },
+          },
+          {
+            path: "/permissions",
+            component: () => import("../features/team/MyPermissionsPage.vue"),
+            meta: { title: "我的权限" },
+          },
+        ]
+      : []),
     {
       path: "/settings",
       component: () => import("../pages/SettingsPage.vue"),
@@ -92,11 +107,14 @@ export const router = createRouter({
 
 // 全局守卫：登录页外的所有路由都需要有效会话，未登录跳登录页并记住原路径
 router.beforeEach(async (to) => {
+  if (!canAccessProductRoute(to.path)) return { path: "/requirements" };
   const user = await ensureAuth();
   if (to.meta.public) {
     if (user) return { path: "/requirements" };
     return true;
   }
   if (!user) return { path: "/login", query: { redirect: to.fullPath } };
+  if (to.meta.teamManagement && !user.isAdmin && user.teamRole !== "team_admin")
+    return { path: "/permissions" };
   return true;
 });

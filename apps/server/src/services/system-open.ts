@@ -84,6 +84,8 @@ export function launchSystemOpen(
   path: string,
   options: { reveal?: boolean } = {},
 ): Promise<void> {
+  if (process.env.SUPERPM_MODE === "server")
+    return Promise.reject(new Error("服务器模式不支持打开服务器本机程序"));
   const { command, args, env, verbatim } = buildSystemOpenCommand(
     path,
     options,

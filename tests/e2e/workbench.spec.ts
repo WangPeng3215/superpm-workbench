@@ -43,7 +43,9 @@ test("inline CRUD inserts a child below its parent", async ({
   page.on("pageerror", (error) => errors.push(error.message));
   const name = `浏览器主需求-${Date.now()}`;
   await page.goto("/requirements");
-  await expect(page.getByText("本地服务已连接")).toBeVisible();
+  await expect(page.locator(".service-status")).toHaveText(
+    "团队完整版 · 服务已连接",
+  );
   const mainRow = await addRequirement(page, name);
   await mainRow.getByRole("button", { name: "子需求", exact: true }).click();
   const childName = `${name}-子项`;
@@ -962,7 +964,13 @@ test("settings shows version and update entry without contacting release source"
   await expect(panel).toBeVisible();
   await expect(panel.getByText(/当前版本 \d+\.\d+\.\d+/)).toBeVisible();
   await expect(panel.getByRole("button", { name: "检查更新" })).toBeVisible();
-  await expect(panel.getByText(/未检测到发布安装布局/)).toBeVisible();
+  await expect(panel.locator(".update-heading p")).toHaveText(
+    "从 GitHub Releases 检查正式版本；请先执行服务端备份，再停机替换部署包。",
+  );
+  await expect(panel.getByText(/MySQL 完整版请先执行服务端备份/)).toBeVisible();
+  await expect(panel.getByRole("button", { name: /下载并安装/ })).toHaveCount(
+    0,
+  );
   expect(errors).toEqual([]);
 });
 

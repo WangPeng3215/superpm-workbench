@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import type { UpdateCheckResult, UpdateStatus } from "@superpm/shared";
 import { ApiError, errorMessage } from "../../api/client";
+import { appProduct } from "../../product";
 import {
   checkUpdate,
   fetchUpdateStatus,
@@ -377,7 +378,11 @@ onBeforeUnmount(() => {
       <div>
         <h2>版本与更新</h2>
         <p class="muted">
-          从 GitHub Releases 检查正式版本；更新前自动备份数据库与工作区。
+          {{
+            appProduct.databaseEngine === "mysql"
+              ? "从 GitHub Releases 检查正式版本；请先执行服务端备份，再停机替换部署包。"
+              : "从 GitHub Releases 检查正式版本；更新前自动备份数据库与工作区。"
+          }}
         </p>
       </div>
       <el-tag effect="plain">当前版本 {{ currentVersion }}</el-tag>

@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "../db/database.js";
 import {
   createHash,
   createHmac,
@@ -108,20 +108,16 @@ const hash = (value: unknown) =>
 
 export class ProjectService {
   constructor(private readonly db: Database.Database) {}
-  list(input: unknown) {
+  async list(input: unknown) {
     const query = projectListSchema.parse(input);
-    const actor = currentActor(this.db);
+    const actor = await currentActor(this.db);
     const params: unknown[] = [];
     const filters = [
       query.view === "archived"
         ? "archived_at IS NOT NULL"
         : "archived_at IS NULL",
     ];
-    if (
-      !actor.isAdmin ||
-      query.view === "owned" ||
-      query.view === "participating"
-    ) {
+    {
       filters.push(
         "EXISTS (SELECT 1 FROM project_members m WHERE m.project_id=projects.id AND m.user_id=? AND m.status='active')",
       );
@@ -143,11 +139,11 @@ export class ProjectService {
     const direction = query.sortOrder === "asc" ? "ASC" : "DESC";
     const sort = query.sortBy === "projectNo" ? "id" : column;
     const total = (
-      this.db
+      (await this.db
         .prepare("SELECT count(*) AS n FROM projects WHERE " + where)
-        .get(...params) as { n: number }
+        .get(...params)) as { n: number }
     ).n;
-    const items = this.db
+    const items = (await this.db
       .prepare(
         "SELECT " +
           projection +
@@ -163,14 +159,14 @@ export class ProjectService {
         ...params,
         query.pageSize,
         (query.page - 1) * query.pageSize,
-      ) as Project[];
+      )) as Project[];
     return { items, total, page: query.page, pageSize: query.pageSize };
   }
-  get(id: number): ProjectDetail {
-    const { roles, project } = assertProjectAccess(this.db, id);
+  async get(id: number): Promise<Awaited<ProjectDetail>> {
+    const { roles, project } = await assertProjectAccess(this.db, id);
     return {
-      project: this.row(id),
-      members: this.members(id),
+      project: await this.row(id),
+      members: await this.members(id),
       capabilities: capabilitiesFor(
         roles,
         Boolean(project.archived_at) ||
@@ -178,14 +174,14 @@ export class ProjectService {
       ),
     };
   }
-  overview(id: number): ProjectOverview {
-    const access = assertProjectAccess(this.db, id, "read", true);
-    const project = this.row(id);
-    const requirementRows = this.db
+  async overview(id: number): Promise<Awaited<ProjectOverview>> {
+    const access = await assertProjectAccess(this.db, id, "read", true);
+    const project = await this.row(id);
+    const requirementRows = (await this.db
       .prepare(
         "SELECT id,status,parent_id AS parentId FROM requirements WHERE project_id=? AND deleted_at IS NULL",
       )
-      .all(id) as { id: number; status: string; parentId: number | null }[];
+      .all(id)) as { id: number; status: string; parentId: number | null }[];
     const requirementStatus: Record<string, number> = {};
     for (const row of requirementRows)
       requirementStatus[row.status] = (requirementStatus[row.status] ?? 0) + 1;
@@ -199,18 +195,18 @@ export class ProjectService {
         .filter((row) => !requirementIdsWithChildren.has(row.id))
         .map((row) => row.id),
     );
-    const taskRows = this.db
+    const taskRows = (await this.db
       .prepare(
         "SELECT id,title,status,due_date AS dueDate,assignee_user_id AS assigneeUserId,confirmer_user_id AS confirmerUserId FROM project_tasks WHERE project_id=?",
       )
-      .all(id) as {
-        id: number;
-        title: string;
-        status: string;
-        dueDate: string | null;
-        assigneeUserId: number;
-        confirmerUserId: number;
-      }[];
+      .all(id)) as {
+      id: number;
+      title: string;
+      status: string;
+      dueDate: string | null;
+      assigneeUserId: number;
+      confirmerUserId: number;
+    }[];
     const taskStatus: Record<string, number> = {};
     const today = businessDate(new Date());
     const overdueTasks = taskRows
@@ -223,19 +219,19 @@ export class ProjectService {
       .map((row) => row.id);
     for (const row of taskRows)
       taskStatus[row.status] = (taskStatus[row.status] ?? 0) + 1;
-    const deliveryRows = this.db
+    const deliveryRows = (await this.db
       .prepare(
         "SELECT id,name,status,version,planned_delivery_date AS plannedDate,acceptance_owner_user_id AS acceptanceOwnerUserId,current_scope_version_id AS currentScopeVersionId FROM deliveries WHERE project_id=? ORDER BY id",
       )
-      .all(id) as {
-        id: number;
-        name: string;
-        status: string;
-        version: number;
-        plannedDate: string | null;
-        acceptanceOwnerUserId: number | null;
-        currentScopeVersionId: number | null;
-      }[];
+      .all(id)) as {
+      id: number;
+      name: string;
+      status: string;
+      version: number;
+      plannedDate: string | null;
+      acceptanceOwnerUserId: number | null;
+      currentScopeVersionId: number | null;
+    }[];
     const deliveryStatus: Record<string, number> = {};
     for (const row of deliveryRows)
       deliveryStatus[row.status] = (deliveryStatus[row.status] ?? 0) + 1;
@@ -248,15 +244,22 @@ export class ProjectService {
     const activeDeliveries = deliveryRows.filter(
       (delivery) => delivery.status !== "cancelled",
     );
-    const scopeItems = activeDeliveries.flatMap((delivery) =>
-      delivery.currentScopeVersionId
-        ? (this.db
-            .prepare(
-              "SELECT ? AS deliveryId,scope_version_id AS scopeVersionId,requirement_id AS requirementId FROM delivery_scope_items WHERE scope_version_id=? ORDER BY id",
-            )
-            .all(delivery.id, delivery.currentScopeVersionId) as DeliveryScopeItemRow[])
-        : [],
-    );
+    const scopeItems = (
+      await Promise.all(
+        activeDeliveries.map(async (delivery) =>
+          delivery.currentScopeVersionId
+            ? ((await this.db
+                .prepare(
+                  "SELECT ? AS deliveryId,scope_version_id AS scopeVersionId,requirement_id AS requirementId FROM delivery_scope_items WHERE scope_version_id=? ORDER BY id",
+                )
+                .all(
+                  delivery.id,
+                  delivery.currentScopeVersionId,
+                )) as DeliveryScopeItemRow[])
+            : [],
+        ),
+      )
+    ).flat();
     const requirementById = new Map(
       requirementRows.map((row) => [row.id, row]),
     );
@@ -271,7 +274,8 @@ export class ProjectService {
     const confirmedDeliveryCount = activeDeliveries.filter(
       (delivery) => delivery.currentScopeVersionId !== null,
     ).length;
-    const unconfirmedDeliveries = activeDeliveries.length - confirmedDeliveryCount;
+    const unconfirmedDeliveries =
+      activeDeliveries.length - confirmedDeliveryCount;
     const scopeState: ProjectOverview["deliveryScope"]["state"] =
       currentScopeIds.size > 0
         ? "confirmed"
@@ -283,29 +287,38 @@ export class ProjectService {
     let failed: number | null = null;
     if (scopeState === "confirmed") {
       executionCompleted = [...currentScopeIds].filter(
-        (requirementId) => requirementById.get(requirementId)?.status === "completed",
+        (requirementId) =>
+          requirementById.get(requirementId)?.status === "completed",
       ).length;
       accepted = 0;
       failed = 0;
       for (const delivery of activeDeliveries) {
         if (!delivery.currentScopeVersionId) continue;
-        const round = this.db
+        const round = (await this.db
           .prepare(
             "SELECT id,status FROM delivery_acceptance_rounds WHERE delivery_id=? AND scope_version_id=? AND status IN ('passed','failed') ORDER BY round_no DESC LIMIT 1",
           )
-          .get(delivery.id, delivery.currentScopeVersionId) as
-          | { id: number; status: "passed" | "failed" }
-          | undefined;
+          .get(delivery.id, delivery.currentScopeVersionId)) as
+          { id: number; status: "passed" | "failed" } | undefined;
         if (!round) continue;
-        const results = this.db
+        const results = (await this.db
           .prepare(
             "SELECT scope_item_id AS scopeItemId,requirement_id AS requirementId,result FROM delivery_acceptance_items WHERE round_id=?",
           )
-          .all(round.id) as { scopeItemId: number; requirementId: number; result: "passed" | "failed" }[];
+          .all(round.id)) as {
+          scopeItemId: number;
+          requirementId: number;
+          result: "passed" | "failed";
+        }[];
         const effectiveItemIds = new Set(
-          scopeItems
-            .filter((item) => item.deliveryId === delivery.id && requirementById.has(item.requirementId) && leafRequirementIds.has(item.requirementId))
-            .map((item) => item.requirementId),
+          (
+            await scopeItems.filter(
+              (item) =>
+                item.deliveryId === delivery.id &&
+                requirementById.has(item.requirementId) &&
+                leafRequirementIds.has(item.requirementId),
+            )
+          ).map((item) => item.requirementId),
         );
         for (const result of results) {
           if (!effectiveItemIds.has(result.requirementId)) continue;
@@ -316,22 +329,24 @@ export class ProjectService {
     }
     const scopeTotal = scopeState === "confirmed" ? currentScopeIds.size : null;
     const executionPercent =
-      scopeTotal === null ? null : Math.round(((executionCompleted ?? 0) / scopeTotal) * 100);
+      scopeTotal === null
+        ? null
+        : Math.round(((executionCompleted ?? 0) / scopeTotal) * 100);
     const acceptancePercent =
-      scopeTotal === null ? null : Math.round(((accepted ?? 0) / scopeTotal) * 100);
-    const failedDeliveries = activeDeliveries
-      .filter((delivery) => {
-        if (!delivery.currentScopeVersionId) return false;
-        const round = this.db
-          .prepare(
-            "SELECT status FROM delivery_acceptance_rounds WHERE delivery_id=? AND scope_version_id=? AND status IN ('passed','failed') ORDER BY round_no DESC LIMIT 1",
-          )
-          .get(delivery.id, delivery.currentScopeVersionId) as
-          | { status: string }
-          | undefined;
-        return round?.status === "failed";
-      })
-      .map((delivery) => delivery.id);
+      scopeTotal === null
+        ? null
+        : Math.round(((accepted ?? 0) / scopeTotal) * 100);
+    const failedDeliveries: number[] = [];
+    for (const delivery of activeDeliveries) {
+      if (!delivery.currentScopeVersionId) continue;
+      const round = (await this.db
+        .prepare(
+          "SELECT status FROM delivery_acceptance_rounds WHERE delivery_id=? AND scope_version_id=? AND status IN ('passed','failed') ORDER BY round_no DESC LIMIT 1",
+        )
+        .get(delivery.id, delivery.currentScopeVersionId)) as
+        { status: string } | undefined;
+      if (round?.status === "failed") failedDeliveries.push(delivery.id);
+    }
     const overdueDeliveries = activeDeliveries
       .filter(
         (delivery) =>
@@ -392,15 +407,11 @@ export class ProjectService {
         delivery.status === "awaiting_acceptance" &&
         delivery.currentScopeVersionId !== null &&
         Boolean(
-          this.db
+          await this.db
             .prepare(
-              "SELECT 1 FROM delivery_acceptance_rounds WHERE delivery_id=? AND scope_version_id=? AND delivery_version=? AND status='pending' LIMIT 1",
+              "SELECT 1 FROM delivery_acceptance_rounds WHERE delivery_id=? AND scope_version_id=? AND status='pending' LIMIT 1",
             )
-            .get(
-              delivery.id,
-              delivery.currentScopeVersionId,
-              delivery.version,
-            ),
+            .get(delivery.id, delivery.currentScopeVersionId),
         )
       )
         myActions.push({
@@ -411,7 +422,10 @@ export class ProjectService {
           dueDate: delivery.plannedDate,
         });
     }
-    const riskByKey = new Map<string, ProjectOverview["risks"]["items"][number]>();
+    const riskByKey = new Map<
+      string,
+      ProjectOverview["risks"]["items"][number]
+    >();
     const addRisk = (
       kind: ProjectOverview["risks"]["items"][number]["kind"],
       entityId: number,
@@ -428,7 +442,12 @@ export class ProjectService {
     };
     for (const requirement of requirementRows)
       if (requirement.status === "blocked")
-        addRisk("requirement", requirement.id, "blocked", "阻塞需求 #" + requirement.id);
+        addRisk(
+          "requirement",
+          requirement.id,
+          "blocked",
+          "阻塞需求 #" + requirement.id,
+        );
     for (const task of taskRows) {
       if (task.status === "blocked")
         addRisk("task", task.id, "blocked", "阻塞任务 #" + task.id);
@@ -447,25 +466,34 @@ export class ProjectService {
       addDeliveryRisk(deliveryId, "failed_acceptance");
     for (const deliveryId of overdueDeliveries)
       addDeliveryRisk(deliveryId, "overdue");
-    const blockers = this.db.prepare(
-      "SELECT b.id,b.delivery_id AS deliveryId,b.impact,i.version AS issueVersion " +
-        "FROM delivery_blocking_issues b " +
-        "JOIN deliveries d ON d.id=b.delivery_id " +
-        "JOIN issues i ON i.id=b.issue_id " +
-        "WHERE d.project_id=? AND d.status<>'cancelled' AND b.resolved_at IS NULL " +
-        "AND i.is_deleted=0 AND i.status NOT IN ('resolved','wont_fix') " +
-        "AND NOT EXISTS (SELECT 1 FROM delivery_risk_acceptances a " +
-        "WHERE a.blocking_issue_id=b.id AND a.issue_version=i.version) ORDER BY b.id",
-    ).all(id) as { id: number; deliveryId: number; impact: string; issueVersion: number }[];
+    const blockers = (await this.db
+      .prepare(
+        "SELECT b.id,b.delivery_id AS deliveryId,b.impact,i.version AS issueVersion " +
+          "FROM delivery_blocking_issues b " +
+          "JOIN deliveries d ON d.id=b.delivery_id " +
+          "JOIN issues i ON i.id=b.issue_id " +
+          "WHERE d.project_id=? AND d.status<>'cancelled' AND b.resolved_at IS NULL " +
+          "AND i.is_deleted=0 AND i.status NOT IN ('resolved','wont_fix') " +
+          "AND NOT EXISTS (SELECT 1 FROM delivery_risk_acceptances a " +
+          "WHERE a.blocking_issue_id=b.id AND a.issue_version=i.version) ORDER BY b.id",
+      )
+      .all(id)) as {
+      id: number;
+      deliveryId: number;
+      impact: string;
+      issueVersion: number;
+    }[];
     for (const blocker of blockers)
       addDeliveryRisk(blocker.deliveryId, "blocking_issue");
     for (const delivery of activeDeliveries) {
       if (!delivery.currentScopeVersionId) continue;
-      const unresolvedFollowUp = this.db.prepare(
-        "SELECT 1 FROM delivery_scope_changes WHERE delivery_id=? AND scope_version_id=? " +
-          "AND change_type IN ('remove','postpone','waive') AND follow_up_delivery_id IS NULL " +
-          "AND (follow_up_owner_user_id IS NULL OR follow_up_date IS NULL) LIMIT 1",
-      ).get(delivery.id, delivery.currentScopeVersionId);
+      const unresolvedFollowUp = await this.db
+        .prepare(
+          "SELECT 1 FROM delivery_scope_changes WHERE delivery_id=? AND scope_version_id=? " +
+            "AND change_type IN ('remove','postpone','waive') AND follow_up_delivery_id IS NULL " +
+            "AND (follow_up_owner_user_id IS NULL OR follow_up_date IS NULL) LIMIT 1",
+        )
+        .get(delivery.id, delivery.currentScopeVersionId);
       if (unresolvedFollowUp) addDeliveryRisk(delivery.id, "scope_follow_up");
     }
     return {
@@ -512,68 +540,84 @@ export class ProjectService {
         overdueDeliveries,
       },
       myActions: { items: myActions },
-      recentEvents: this.events(id, {})
+      recentEvents: (await this.events(id, {}))
         .items as ProjectOverview["recentEvents"],
     };
   }
-  create(input: unknown, key?: string) {
+  async create(input: unknown, key?: string) {
     const data = projectCreateSchema.parse(input);
-    return this.command("project.create", null, data, key, "read", () => {
-      const actor = currentActor(this.db);
-      const now = new Date().toISOString();
-      const next = (
-        this.db
-          .prepare("SELECT coalesce(max(id),0)+1 AS n FROM projects")
-          .get() as { n: number }
-      ).n;
-      const number = "PRJ-" + String(next).padStart(4, "0");
-      const result = this.db
-        .prepare(
-          "INSERT INTO projects(project_no,name,goal,scope_summary,customer_name,customer_contact,planned_start_date,target_delivery_date,owner_user_id,product_owner_user_id,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        )
-        .run(
-          number,
-          data.name,
-          data.goal,
-          data.scopeSummary,
-          data.customerName,
-          data.customerContact,
-          data.plannedStartDate,
-          data.targetDeliveryDate,
-          actor.id,
-          actor.id,
-          actor.id,
-          now,
-          now,
-        );
-      const id = Number(result.lastInsertRowid);
-      this.db
-        .prepare(
-          "INSERT INTO project_members(project_id,user_id,joined_at) VALUES (?,?,?)",
-        )
-        .run(id, actor.id, now);
-      for (const role of ["owner", "product_owner"])
-        this.db
+    return await this.command(
+      "project.create",
+      null,
+      data,
+      key,
+      "read",
+      async () => {
+        const actor = await currentActor(this.db);
+        const now = new Date().toISOString();
+        await this.db
           .prepare(
-            "INSERT INTO project_member_roles(project_id,user_id,role) VALUES (?,?,?)",
+            "INSERT INTO app_sequences(name,value) VALUES ('projects',0) ON DUPLICATE KEY UPDATE name=name",
           )
-          .run(id, actor.id, role);
-      this.db
-        .prepare(
-          "INSERT INTO deliveries(project_id,name,is_default,created_by,created_at,updated_at) VALUES (?,'默认交付',1,?,?,?)",
-        )
-        .run(id, actor.id, now, now);
-      this.event(id, "project_created", { name: data.name });
-      return this.get(id);
-    });
+          .run();
+        const sequence = await this.db
+          .prepare(
+            "SELECT value FROM app_sequences WHERE name='projects' FOR UPDATE",
+          )
+          .get<{ value: number }>();
+        const next = sequence!.value + 1;
+        await this.db
+          .prepare("UPDATE app_sequences SET value=? WHERE name='projects'")
+          .run(next);
+        const number = "PRJ-" + String(next).padStart(4, "0");
+        const result = await this.db
+          .prepare(
+            "INSERT INTO projects(project_no,name,goal,scope_summary,customer_name,customer_contact,planned_start_date,target_delivery_date,owner_user_id,product_owner_user_id,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          )
+          .run(
+            number,
+            data.name,
+            data.goal,
+            data.scopeSummary,
+            data.customerName,
+            data.customerContact,
+            data.plannedStartDate,
+            data.targetDeliveryDate,
+            actor.id,
+            actor.id,
+            actor.id,
+            now,
+            now,
+          );
+        const id = Number(result.lastInsertRowid);
+        await this.db
+          .prepare(
+            "INSERT INTO project_members(project_id,user_id,joined_at) VALUES (?,?,?)",
+          )
+          .run(id, actor.id, now);
+        for (const role of ["owner", "product_owner"])
+          await this.db
+            .prepare(
+              "INSERT INTO project_member_roles(project_id,user_id,role) VALUES (?,?,?)",
+            )
+            .run(id, actor.id, role);
+        await this.db
+          .prepare(
+            "INSERT INTO deliveries(project_id,name,is_default,created_by,created_at,updated_at) VALUES (?,'默认交付',1,?,?,?)",
+          )
+          .run(id, actor.id, now, now);
+        await this.event(id, "project_created", { name: data.name });
+        return await this.get(id);
+      },
+    );
   }
-  update(id: number, input: unknown) {
+  async update(id: number, input: unknown) {
     const { expectedVersion, ...patch } = projectUpdateSchema.parse(
       versionedInput(input),
     );
-    return this.transaction(() => {
-      assertProjectAccess(this.db, id, "edit");
-      const current = this.get(id);
+    return await this.transaction(async () => {
+      await assertProjectAccess(this.db, id, "edit");
+      const current = await this.get(id);
       assertProjectVersion(current.project.version, expectedVersion, current);
       const merged = { ...current.project, ...patch };
       if (
@@ -586,27 +630,27 @@ export class ProjectService {
           "目标交付日不能早于计划开始日",
           400,
         );
-      this.patch(id, patch, expectedVersion);
-      this.event(id, "project_updated", { fields: Object.keys(patch) });
-      return this.get(id);
+      await this.patch(id, patch, expectedVersion);
+      await this.event(id, "project_updated", { fields: Object.keys(patch) });
+      return await this.get(id);
     });
   }
-  candidates(id: number, input: unknown) {
-    assertProjectAccess(this.db, id, "members");
+  async candidates(id: number, input: unknown) {
+    await assertProjectAccess(this.db, id, "members");
     const { q } = z
       .object({ q: z.string().trim().min(2).max(100) })
       .strict()
       .parse(input);
     const pattern = "%" + q.replace(/[!%_]/g, "!$&") + "%";
     return {
-      items: this.db
+      items: await this.db
         .prepare(
           "SELECT id,username,display_name AS displayName FROM users WHERE status='active' AND (username LIKE ? ESCAPE '!' OR display_name LIKE ? ESCAPE '!') ORDER BY username,id LIMIT 20",
         )
         .all(pattern, pattern),
     };
   }
-  writeMember(
+  async writeMember(
     id: number,
     input: unknown,
     expectedUserId?: number,
@@ -615,115 +659,117 @@ export class ProjectService {
     const data = projectMemberWriteSchema.parse(versionedInput(input));
     if (expectedUserId !== undefined && expectedUserId !== data.userId)
       throw new DomainError("VALIDATION_ERROR", "成员标识不一致", 400);
-    return this.command(
+    return await this.command(
       "project.member.write",
       id,
       data,
       key,
       "members",
-      () => {
-        const current = this.get(id);
+      async () => {
+        const current = await this.get(id);
         assertProjectVersion(
           current.project.version,
           data.expectedVersion,
           current,
         );
-        const user = this.db
+        const user = await this.db
           .prepare("SELECT id FROM users WHERE id=? AND status='active'")
           .get(data.userId);
         if (!user) throw new DomainError("CONFLICT", "请选择有效账号", 409);
-        const transferredTaskIds = this.assertCanRemoveResponsibilities(
+        const transferredTaskIds = await this.assertCanRemoveResponsibilities(
           current.project,
           data.userId,
           data.roles,
           data.taskTransfers ?? [],
         );
         const now = new Date().toISOString();
-        this.db
+        await this.db
           .prepare(
-            "INSERT INTO project_members(project_id,user_id,status,joined_at,removed_at) VALUES (?,?,'active',?,NULL) ON CONFLICT(project_id,user_id) DO UPDATE SET status='active',joined_at=excluded.joined_at,removed_at=NULL",
+            "INSERT INTO project_members(project_id,user_id,status,joined_at,removed_at) VALUES (?,?,'active',?,NULL) ON DUPLICATE KEY UPDATE status='active',joined_at=VALUES(joined_at),removed_at=NULL",
           )
           .run(id, data.userId, now);
-        this.db
+        await this.db
           .prepare(
             "DELETE FROM project_member_roles WHERE project_id=? AND user_id=?",
           )
           .run(id, data.userId);
         for (const role of data.roles)
-          this.db
+          await this.db
             .prepare(
               "INSERT INTO project_member_roles(project_id,user_id,role) VALUES (?,?,?)",
             )
             .run(id, data.userId, role);
-        this.patch(id, {}, data.expectedVersion);
-        this.event(id, "member_roles_updated", {
+        await this.patch(id, {}, data.expectedVersion);
+        await this.event(id, "member_roles_updated", {
           userId: data.userId,
           roles: data.roles,
           transferredTaskIds,
         });
-        return this.get(id);
+        return await this.get(id);
       },
     );
   }
-  removeMember(id: number, userId: number, input: unknown, key?: string) {
+  async removeMember(id: number, userId: number, input: unknown, key?: string) {
     const data = projectMemberRemoveSchema.parse(versionedInput(input));
-    return this.command(
+    return await this.command(
       "project.member.remove",
       id,
       { ...data, userId },
       key,
       "members",
-      () => {
-        const current = this.get(id);
+      async () => {
+        const current = await this.get(id);
         assertProjectVersion(
           current.project.version,
           data.expectedVersion,
           current,
         );
-        if (!this.members(id).some((m) => m.userId === userId))
+        if (!(await this.members(id)).some((m) => m.userId === userId))
           throw new DomainError("NOT_FOUND", "项目成员不存在", 404);
-        const transferredTaskIds = this.assertCanRemoveResponsibilities(
+        const transferredTaskIds = await this.assertCanRemoveResponsibilities(
           current.project,
           userId,
           [],
           data.taskTransfers ?? [],
         );
-        this.db
+        await this.db
           .prepare(
             "UPDATE project_members SET status='removed',removed_at=? WHERE project_id=? AND user_id=?",
           )
           .run(new Date().toISOString(), id, userId);
-        this.db
+        await this.db
           .prepare(
             "DELETE FROM project_member_roles WHERE project_id=? AND user_id=?",
           )
           .run(id, userId);
-        this.patch(id, {}, data.expectedVersion);
-        this.event(id, "member_removed", { userId, transferredTaskIds });
-        const actor = currentActor(this.db);
-        if (actor.id === userId && !actor.isAdmin)
+        await this.patch(id, {}, data.expectedVersion);
+        await this.event(id, "member_removed", { userId, transferredTaskIds });
+        const actor = await currentActor(this.db);
+        if (actor.id === userId)
           return {
-            project: this.row(id),
+            project: await this.row(id),
             members: [],
             capabilities: capabilitiesFor([]),
           };
-        return this.get(id);
+        return await this.get(id);
       },
     );
   }
-  leads(id: number, input: unknown) {
+  async leads(id: number, input: unknown) {
     const data = projectLeadsUpdateSchema.parse(versionedInput(input));
-    return this.transaction(() => {
-      assertProjectAccess(this.db, id, "members");
-      const current = this.get(id);
+    return await this.transaction(async () => {
+      await assertProjectAccess(this.db, id, "members");
+      const current = await this.get(id);
       assertProjectVersion(
         current.project.version,
         data.expectedVersion,
         current,
       );
       if (
-        !projectRolesFor(this.db, id, data.ownerUserId).includes("owner") ||
-        !projectRolesFor(this.db, id, data.productOwnerUserId).includes(
+        !(await projectRolesFor(this.db, id, data.ownerUserId)).includes(
+          "owner",
+        ) ||
+        !(await projectRolesFor(this.db, id, data.productOwnerUserId)).includes(
           "product_owner",
         )
       )
@@ -732,7 +778,7 @@ export class ProjectService {
           "主要负责人必须为具有对应角色的有效成员",
           409,
         );
-      this.patch(
+      await this.patch(
         id,
         {
           ownerUserId: data.ownerUserId,
@@ -740,23 +786,23 @@ export class ProjectService {
         },
         data.expectedVersion,
       );
-      this.event(id, "project_leads_updated", {
+      await this.event(id, "project_leads_updated", {
         ownerUserId: data.ownerUserId,
         productOwnerUserId: data.productOwnerUserId,
       });
-      return this.get(id);
+      return await this.get(id);
     });
   }
-  archive(id: number, input: unknown, key?: string) {
+  async archive(id: number, input: unknown, key?: string) {
     const data = projectArchiveSchema.parse(versionedInput(input));
-    return this.command(
+    return await this.command(
       "project.archive",
       id,
       data,
       key,
       "archive",
-      () => {
-        const current = this.get(id);
+      async () => {
+        const current = await this.get(id);
         assertProjectVersion(
           current.project.version,
           data.expectedVersion,
@@ -771,31 +817,31 @@ export class ProjectService {
             "只有已结项或已取消的项目可以归档",
             409,
           );
-        this.patch(
+        await this.patch(
           id,
           { archivedAt: data.archived ? new Date().toISOString() : null },
           data.expectedVersion,
         );
-        this.event(
+        await this.event(
           id,
           data.archived ? "project_archived" : "project_restored",
           {},
         );
-        return this.get(id);
+        return await this.get(id);
       },
       true,
     );
   }
-  lifecycle(id: number, input: unknown, key?: string) {
+  async lifecycle(id: number, input: unknown, key?: string) {
     const data = projectLifecycleSchema.parse(versionedInput(input));
-    return this.command(
+    return await this.command(
       "project.lifecycle",
       id,
       data,
       key,
       "lifecycle",
-      () => {
-        const current = this.get(id);
+      async () => {
+        const current = await this.get(id);
         const p = current.project;
         assertProjectVersion(p.version, data.expectedVersion, current);
         if (p.archivedAt)
@@ -832,36 +878,43 @@ export class ProjectService {
             "当前阶段不能执行该状态操作，验收与结项将在后续阶段开放",
             409,
           );
-        this.patch(id, { status, previousStatus: previous }, p.version);
-        this.event(id, "project_" + data.action, {
+        await this.patch(id, { status, previousStatus: previous }, p.version);
+        await this.event(id, "project_" + data.action, {
           reason: data.reason,
           fromStatus: p.status,
           toStatus: status,
         });
-        return this.get(id);
+        return await this.get(id);
       },
       data.action === "reopen",
     );
   }
-  sharePreview(id: number, input: unknown): SharePreview {
+  async sharePreview(
+    id: number,
+    input: unknown,
+  ): Promise<Awaited<SharePreview>> {
     const { rootRequirementId } = previewInput.parse(input);
-    const { actor, project } = assertProjectAccess(this.db, id, "requirements");
-    const tree = this.privateTree(rootRequirementId, actor.id);
+    const { actor, project } = await assertProjectAccess(
+      this.db,
+      id,
+      "requirements",
+    );
+    const tree = await this.privateTree(rootRequirementId, actor.id);
     const expires = Date.now() + 5 * 60_000;
-    const token = this.sign({
+    const token = await this.sign({
       actor: actor.id,
       project: id,
       projectVersion: project.version,
       root: rootRequirementId,
       tree: tree.map((r) => ({ id: r.id, version: r.version })),
-      fingerprint: this.resourceFingerprint(tree),
+      fingerprint: await this.resourceFingerprint(tree),
       expires,
     });
     const ids = tree.map((r) => r.id);
     const placeholders = ids.map(() => "?").join(",");
-    const count = (table: string, where = "") =>
+    const count = async (table: string, where = "") =>
       (
-        this.db
+        (await this.db
           .prepare(
             "SELECT count(*) AS n FROM " +
               table +
@@ -870,7 +923,7 @@ export class ProjectService {
               ")" +
               where,
           )
-          .get(...ids) as { n: number }
+          .get(...ids)) as { n: number }
       ).n;
     return {
       rootRequirementId,
@@ -882,31 +935,31 @@ export class ProjectService {
         name: r.name,
         version: r.version,
       })),
-      issueCount: count("issues", " AND is_deleted=0"),
+      issueCount: await count("issues", " AND is_deleted=0"),
       artifactCount:
-        count("artifact_nodes") +
-        count("artifact_links") +
-        count("requirement_files", " AND is_deleted=0"),
+        (await count("artifact_nodes")) +
+        (await count("artifact_links")) +
+        (await count("requirement_files", " AND is_deleted=0")),
       expiresAt: new Date(expires).toISOString(),
     };
   }
-  share(id: number, input: unknown, key?: string) {
+  async share(id: number, input: unknown, key?: string) {
     const data = requirementShareSchema.parse(versionedInput(input));
-    return this.command(
+    return await this.command(
       "project.requirements.share",
       id,
       data,
       key,
       "requirements",
-      () => {
-        const current = this.get(id);
+      async () => {
+        const current = await this.get(id);
         assertProjectVersion(
           current.project.version,
           data.expectedVersion,
           current,
         );
-        const actor = currentActor(this.db);
-        const token = this.verify(data.token);
+        const actor = await currentActor(this.db);
+        const token = await this.verify(data.token);
         if (
           token.actor !== actor.id ||
           token.project !== id ||
@@ -923,11 +976,11 @@ export class ProjectService {
             "项目或成员已改变，请重新预览",
             409,
           );
-        const tree = this.privateTree(token.root, actor.id);
+        const tree = await this.privateTree(token.root, actor.id);
         if (
           hash(tree.map((r) => ({ id: r.id, version: r.version }))) !==
             hash(token.tree) ||
-          this.resourceFingerprint(tree) !== token.fingerprint
+          (await this.resourceFingerprint(tree)) !== token.fingerprint
         )
           throw new DomainError(
             "PREVIEW_STALE",
@@ -940,7 +993,7 @@ export class ProjectService {
         for (const userId of [assignee, developer])
           if (
             userId !== null &&
-            !projectRolesFor(this.db, id, userId).some(
+            !(await projectRolesFor(this.db, id, userId)).some(
               (role) => role !== "viewer",
             )
           )
@@ -951,7 +1004,7 @@ export class ProjectService {
             );
         const now = new Date().toISOString();
         for (const requirement of tree) {
-          const changed = this.db
+          const changed = await this.db
             .prepare(
               "UPDATE requirements SET project_id=?,assignee_user_id=?,developer_user_id=?,version=version+1,updated_at=? WHERE id=? AND version=? AND project_id IS NULL AND user_id=?",
             )
@@ -970,7 +1023,7 @@ export class ProjectService {
               "需求已改变，请重新预览",
               409,
             );
-          this.db
+          await this.db
             .prepare(
               "INSERT INTO requirement_audit(requirement_id,action,payload,created_at,user_id,actor_user_id) VALUES (?,?,?,?,?,?)",
             )
@@ -983,28 +1036,28 @@ export class ProjectService {
               actor.id,
             );
         }
-        this.patch(id, {}, data.expectedVersion);
-        this.event(id, "requirements_shared", {
+        await this.patch(id, {}, data.expectedVersion);
+        await this.event(id, "requirements_shared", {
           rootRequirementId: token.root,
           requirementIds: tree.map((r) => r.id),
         });
-        return this.get(id);
+        return await this.get(id);
       },
     );
   }
-  events(id: number, input: unknown) {
-    assertProjectAccess(this.db, id);
+  async events(id: number, input: unknown) {
+    await assertProjectAccess(this.db, id);
     const query = z
       .object({ cursor: z.coerce.number().int().positive().optional() })
       .strict()
       .parse(input);
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         "SELECT id,action,actor_name_snapshot AS actorNameSnapshot,payload,created_at AS createdAt FROM project_events WHERE project_id=?" +
           (query.cursor ? " AND id < ?" : "") +
           " ORDER BY id DESC LIMIT 31",
       )
-      .all(id, ...(query.cursor ? [query.cursor] : [])) as {
+      .all(id, ...(query.cursor ? [query.cursor] : []))) as {
       id: number;
       action: string;
       actorNameSnapshot: string;
@@ -1019,26 +1072,30 @@ export class ProjectService {
       nextCursor: hasMore ? String(page[page.length - 1].id) : null,
     };
   }
-  private row(id: number) {
-    return this.db
+  private async row(id: number) {
+    return (await this.db
       .prepare("SELECT " + projection + " FROM projects WHERE id=?")
-      .get(id) as Project;
+      .get(id)) as Project;
   }
-  private members(id: number): ProjectMember[] {
-    const rows = this.db
+  private async members(id: number): Promise<Awaited<ProjectMember[]>> {
+    const rows = (await this.db
       .prepare(
         "SELECT m.project_id AS projectId,m.user_id AS userId,u.username,u.display_name AS displayName,m.status,u.status AS accountStatus,m.joined_at AS joinedAt,m.removed_at AS removedAt,group_concat(r.role) AS roles FROM project_members m JOIN users u ON u.id=m.user_id LEFT JOIN project_member_roles r ON r.project_id=m.project_id AND r.user_id=m.user_id WHERE m.project_id=? AND m.status='active' GROUP BY m.project_id,m.user_id ORDER BY m.joined_at,m.user_id",
       )
-      .all(id) as (Omit<ProjectMember, "roles"> & { roles: string | null })[];
+      .all(id)) as (Omit<ProjectMember, "roles"> & { roles: string | null })[];
     return rows.map((r) => ({
       ...r,
       roles: (r.roles?.split(",") ?? []) as ProjectRole[],
     }));
   }
-  private patch(id: number, patch: Record<string, unknown>, expected: number) {
+  private async patch(
+    id: number,
+    patch: Record<string, unknown>,
+    expected: number,
+  ) {
     const entries = Object.entries(patch);
     const set = entries.map(([key]) => projectColumns[key] + "=?");
-    const result = this.db
+    const result = await this.db
       .prepare(
         "UPDATE projects SET " +
           [...set, "version=version+1", "updated_at=?"].join(",") +
@@ -1055,12 +1112,12 @@ export class ProjectService {
         "VERSION_CONFLICT",
         "项目已更新，请刷新后重试",
         409,
-        { current: this.get(id) },
+        { current: await this.get(id) },
       );
   }
-  private event(id: number, action: string, payload: unknown) {
-    const actor = currentActor(this.db);
-    this.db
+  private async event(id: number, action: string, payload: unknown) {
+    const actor = await currentActor(this.db);
+    await this.db
       .prepare(
         "INSERT INTO project_events(project_id,action,actor_user_id,actor_name_snapshot,payload,created_at) VALUES (?,?,?,?,?,?)",
       )
@@ -1073,14 +1130,14 @@ export class ProjectService {
         new Date().toISOString(),
       );
   }
-  private assertCanRemoveResponsibilities(
+  private async assertCanRemoveResponsibilities(
     p: Project,
     userId: number,
     roles: ProjectRole[],
     taskTransfers: ProjectTaskResponsibilityTransfer[],
   ) {
     const obligations: { type: string; id: number }[] = [];
-    const transferredTaskIds = this.transferProjectTaskResponsibilities(
+    const transferredTaskIds = await this.transferProjectTaskResponsibilities(
       p.id,
       userId,
       roles,
@@ -1091,21 +1148,32 @@ export class ProjectService {
     if (p.productOwnerUserId === userId && !roles.includes("product_owner"))
       obligations.push({ type: "project_product_owner", id: p.id });
     if (!roles.includes("owner")) {
-      const currentRoles = projectRolesFor(this.db, p.id, userId);
-      const owners = this.db
+      const currentRoles = await projectRolesFor(this.db, p.id, userId);
+      const owners = (await this.db
         .prepare(
           "SELECT count(*) AS n FROM project_member_roles r JOIN project_members m ON m.project_id=r.project_id AND m.user_id=r.user_id JOIN users u ON u.id=m.user_id WHERE r.project_id=? AND r.role='owner' AND m.status='active' AND u.status='active'",
         )
-        .get(p.id) as { n: number };
+        .get(p.id)) as { n: number };
       if (currentRoles.includes("owner") && owners.n <= 1)
         obligations.push({ type: "last_owner", id: p.id });
     }
     if (!roles.some((role) => role !== "viewer")) {
-      const requirements = this.db
+      const deliveries = await this.db
+        .prepare(
+          "SELECT id FROM deliveries WHERE project_id=? AND acceptance_owner_user_id=? AND status IN ('planning','active','awaiting_acceptance')",
+        )
+        .all<{ id: number }>(p.id, userId);
+      for (const delivery of deliveries) {
+        obligations.push({
+          type: "delivery_acceptance_owner",
+          id: delivery.id,
+        });
+      }
+      const requirements = (await this.db
         .prepare(
           "SELECT id,assignee_user_id,developer_user_id FROM requirements WHERE project_id=? AND deleted_at IS NULL AND status NOT IN ('completed','cancelled') AND (assignee_user_id=? OR developer_user_id=?)",
         )
-        .all(p.id, userId, userId) as {
+        .all(p.id, userId, userId)) as {
         id: number;
         assignee_user_id: number | null;
         developer_user_id: number | null;
@@ -1120,25 +1188,25 @@ export class ProjectService {
     if (obligations.length)
       throw new DomainError(
         "RESPONSIBILITY_TRANSFER_REQUIRED",
-        "请先移交负责人或未完成需求责任，再移除成员或角色",
+        "请先移交项目、需求、任务或交付验收责任，再移除成员或角色",
         409,
         { obligations },
       );
     return transferredTaskIds;
   }
-  private transferProjectTaskResponsibilities(
+  private async transferProjectTaskResponsibilities(
     projectId: number,
     userId: number,
     roles: ProjectRole[],
     transfers: ProjectTaskResponsibilityTransfer[],
-  ): number[] {
+  ): Promise<Awaited<number[]>> {
     const losesTaskCapability = !roles.some((role) => role !== "viewer");
     const tasks = losesTaskCapability
-      ? (this.db
+      ? ((await this.db
           .prepare(
             "SELECT id,version,assignee_user_id,confirmer_user_id FROM project_tasks WHERE project_id=? AND status NOT IN ('completed','cancelled') AND (assignee_user_id=? OR confirmer_user_id=?) ORDER BY id",
           )
-          .all(projectId, userId, userId) as {
+          .all(projectId, userId, userId)) as {
           id: number;
           version: number;
           assignee_user_id: number;
@@ -1181,7 +1249,7 @@ export class ProjectService {
         { obligations: requiredObligations, unexpectedTaskIds },
       );
 
-    const actor = currentActor(this.db);
+    const actor = await currentActor(this.db);
     const now = new Date().toISOString();
     const pendingUpdates: {
       task: (typeof tasks)[number];
@@ -1212,7 +1280,7 @@ export class ProjectService {
             409,
             { taskId: task.id, responsibility: "assignee" },
           );
-        this.assertTaskResponsibilityTarget(
+        await this.assertTaskResponsibilityTarget(
           projectId,
           transfer.assigneeUserId,
           "assignee",
@@ -1245,7 +1313,7 @@ export class ProjectService {
             409,
             { taskId: task.id, responsibility: "confirmer" },
           );
-        this.assertTaskResponsibilityTarget(
+        await this.assertTaskResponsibilityTarget(
           projectId,
           transfer.confirmerUserId,
           "confirmer",
@@ -1272,7 +1340,7 @@ export class ProjectService {
         assigneeUserId: "assignee_user_id",
         confirmerUserId: "confirmer_user_id",
       };
-      const result = this.db
+      const result = await this.db
         .prepare(
           "UPDATE project_tasks SET " +
             [
@@ -1296,7 +1364,7 @@ export class ProjectService {
           409,
           { taskId: task.id },
         );
-      this.db
+      await this.db
         .prepare(
           "INSERT INTO project_task_actions(task_id,action,actor_user_id,actor_name_snapshot,reason,payload_json,created_at) VALUES (?, 'edit', ?, ?, '', ?, ?)",
         )
@@ -1310,13 +1378,13 @@ export class ProjectService {
     }
     return tasks.map((task) => task.id);
   }
-  private assertTaskResponsibilityTarget(
+  private async assertTaskResponsibilityTarget(
     projectId: number,
     userId: number,
     responsibility: "assignee" | "confirmer",
     taskId: number,
   ) {
-    const roles = projectRolesFor(this.db, projectId, userId);
+    const roles = await projectRolesFor(this.db, projectId, userId);
     const capable =
       responsibility === "assignee"
         ? roles.some((role) =>
@@ -1335,24 +1403,27 @@ export class ProjectService {
         { taskId, responsibility, userId },
       );
   }
-  private privateTree(rootId: number, userId: number): TreeRow[] {
-    const root = this.db
+  private async privateTree(
+    rootId: number,
+    userId: number,
+  ): Promise<Awaited<TreeRow[]>> {
+    const root = (await this.db
       .prepare(
         "SELECT id,requirement_no,name,version,user_id,project_id,parent_id FROM requirements WHERE id=? AND deleted_at IS NULL",
       )
-      .get(rootId) as TreeRow | undefined;
+      .get(rootId)) as TreeRow | undefined;
     if (!root || root.user_id !== userId)
       throw new DomainError("NOT_FOUND", "私人需求不存在", 404);
     if (root.parent_id !== null || root.project_id !== null)
       throw new DomainError("CONFLICT", "请从未关联项目的主需求发起共享", 409);
-    const children = this.db
+    const children = (await this.db
       .prepare(
         "SELECT id,requirement_no,name,version,user_id,project_id,parent_id FROM requirements WHERE parent_id=? AND deleted_at IS NULL ORDER BY id",
       )
-      .all(rootId) as TreeRow[];
+      .all(rootId)) as TreeRow[];
     const tree = [root, ...children];
     if (children.length) {
-      const deeper = this.db
+      const deeper = await this.db
         .prepare(
           "SELECT 1 FROM requirements WHERE parent_id IN (" +
             children.map(() => "?").join(",") +
@@ -1374,44 +1445,48 @@ export class ProjectService {
       );
     return tree;
   }
-  private resourceFingerprint(tree: TreeRow[]) {
+  private async resourceFingerprint(tree: TreeRow[]) {
     const ids = tree.map((r) => r.id);
     const marks = ids.map(() => "?").join(",");
     return hash(
-      ["issues", "artifact_nodes", "artifact_links", "requirement_files"].map(
-        (table) =>
-          this.db
-            .prepare(
-              "SELECT id,version FROM " +
-                table +
-                " WHERE requirement_id IN (" +
-                marks +
-                ") ORDER BY id",
-            )
-            .all(...ids),
+      await Promise.all(
+        ["issues", "artifact_nodes", "artifact_links", "requirement_files"].map(
+          async (table) =>
+            await this.db
+              .prepare(
+                "SELECT id,version FROM " +
+                  table +
+                  " WHERE requirement_id IN (" +
+                  marks +
+                  ") ORDER BY id",
+              )
+              .all(...ids),
+        ),
       ),
     );
   }
-  private secret() {
+  private async secret() {
     return (
-      this.db
-        .prepare("SELECT value FROM app_meta WHERE key='auth_secret'")
-        .get() as { value: string }
+      (await this.db
+        .prepare("SELECT value FROM app_meta WHERE `key`='auth_secret'")
+        .get()) as { value: string }
     ).value;
   }
-  private sign(value: PreviewToken) {
+  private async sign(value: PreviewToken) {
     const payload = Buffer.from(JSON.stringify(value)).toString("base64url");
     return (
       payload +
       "." +
-      createHmac("sha256", this.secret()).update(payload).digest("base64url")
+      createHmac("sha256", await this.secret())
+        .update(payload)
+        .digest("base64url")
     );
   }
-  private verify(token: string): PreviewToken {
+  private async verify(token: string): Promise<Awaited<PreviewToken>> {
     try {
       const [payload, signature, ...extra] = token.split(".");
       if (!payload || !signature || extra.length) throw new Error();
-      const expected = createHmac("sha256", this.secret())
+      const expected = createHmac("sha256", await this.secret())
         .update(payload)
         .digest();
       const given = Buffer.from(signature, "base64url");
@@ -1437,44 +1512,44 @@ export class ProjectService {
       );
     }
   }
-  private command(
+  private async command(
     command: string,
     projectId: number | null,
     input: unknown,
     key: string | undefined,
     action: ProjectAction,
-    fn: () => ProjectDetail,
+    fn: () => ProjectDetail | Promise<ProjectDetail>,
     allowReadonly = false,
-  ): ProjectDetail {
-    return this.transaction(() => {
-      const actor = currentActor(this.db);
+  ): Promise<Awaited<ProjectDetail>> {
+    return await this.transaction(async () => {
+      const actor = await currentActor(this.db);
       if (projectId !== null)
-        assertProjectAccess(this.db, projectId, action, true);
+        await assertProjectAccess(this.db, projectId, action, true);
       const normalizedKey = key ?? randomUUID();
       if (!normalizedKey.trim() || normalizedKey.length > 200)
         throw new DomainError("VALIDATION_ERROR", "幂等键格式不正确", 400);
       const requestHash = hash({ projectId, input });
-      const existing = this.db
+      const existing = (await this.db
         .prepare(
           "SELECT project_id,request_hash,response FROM project_commands WHERE actor_user_id=? AND command=? AND idempotency_key=?",
         )
-        .get(actor.id, command, normalizedKey) as
+        .get(actor.id, command, normalizedKey)) as
         | { project_id: number | null; request_hash: string; response: string }
         | undefined;
       if (existing) {
         if (existing.project_id !== null)
-          assertProjectAccess(this.db, existing.project_id);
+          await assertProjectAccess(this.db, existing.project_id);
         if (existing.request_hash !== requestHash)
           throw new DomainError(
             "IDEMPOTENCY_CONFLICT",
             "同一幂等键不能用于不同请求",
             409,
           );
-        return this.get(existing.project_id!);
+        return await this.get(existing.project_id!);
       }
       if (projectId !== null)
-        assertProjectAccess(this.db, projectId, action, allowReadonly);
-      const slot = this.db
+        await assertProjectAccess(this.db, projectId, action, allowReadonly);
+      const slot = await this.db
         .prepare(
           "INSERT INTO project_commands(project_id,actor_user_id,command,idempotency_key,request_hash,created_at) VALUES (?,?,?,?,?,?)",
         )
@@ -1486,8 +1561,8 @@ export class ProjectService {
           requestHash,
           new Date().toISOString(),
         );
-      const result = fn();
-      this.db
+      const result = await fn();
+      await this.db
         .prepare(
           "UPDATE project_commands SET project_id=?,response=? WHERE id=?",
         )
@@ -1499,7 +1574,7 @@ export class ProjectService {
       return result;
     });
   }
-  private transaction<T>(fn: () => T): T {
-    return this.db.transaction(fn).immediate();
+  private async transaction<T>(fn: () => T | Promise<T>): Promise<Awaited<T>> {
+    return await this.db.transaction(fn).immediate();
   }
 }

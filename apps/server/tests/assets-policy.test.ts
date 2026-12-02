@@ -1,9 +1,9 @@
+import { describe } from "./mysql-legacy-helper.js";
 import {
   afterAll,
   afterEach,
   beforeAll,
   beforeEach,
-  describe,
   expect,
   it,
   vi,
@@ -22,7 +22,7 @@ import { authedInject } from "./auth-helper";
 let createApp!: (typeof import("../src/app"))["createApp"];
 beforeAll(async () => {
   vi.stubEnv("SUPERPM_ALLOW_SYSTEM_OPEN", "0");
-  ({ createApp } = await import("../src/app"));
+  ({ createApp } = await import("./mysql-legacy-helper.js"));
 });
 afterAll(() => vi.unstubAllEnvs());
 

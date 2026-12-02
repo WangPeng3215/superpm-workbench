@@ -1,10 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  describe,
+  openTestDatabase,
+  createApp,
+} from "./mysql-legacy-helper.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import type Database from "../src/db/database.js";
 import type { FastifyInstance } from "fastify";
-import { createApp } from "../src/app";
 
 describe("项目与需求协作（普通账号）", () => {
   let app: FastifyInstance;
@@ -55,6 +59,35 @@ describe("项目与需求协作（普通账号）", () => {
     });
     expect(r.statusCode, r.body).toBe(200);
     return r.json().project;
+  }
+  async function transferResponsibilities(
+    project: any,
+    from: typeof a,
+    to: typeof a,
+  ) {
+    const login = await app.inject({
+      method: "POST",
+      url: "/api/auth/login",
+      payload: { username: "admin", password: "admin123" },
+    });
+    expect(login.statusCode, login.body).toBe(200);
+    const admin = {
+      id: 0,
+      cookie: login.cookies.map((x) => `${x.name}=${x.value}`).join("; "),
+    };
+    const handoff = await as(
+      admin,
+      "POST",
+      `/api/team/projects/${project.id}/transfer-responsibilities`,
+      {
+        fromUserId: from.id,
+        toUserId: to.id,
+        expectedVersion: project.version,
+        reason: "移交退出成员的项目责任",
+      },
+    );
+    expect(handoff.statusCode, handoff.body).toBe(200);
+    return handoff.json();
   }
   beforeEach(async () => {
     directory = mkdtempSync(join(tmpdir(), "superpm-projects-"));
@@ -331,11 +364,36 @@ describe("项目与需求协作（普通账号）", () => {
         })
       ).statusCode,
     ).toBe(200);
-    const removed = await as(
+    const deliveryBlocked = await as(
       b,
       "DELETE",
       `/api/projects/${p.id}/members/${a.id}`,
       { expectedVersion: p.version },
+    );
+    expect(deliveryBlocked.statusCode, deliveryBlocked.body).toBe(409);
+    expect(deliveryBlocked.json().error).toMatchObject({
+      code: "RESPONSIBILITY_TRANSFER_REQUIRED",
+      details: {
+        obligations: [
+          { type: "delivery_acceptance_owner", id: expect.any(Number) },
+        ],
+      },
+    });
+    const handoff = await transferResponsibilities(p, a, b);
+    expect(handoff.transferred).toEqual([
+      { type: "project_owner", id: p.id, version: p.version },
+      { type: "project_product_owner", id: p.id, version: p.version },
+      {
+        type: "delivery_acceptance_owner",
+        id: deliveryBlocked.json().error.details.obligations[0].id,
+        version: 1,
+      },
+    ]);
+    const removed = await as(
+      b,
+      "DELETE",
+      `/api/projects/${p.id}/members/${a.id}`,
+      { expectedVersion: handoff.version },
     );
     expect(removed.statusCode, removed.body).toBe(200);
     expect((await as(a, "GET", `/api/requirements/${req.id}`)).statusCode).toBe(
@@ -651,9 +709,9 @@ describe("项目与需求协作（普通账号）", () => {
     };
     const first = await createTask("审计成功前一项");
     const second = await createTask("审计失败项");
-    const inspection = new Database(join(directory, "test.sqlite"));
-    inspection.exec(
-      `CREATE TRIGGER reject_task_transfer_audit BEFORE INSERT ON project_task_actions WHEN NEW.task_id=${second.id} AND NEW.action='edit' BEGIN SELECT RAISE(ABORT, 'forced transfer audit failure'); END`,
+    const inspection = await openTestDatabase(join(directory, "test.sqlite"));
+    await inspection.exec(
+      `CREATE TRIGGER reject_task_transfer_audit BEFORE INSERT ON project_task_actions FOR EACH ROW BEGIN IF NEW.task_id=${second.id} AND NEW.action='edit' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='forced transfer audit failure'; END IF; END`,
     );
     try {
       const response = await as(
@@ -697,8 +755,8 @@ describe("项目与需求协作（普通账号）", () => {
         expect(after.json().actions).toHaveLength(1);
       }
     } finally {
-      inspection.exec("DROP TRIGGER reject_task_transfer_audit");
-      inspection.close();
+      await inspection.exec("DROP TRIGGER reject_task_transfer_audit");
+      await inspection.close();
     }
   });
 
@@ -847,7 +905,7 @@ describe("项目与需求协作（普通账号）", () => {
     };
     const p = first.json().project;
     expect((await as(admin, "GET", `/api/projects/${p.id}`)).statusCode).toBe(
-      200,
+      404,
     );
     expect(
       (
@@ -856,7 +914,7 @@ describe("项目与需求协作（普通账号）", () => {
           expectedVersion: p.version,
         })
       ).statusCode,
-    ).toBe(403);
+    ).toBe(404);
   });
   it("私人会议和今日安排可引用共享需求，但仍为本人私有，退出后摘要立即不可用", async () => {
     let p = (await createProject()).project;
@@ -1058,10 +1116,11 @@ describe("项目与需求协作（普通账号）", () => {
         expectedVersion: p.version,
       })
     ).json().project;
+    const handoff = await transferResponsibilities(p, a, b);
     expect(
       (
         await as(b, "DELETE", `/api/projects/${p.id}/members/${a.id}`, {
-          expectedVersion: p.version,
+          expectedVersion: handoff.version,
         })
       ).statusCode,
     ).toBe(200);

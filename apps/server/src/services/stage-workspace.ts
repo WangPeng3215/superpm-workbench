@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "../db/database.js";
 import { z } from "zod";
 import { assertRequirementAccess } from "./requirement-access.js";
 import { assertResourceVersion } from "./requirement-files.js";
@@ -26,13 +26,13 @@ export class StageWorkspaceService {
     this.directories =
       directories ?? new RequirementDirectoryResolver(db, root);
   }
-  get(id: number): StageWorkspace {
-    this.requirements.get(id);
-    const row = this.db
+  async get(id: number): Promise<Awaited<StageWorkspace>> {
+    await this.requirements.get(id);
+    const row = (await this.db
       .prepare(
         "SELECT content, version FROM requirement_workspaces WHERE requirement_id=?",
       )
-      .get(id) as { content: string; version: number } | undefined;
+      .get(id)) as { content: string; version: number } | undefined;
     return row
       ? { ...JSON.parse(row.content), version: row.version }
       : {
@@ -44,32 +44,33 @@ export class StageWorkspaceService {
           testing: [],
         };
   }
-  private directory(
+  private async directory(
     id: number,
     folder: string,
     action: "edit" | "artifact_write" = "edit",
   ) {
     // 需求根目录统一解析（可读目录名 + 越界/符号链接防护）
-    return this.directories.resolve(id, folder, true, action);
+    return await this.directories.resolve(id, folder, true, action);
   }
-  save(id: number, input: unknown) {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, id, "edit");
+  async save(id: number, input: unknown) {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, id, "edit");
         const data = stageWorkspaceSchema
           .extend({
             expectedVersion: z.number().int().nonnegative().optional(),
           })
           .parse(input);
-        return this.db
-          .transaction(() => {
-            const current = this.get(id);
-            assertResourceVersion(
+        return await this.db
+          .transaction(async () => {
+            const current = await this.get(id);
+            await assertResourceVersion(
               this.db,
               id,
               current.version,
               data.expectedVersion ??
-                (assertRequirementAccess(this.db, id).project_id === null
+                ((await assertRequirementAccess(this.db, id)).project_id ===
+                null
                   ? data.version
                   : undefined),
               current,
@@ -80,7 +81,7 @@ export class StageWorkspaceService {
                 "记录已被其他页面修改，请重新打开详情后编辑",
                 409,
               );
-            const directory = this.directory(id, "analysis");
+            const directory = await this.directory(id, "analysis");
             for (const [name, content] of [
               ["analysis.md", data.analysis.analysisText],
               ["prd.md", data.analysis.prdText],
@@ -91,9 +92,9 @@ export class StageWorkspaceService {
               writeFileSync(path, content, "utf8");
             }
             const result = { ...data, version: current.version + 1 };
-            this.db
+            await this.db
               .prepare(
-                "INSERT INTO requirement_workspaces(requirement_id, content, version, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(requirement_id) DO UPDATE SET content=excluded.content, version=excluded.version, updated_at=excluded.updated_at",
+                "INSERT INTO requirement_workspaces(requirement_id, content, version, updated_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE content=VALUES(content), version=VALUES(version), updated_at=VALUES(updated_at)",
               )
               .run(
                 id,
@@ -107,11 +108,11 @@ export class StageWorkspaceService {
       })
       .immediate();
   }
-  upload(id: number, input: { data: string; mime: string }) {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, id, "artifact_write");
-        this.requirements.get(id);
+  async upload(id: number, input: { data: string; mime: string }) {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, id, "artifact_write");
+        await this.requirements.get(id);
         const buffer = Buffer.from(input.data, "base64");
         if (!buffer.length || buffer.length > 5 * 1024 * 1024)
           throw new DomainError(
@@ -145,7 +146,7 @@ export class StageWorkspaceService {
           );
         const filename = `${randomUUID()}.${extension}`;
         writeFileSync(
-          join(this.directory(id, "images", "artifact_write"), filename),
+          join(await this.directory(id, "images", "artifact_write"), filename),
           buffer,
           {
             flag: "wx",
@@ -155,11 +156,14 @@ export class StageWorkspaceService {
       })
       .immediate();
   }
-  image(id: number, filename: string) {
-    this.requirements.get(id);
+  async image(id: number, filename: string) {
+    await this.requirements.get(id);
     if (!/^[a-f0-9-]{36}\.(png|jpg|gif|webp)$/.test(filename))
       throw new DomainError("NOT_FOUND", "图片不存在", 404);
-    const path = this.directories.resolveReadOnly(id, "images/" + filename);
+    const path = await this.directories.resolveReadOnly(
+      id,
+      "images/" + filename,
+    );
     if (!existsSync(path) || lstatSync(path).isSymbolicLink())
       throw new DomainError("NOT_FOUND", "图片不存在", 404);
     return {

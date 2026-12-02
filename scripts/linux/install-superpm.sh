@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# superPM 在 Ubuntu / Debian 上的安装与升级脚本（幂等：重复执行即升级）
-#
-# 用法：
-#   sudo bash install-superpm.sh            # 安装或升级
-#   sudo PORT=8080 bash install-superpm.sh  # 换端口
-#
-# 可用环境变量：APP_DIR DATA_DIR SVC_USER REPO BRANCH ENV_FILE PORT
+# 历史 SQLite 版本的 Ubuntu / Debian 安装脚本，仅保留实现供参考。
+# 当前源码使用 MySQL；禁止借此入口拉取 main 并替换已有 SQLite 服务。
 set -euo pipefail
 
+# 必须在账号、文件、源码和服务操作之前退出。历史实现不可执行。
+printf '%s\n' '此历史安装入口不支持当前 MySQL 团队服务器，已停止且未执行安装或升级。请按 docs/deploy-server.md 配置独立数据库与数据根。' >&2
+exit 1
+
+# 以下仅为历史 SQLite 安装实现参考。
 APP_DIR=${APP_DIR:-/opt/superpm}
 DATA_DIR=${DATA_DIR:-/var/lib/superpm}
 SVC_USER=${SVC_USER:-superpm}

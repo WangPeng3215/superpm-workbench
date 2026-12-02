@@ -1,8 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  describe,
+  openTestDatabase,
+  createApp,
+} from "./mysql-legacy-helper.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import type Database from "../src/db/database.js";
 import type { FastifyInstance } from "fastify";
 import type {
   Meeting,
@@ -10,7 +15,7 @@ import type {
   Requirement,
   RequirementReferenceState,
 } from "@superpm/shared";
-import { createApp } from "../src/app.js";
+
 import { authedInject } from "./auth-helper.js";
 
 describe("meetings HTTP API", () => {
@@ -158,34 +163,36 @@ describe("meetings HTTP API", () => {
 
     // 用哨兵时间戳确认关联表是否被重建：实时保存会反复提交完整快照
     const databasePath = join(directory, "test.sqlite");
-    const withDb = <T>(run: (db: Database.Database) => T): T => {
-      const db = new Database(databasePath);
+    const withDb = async <T>(
+      run: (db: Database.Database) => T | Promise<T>,
+    ): Promise<T> => {
+      const db = await openTestDatabase(databasePath);
       try {
-        return run(db);
+        return await run(db);
       } finally {
-        db.close();
+        await db.close();
       }
     };
     const linkTimes = () =>
       withDb(
-        (db) =>
-          db
+        async (db) =>
+          (await db
             .prepare(
               "SELECT requirement_id, created_at FROM meeting_requirements WHERE meeting_id = ? ORDER BY requirement_id",
             )
-            .all(created.id) as {
+            .all(created.id)) as {
             requirement_id: number;
             created_at: string;
           }[],
       );
-    withDb((db) =>
+    await withDb((db) =>
       db
         .prepare(
           "UPDATE meeting_requirements SET created_at = '2020-01-01T00:00:00.000Z' WHERE meeting_id = ?",
         )
         .run(created.id),
     );
-    const sentinel = linkTimes();
+    const sentinel = await linkTimes();
     expect(sentinel).toEqual([
       { requirement_id: a.id, created_at: "2020-01-01T00:00:00.000Z" },
     ]);
@@ -204,7 +211,7 @@ describe("meetings HTTP API", () => {
     expect(patched.json<Meeting>().requirements.map((item) => item.id)).toEqual(
       [a.id],
     );
-    expect(linkTimes()).toEqual(sentinel);
+    expect(await linkTimes()).toEqual(sentinel);
 
     // 关联需求变化：重建关联表
     await app.inject({
@@ -212,8 +219,11 @@ describe("meetings HTTP API", () => {
       url: `/api/meetings/${created.id}`,
       payload: { requirementIds: [a.id, b.id] },
     });
-    expect(linkTimes().map((row) => row.requirement_id)).toEqual([a.id, b.id]);
-    expect(linkTimes().map((row) => row.created_at)).not.toContain(
+    expect((await linkTimes()).map((row) => row.requirement_id)).toEqual([
+      a.id,
+      b.id,
+    ]);
+    expect((await linkTimes()).map((row) => row.created_at)).not.toContain(
       "2020-01-01T00:00:00.000Z",
     );
   });

@@ -8,6 +8,7 @@ import {
   watch,
 } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { appProduct, productCapabilities } from "../../product";
 import {
   BellOutlined,
   CloseOutlined,
@@ -62,7 +63,18 @@ function pinLabel(tab: WorkTab) {
 function updateScrollState() {
   const el = tabsViewport.value;
   if (!el) return;
-  overflowTabs.value = el.scrollWidth > el.clientWidth + 1;
+  const strip = el.parentElement;
+  const gap = strip
+    ? Number.parseFloat(getComputedStyle(strip).columnGap) || 0
+    : 0;
+  // 判断是否需要滚动按钮时，计回按钮自身占用，避免单页签也被按钮挤成溢出。
+  const controlsWidth = Array.from(
+    strip?.querySelectorAll<HTMLElement>(".tab-scroll-button") ?? [],
+  ).reduce(
+    (width, button) => width + button.getBoundingClientRect().width + gap,
+    0,
+  );
+  overflowTabs.value = el.scrollWidth > el.clientWidth + controlsWidth + 1;
   canScrollLeft.value = el.scrollLeft > 1;
   canScrollRight.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
 }
@@ -140,6 +152,10 @@ async function onCloseTab(tab: WorkTab) {
 
 function handleUserCommand(command: string | number | object) {
   if (command === "change-password") emit("change-password");
+  else if (command === "permissions" && productCapabilities.collaboration)
+    void router.push("/permissions");
+  else if (command === "team" && productCapabilities.collaboration)
+    void router.push("/team");
   else if (command === "logout") emit("logout");
 }
 
@@ -270,7 +286,7 @@ onBeforeUnmount(() => {
     <div class="topbar-actions">
       <span class="service-status" :class="{ offline: !connected }">
         <el-icon aria-hidden="true"><CloudServerOutlined /></el-icon>
-        {{ connected ? "本地服务已连接" : "本地服务未连接" }}
+        {{ appProduct.label }} · {{ connected ? "服务已连接" : "服务未连接" }}
       </span>
       <RouterLink
         to="/notifications"
@@ -289,8 +305,12 @@ onBeforeUnmount(() => {
         <button class="user-trigger" type="button" aria-label="账户菜单">
           <span class="user-avatar">{{ avatarChar }}</span>
           <strong>{{ authStore.user?.displayName ?? "未登录" }}</strong>
-          <!-- 超管标识：能看到全部用户数据，需要明确的视觉提示 -->
-          <span v-if="authStore.user?.isAdmin" class="user-badge">超管</span>
+          <span
+            v-if="productCapabilities.collaboration && authStore.user?.isAdmin"
+            class="user-badge"
+            title="系统维护身份，业务内容按项目授权"
+            >超管</span
+          >
           <el-icon aria-hidden="true" class="user-caret"
             ><DownOutlined
           /></el-icon>
@@ -303,6 +323,20 @@ onBeforeUnmount(() => {
             <el-dropdown-item command="change-password">
               修改密码
             </el-dropdown-item>
+            <el-dropdown-item
+              v-if="productCapabilities.collaboration"
+              command="permissions"
+              >我的权限</el-dropdown-item
+            >
+            <el-dropdown-item
+              v-if="
+                productCapabilities.collaboration &&
+                (authStore.user?.isAdmin ||
+                  authStore.user?.teamRole === 'team_admin')
+              "
+              command="team"
+              >团队管理</el-dropdown-item
+            >
             <el-dropdown-item divided command="logout">
               退出登录
             </el-dropdown-item>

@@ -1,4 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  describe,
+  openTestDatabase,
+  createApp,
+} from "./mysql-legacy-helper.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   mkdtempSync,
   rmSync,
@@ -16,14 +21,14 @@ import type {
   RequirementFileList,
   RequirementListResult,
 } from "@superpm/shared";
-import Database from "better-sqlite3";
-import { createApp } from "../src/app";
+import type Database from "../src/db/database.js";
+
 import { appVersion } from "../src/config";
-import { SCHEMA_VERSION } from "../src/db/migrate";
+import { MYSQL_SCHEMA_VERSION as SCHEMA_VERSION } from "../src/db/mysql-migrate.js";
 import { authedInject } from "./auth-helper";
 import { requirementRootRelative } from "./workspace-helper";
 
-describe("requirements API with real SQLite", () => {
+describe("requirements API with real MySQL", () => {
   let app: FastifyInstance;
   let directory: string;
   const input = (name = "需求工作台") => ({ name, proposedAt: "2026-10-13" });
@@ -318,9 +323,9 @@ describe("requirements API with real SQLite", () => {
   });
   it("rolls back requirement and history when auditing fails", async () => {
     const requirement = await create();
-    const inspection = new Database(join(directory, "test.sqlite"));
-    inspection.exec(
-      "CREATE TRIGGER reject_audit BEFORE INSERT ON requirement_audit BEGIN SELECT RAISE(ABORT, 'test audit failure'); END;",
+    const inspection = await openTestDatabase(join(directory, "test.sqlite"));
+    await inspection.exec(
+      "CREATE TRIGGER reject_audit BEFORE INSERT ON requirement_audit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test audit failure'",
     );
     const response = await app.inject({
       method: "PATCH",
@@ -338,17 +343,17 @@ describe("requirements API with real SQLite", () => {
     expect(
       (await app.inject(`/api/requirements/${requirement.id}/history`)).json(),
     ).toHaveLength(0);
-    inspection.close();
+    await inspection.close();
   });
   it("persists descriptions as Tiptap JSON with exact multiline text roundtrip", async () => {
     const description = "第一段\n\n第三段\n";
     const requirement = await create({ ...input(), description });
     expect(requirement.description).toBe(description);
-    const inspection = new Database(join(directory, "test.sqlite"));
-    const raw = inspection
+    const inspection = await openTestDatabase(join(directory, "test.sqlite"));
+    const raw = (await inspection
       .prepare("SELECT description FROM requirements WHERE id=?")
-      .get(requirement.id) as { description: string };
-    inspection.close();
+      .get(requirement.id)) as { description: string };
+    await inspection.close();
     expect(JSON.parse(raw.description)).toEqual({
       type: "doc",
       content: [
@@ -379,11 +384,11 @@ describe("requirements API with real SQLite", () => {
     expect(
       (await app.inject(`/api/requirements/${child.id}`)).json().description,
     ).toBe("\n修改内容");
-    const legacy = new Database(join(directory, "test.sqlite"));
-    legacy
+    const legacy = await openTestDatabase(join(directory, "test.sqlite"));
+    await legacy
       .prepare("UPDATE requirements SET description=? WHERE id=?")
       .run("旧版纯文本", requirement.id);
-    legacy.close();
+    await legacy.close();
     expect(
       (await app.inject(`/api/requirements/${requirement.id}`)).json()
         .description,
@@ -569,13 +574,13 @@ describe("requirements API with real SQLite", () => {
         })
       ).statusCode,
     ).toBe(204);
-    const inspection = new Database(join(directory, "test.sqlite"));
-    const row = inspection
+    const inspection = await openTestDatabase(join(directory, "test.sqlite"));
+    const row = (await inspection
       .prepare(
         "SELECT is_deleted, resource_type FROM requirement_files WHERE id=?",
       )
-      .get(fileId) as { is_deleted: number; resource_type: string };
-    inspection.close();
+      .get(fileId)) as { is_deleted: number; resource_type: string };
+    await inspection.close();
     expect(row).toMatchObject({ is_deleted: 1, resource_type: "link" });
     const groups = (
       await app.inject(`/api/requirements/${requirement.id}/files?phase=design`)
@@ -753,23 +758,22 @@ describe("requirements API with real SQLite", () => {
     const fileId = created.json<RequirementFile>().id;
     writeFileSync(join(directory, "workspace", "outside.md"), "outside");
     writeFileSync(join(directory, "escape.md"), "escape");
-    const setPath = (value: string) => {
-      const db = new Database(join(directory, "test.sqlite"));
-      db.prepare("UPDATE requirement_files SET relative_path=? WHERE id=?").run(
-        value,
-        fileId,
-      );
-      db.close();
+    const setPath = async (value: string) => {
+      const db = await openTestDatabase(join(directory, "test.sqlite"));
+      await db
+        .prepare("UPDATE requirement_files SET relative_path=? WHERE id=?")
+        .run(value, fileId);
+      await db.close();
     };
     // 仍在 workspace 内、但不在该需求目录下
-    setPath("outside.md");
+    await setPath("outside.md");
     const outside = await app.inject(
       `/api/requirements/${requirement.id}/files/${fileId}/content`,
     );
     expect(outside.statusCode).toBe(400);
     expect(outside.json().error.code).toBe("INVALID_PATH");
     // 越出 workspace 的路径在读取与写入时都被拒绝
-    setPath("../escape.md");
+    await setPath("../escape.md");
     const escapedRead = await app.inject(
       `/api/requirements/${requirement.id}/files/${fileId}/content`,
     );
@@ -859,11 +863,11 @@ describe("requirements API with real SQLite", () => {
       ).statusCode,
     ).toBe(404);
     // 行被标记 status=missing（不删行、不重复标记）
-    const inspection = new Database(join(directory, "test.sqlite"));
-    const row = inspection
+    const inspection = await openTestDatabase(join(directory, "test.sqlite"));
+    const row = (await inspection
       .prepare("SELECT status, is_deleted FROM requirement_files WHERE id=?")
-      .get(file.id) as { status: string; is_deleted: number };
-    inspection.close();
+      .get(file.id)) as { status: string; is_deleted: number };
+    await inspection.close();
     expect(row).toMatchObject({ status: "missing", is_deleted: 0 });
     // 列表可见且带 missing 状态
     const groups = (

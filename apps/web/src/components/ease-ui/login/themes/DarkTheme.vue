@@ -23,13 +23,29 @@
           <div class="logo-ring" />
         </div>
 
-        <h1 class="t-dark__title">superPM 需求工作台</h1>
-        <p class="t-dark__sub">SUPERPM WORKBENCH</p>
+        <h1 class="t-dark__title">
+          {{
+            appProduct.edition === "lite"
+              ? "superPM Lite 个人工作台"
+              : "superPM 团队工作台"
+          }}
+        </h1>
+        <p class="t-dark__sub">
+          {{
+            appProduct.edition === "lite"
+              ? "SUPERPM WORKBENCH LITE"
+              : "SUPERPM WORKBENCH"
+          }}
+        </p>
 
         <!-- 状态指示器 -->
         <div class="status-bar">
           <span class="status-dot" />
-          <span class="status-text">本地数据 · 保存在这台电脑</span>
+          <span class="status-text">{{
+            appProduct.edition === "lite"
+              ? "本地个人版 · SQLite"
+              : "团队完整版 · MySQL"
+          }}</span>
           <span class="status-value">v{{ appVersion }}</span>
         </div>
 
@@ -167,14 +183,19 @@
     </div>
 
     <footer class="dark-page-footer">
-      <span>© 2026 superPM workbench</span>
+      <span>© 2026 {{ appProduct.name }}</span>
       <span class="footer-dot">·</span>
-      <span>数据保存在这台电脑</span>
+      <span>{{
+        appProduct.edition === "lite"
+          ? "数据保存在这台电脑"
+          : "数据由部署服务器统一保存"
+      }}</span>
     </footer>
   </div>
 </template>
 
 <script setup lang="ts">
+import { appProduct } from "../../../../product";
 import { ref, reactive, computed, onMounted, onUnmounted } from "vue";
 import {
   ArrowRightOutlined,

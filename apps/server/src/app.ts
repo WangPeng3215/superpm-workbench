@@ -23,9 +23,10 @@ import {
   resolveRegistrationEnabled,
   resolveWebRoot,
 } from "./config/index.js";
-import { SCHEMA_VERSION } from "./db/migrate.js";
+import { MYSQL_SCHEMA_VERSION as SCHEMA_VERSION } from "./db/mysql-migrate.js";
 import { DomainError } from "./services/requirements.js";
 import { registerProjectRoutes } from "./routes/projects.js";
+import { registerTeamRoutes } from "./routes/team.js";
 import { registerProjectTaskRoutes } from "./routes/project-tasks.js";
 import { registerProjectTaskRequirementRoutes } from "./routes/project-task-requirements.js";
 import { registerProjectWorklogRoutes } from "./routes/project-worklog.js";
@@ -121,7 +122,7 @@ const roadmap = {
 export async function createApp(
   options: CreateAppOptions = {},
 ): Promise<FastifyInstance> {
-  const container = createServiceContainer(options);
+  const container = await createServiceContainer(options);
   const {
     databasePath,
     workspacePath,
@@ -140,6 +141,7 @@ export async function createApp(
   } = container;
   const paths = { databasePath, workspacePath };
   const updates = createUpdateService({
+    edition: "full",
     home: homePath,
     installRoot,
     appRoot: projectRoot,
@@ -161,7 +163,8 @@ export async function createApp(
     workspacePath,
     ...options.dataRoot,
   });
-  dataRoot.reconcileStartup();
+  const serverMode = process.env.SUPERPM_MODE === "server";
+  if (!serverMode) dataRoot.reconcileStartup();
   const app = Fastify({
     logger: options.logger ?? true,
     bodyLimit: 8 * 1024 * 1024,
@@ -172,22 +175,31 @@ export async function createApp(
     { parseAs: "buffer", bodyLimit: artifactUploadMaxBytes },
     (_request, body, done) => done(null, body),
   );
-  app.addHook("onClose", async () => container.close());
   // 18:00 与每日 8 小时上限的兜底检查；启动时先补偿一次错过的边界。
   try {
-    dailyTasks.reconcile();
+    await dailyTasks.reconcile();
   } catch (error) {
     app.log.error(error, "启动时检查每日任务计时失败");
   }
+  let dailyInFlight: Promise<void> | undefined;
   const dailyTimer = setInterval(() => {
-    try {
-      dailyTasks.reconcile();
-    } catch (error) {
-      app.log.error(error, "每日任务自动结束检查失败");
-    }
+    if (dailyInFlight) return;
+    dailyInFlight = dailyTasks
+      .reconcile()
+      .then(() => undefined)
+      .catch((error) => {
+        app.log.error(error, "每日任务自动结束检查失败");
+      })
+      .finally(() => {
+        dailyInFlight = undefined;
+      });
   }, 15_000);
   dailyTimer.unref();
-  app.addHook("onClose", async () => clearInterval(dailyTimer));
+  app.addHook("onClose", async () => {
+    clearInterval(dailyTimer);
+    await dailyInFlight;
+    await container.close();
+  });
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof ZodError) {
       return reply.status(400).send({
@@ -244,7 +256,7 @@ export async function createApp(
   app.get("/api/health", async (_request, reply) => {
     let database: "ok" | "error" = "ok";
     try {
-      container.db.prepare("SELECT 1").get();
+      await container.db.prepare("SELECT 1").get();
     } catch {
       database = "error";
     }
@@ -254,6 +266,8 @@ export async function createApp(
       version,
       schemaVersion: SCHEMA_VERSION,
       database,
+      edition: "full",
+      databaseEngine: "mysql",
       pid: process.pid,
     };
   });
@@ -293,43 +307,102 @@ export async function createApp(
     const pathname = request.url.split("?")[0];
     if (!pathname.startsWith("/api/")) return done();
     if (publicApiPaths.has(pathname)) return done();
-    const token = parseAuthCookie(request.headers.cookie);
-    const userId = token ? authService.verifyToken(token) : null;
-    if (!userId) {
-      reply.status(401).send({
-        error: {
-          code: "UNAUTHORIZED",
-          message: "未登录或登录已过期，请重新登录",
-        },
-      });
-      return done();
-    }
-    let user;
-    try {
-      user = authService.getUser(userId);
-    } catch {
-      reply.status(401).send({
-        error: {
-          code: "UNAUTHORIZED",
-          message: "登录已失效，请重新登录",
-        },
-      });
-      return done();
-    }
-    request.authUserId = user.id;
-    request.authUser = user;
-    // 作用域必须覆盖后续处理链：runAsUser 内部调用 done()，异步上下文随之传递
-    runAsUser({ userId: user.id, isAdmin: user.isAdmin }, () => done());
+    void (async () => {
+      const token = parseAuthCookie(request.headers.cookie);
+      const userId = token ? await authService.verifyToken(token) : null;
+      if (!userId) {
+        reply.status(401).send({
+          error: {
+            code: "UNAUTHORIZED",
+            message: "未登录或登录已过期，请重新登录",
+          },
+        });
+        return done();
+      }
+      let user;
+      try {
+        user = await authService.getUser(userId);
+      } catch {
+        reply.status(401).send({
+          error: {
+            code: "UNAUTHORIZED",
+            message: "登录已失效，请重新登录",
+          },
+        });
+        return done();
+      }
+      request.authUserId = user.id;
+      request.authUser = user;
+      if (
+        user.mustChangePassword &&
+        ![
+          "/api/auth/me",
+          "/api/auth/change-password",
+          "/api/auth/logout",
+          "/api/system",
+        ].includes(pathname)
+      ) {
+        reply.status(403).send({
+          error: {
+            code: "PASSWORD_CHANGE_REQUIRED",
+            message: "请先修改初始密码后继续使用",
+          },
+        });
+        return done();
+      }
+      if (
+        pathname.startsWith("/api/system/home/") ||
+        pathname.startsWith("/api/update/")
+      ) {
+        if (!user.isAdmin) {
+          reply.status(403).send({
+            error: { code: "FORBIDDEN", message: "此操作需要系统管理员权限" },
+          });
+          return done();
+        }
+        if (serverMode) {
+          reply.status(409).send({
+            error: {
+              code: "SERVER_MODE_UNAVAILABLE",
+              message: "服务器模式请使用部署和离线维护命令",
+            },
+          });
+          return done();
+        }
+      }
+      if (
+        serverMode &&
+        (pathname.endsWith("/open") || pathname.endsWith("/directory/open"))
+      ) {
+        reply.status(409).send({
+          error: {
+            code: "SERVER_MODE_UNAVAILABLE",
+            message: "服务器模式不支持打开服务器本机程序",
+          },
+        });
+        return done();
+      }
+      // 作用域必须覆盖后续处理链：runAsUser 内部调用 done()，异步上下文随之传递
+      runAsUser({ userId: user.id, isAdmin: user.isAdmin }, () => done());
+    })().catch(done);
   });
-  app.get("/api/system", async () => {
+  app.get("/api/system", async (request) => {
     const rootInfo = dataRoot.info();
     const rootLocation = dataRoot.location();
     return {
       version,
-      ...paths,
-      homePath: rootLocation.home,
+      ...(!serverMode && request.authUser?.isAdmin
+        ? paths
+        : { databasePath: "", workspacePath: "" }),
+      serverMode,
+      databaseEngine: "mysql",
+      homePath:
+        !serverMode && request.authUser?.isAdmin ? rootLocation.home : "",
       homeSource: rootLocation.source,
-      dataRootEditable: rootInfo.dataRootEditable,
+      dataRootEditable:
+        !serverMode &&
+        Boolean(request.authUser?.isAdmin) &&
+        rootInfo.dataRootEditable,
       ...(rootInfo.dataRootLockedReason
         ? { dataRootLockedReason: rootInfo.dataRootLockedReason }
         : {}),
@@ -338,7 +411,7 @@ export async function createApp(
         ? { pendingOldData: rootInfo.pendingOldData }
         : {}),
       schemaVersion: SCHEMA_VERSION,
-      systemOpenAvailable: allowSystemOpen,
+      systemOpenAvailable: !serverMode && allowSystemOpen,
       modules: [
         { key: "requirements", name: "需求管理", status: "available" },
         {
@@ -366,8 +439,8 @@ export async function createApp(
     };
   });
   app.get("/api/system/home/move", async () => dataRoot.stateView());
-  app.post("/api/system/home/pick", async () => dataRoot.pick());
-  app.post("/api/system/home/open", async () => dataRoot.openHome());
+  app.post("/api/system/home/pick", async () => await dataRoot.pick());
+  app.post("/api/system/home/open", async () => await dataRoot.openHome());
   app.post("/api/system/home/validate", async (request) => {
     const body = homeValidateRequestSchema.parse(request.body);
     return dataRoot.validate(body.parent);
@@ -382,10 +455,10 @@ export async function createApp(
     dataRoot.cleanup(homeCleanupRequestSchema.parse(request.body)),
   );
   app.get("/api/update/status", async () => updates.status());
-  app.post("/api/update/check", async () => updates.check());
+  app.post("/api/update/check", async () => await updates.check());
   app.post("/api/update/install", async (request, reply) => {
     const body = updateInstallRequestSchema.parse(request.body);
-    return reply.status(202).send(updates.startInstall(body));
+    return reply.status(202).send(await updates.startInstall(body));
   });
   // 登录页在未登录状态下就要知道是否显示注册入口
   app.get("/api/auth/config", async () => ({ registrationEnabled }));
@@ -398,7 +471,7 @@ export async function createApp(
         },
       });
     const body = registerSchema.parse(request.body);
-    const { user, token } = authService.register({
+    const { user, token } = await authService.register({
       username: body.username,
       displayName: body.displayName?.trim() || body.username,
       password: body.password,
@@ -412,26 +485,33 @@ export async function createApp(
   });
   app.post("/api/auth/login", async (request, reply) => {
     const body = loginSchema.parse(request.body);
-    const { user, token } = authService.login(body.username, body.password);
+    const { user, token } = await authService.login(
+      body.username,
+      body.password,
+    );
     reply.header(
       "set-cookie",
       serializeAuthCookie(token, authService.tokenMaxAgeSeconds),
     );
     return user;
   });
-  app.get("/api/auth/me", async (request) =>
-    authService.getUser(request.authUserId as number),
+  app.get(
+    "/api/auth/me",
+    async (request) => await authService.getUser(request.authUserId as number),
   );
-  app.post("/api/auth/change-password", async (request) => {
+  app.post("/api/auth/change-password", async (request, reply) => {
     const body = changePasswordSchema.parse(request.body);
-    authService.changePassword(
+    await authService.changePassword(
       request.authUserId as number,
       body.oldPassword,
       body.newPassword,
     );
+    reply.header("set-cookie", serializeClearAuthCookie());
     return { ok: true };
   });
-  app.post("/api/auth/logout", async (_request, reply) => {
+  app.post("/api/auth/logout", async (request, reply) => {
+    const token = parseAuthCookie(request.headers.cookie);
+    if (token) await authService.revokeToken(token);
     reply.header("set-cookie", serializeClearAuthCookie());
     return { ok: true };
   });
@@ -449,12 +529,14 @@ export async function createApp(
           .filter((value) => Number.isInteger(value) && value > 0),
       ),
     ].slice(0, 200);
-    return service.references(ids);
+    return await service.references(ids);
   });
-  app.get("/api/requirements", async (request) =>
-    service.list(request.query ?? {}),
+  app.get(
+    "/api/requirements",
+    async (request) => await service.list(request.query ?? {}),
   );
   registerProjectRoutes(app, container.projects, container.deliveries);
+  registerTeamRoutes(app, container.team);
   registerProjectTaskRoutes(app, container.projectTasks, dailyTasks);
   registerProjectTaskRequirementRoutes(app, container.projectTasks);
   registerProjectWorklogRoutes(app, container.projectWorklog);
@@ -463,7 +545,7 @@ export async function createApp(
   app.post("/api/requirements", async (request, reply) => {
     // 建需与目录初始化走同一入口（优化点转换也调用它），
     // 初始化失败不阻断建需：状态落库为 failed 并记录阶段，前端可见并可重试。
-    const { requirement, workspaceError } = service.createWithWorkspace(
+    const { requirement, workspaceError } = await service.createWithWorkspace(
       request.body,
     );
     if (workspaceError) app.log.error(workspaceError, "初始化需求目录失败");
@@ -471,11 +553,12 @@ export async function createApp(
   });
   app.get<{ Params: { id: string } }>(
     "/api/requirements/:id",
-    async (request) => service.get(parseId(request.params.id)),
+    async (request) => await service.get(parseId(request.params.id)),
   );
   app.patch<{ Params: { id: string } }>(
     "/api/requirements/:id",
-    async (request) => service.update(parseId(request.params.id), request.body),
+    async (request) =>
+      await service.update(parseId(request.params.id), request.body),
   );
   app.delete<{ Params: { id: string } }>(
     "/api/requirements/:id",
@@ -486,24 +569,24 @@ export async function createApp(
         })
         .strict()
         .parse(request.body ?? request.query ?? {});
-      service.remove(parseId(request.params.id), input.expectedVersion);
+      await service.remove(parseId(request.params.id), input.expectedVersion);
       return reply.status(204).send();
     },
   );
   app.get<{ Params: { id: string } }>(
     "/api/requirements/:id/history",
-    async (request) => service.history(parseId(request.params.id)),
+    async (request) => await service.history(parseId(request.params.id)),
   );
   app.get<{ Params: { id: string } }>(
     "/api/requirements/:id/relations",
-    async (request) => service.relations(parseId(request.params.id)),
+    async (request) => await service.relations(parseId(request.params.id)),
   );
   // 反查来源优化点：优化点转正式需求后，需求详情可回看来源记录
   app.get<{ Params: { id: string } }>(
     "/api/requirements/:id/optimization-points",
     async (request) => {
-      service.get(parseId(request.params.id));
-      return optimizationPoints.byRequirement(parseId(request.params.id));
+      await service.get(parseId(request.params.id));
+      return await optimizationPoints.byRequirement(parseId(request.params.id));
     },
   );
   const fileListQuery = z.object({
@@ -517,7 +600,7 @@ export async function createApp(
     "/api/requirements/:id/files",
     async (request) => {
       const query = fileListQuery.parse(request.query ?? {});
-      return fileService.list(
+      return await fileService.list(
         parseId(request.params.id),
         query.phase,
         query.all,
@@ -529,12 +612,14 @@ export async function createApp(
     async (request, reply) =>
       reply
         .status(201)
-        .send(fileService.create(parseId(request.params.id), request.body)),
+        .send(
+          await fileService.create(parseId(request.params.id), request.body),
+        ),
   );
   app.get<{ Params: { id: string; fileId: string } }>(
     "/api/requirements/:id/files/:fileId/content",
     async (request) =>
-      fileService.content(
+      await fileService.content(
         parseId(request.params.id),
         parseId(request.params.fileId),
       ),
@@ -542,7 +627,7 @@ export async function createApp(
   app.put<{ Params: { id: string; fileId: string } }>(
     "/api/requirements/:id/files/:fileId/content",
     async (request) =>
-      fileService.saveContent(
+      await fileService.saveContent(
         parseId(request.params.id),
         parseId(request.params.fileId),
         request.body,
@@ -551,7 +636,7 @@ export async function createApp(
   app.get<{ Params: { id: string; fileId: string } }>(
     "/api/requirements/:id/files/:fileId/raw",
     async (request, reply) => {
-      const raw = fileService.raw(
+      const raw = await fileService.raw(
         parseId(request.params.id),
         parseId(request.params.fileId),
       );
@@ -583,7 +668,7 @@ export async function createApp(
   app.patch<{ Params: { id: string; fileId: string } }>(
     "/api/requirements/:id/files/:fileId",
     async (request) =>
-      fileService.update(
+      await fileService.update(
         parseId(request.params.id),
         parseId(request.params.fileId),
         request.body,
@@ -592,7 +677,7 @@ export async function createApp(
   app.delete<{ Params: { id: string; fileId: string } }>(
     "/api/requirements/:id/files/:fileId",
     async (request, reply) => {
-      fileService.remove(
+      await fileService.remove(
         parseId(request.params.id),
         parseId(request.params.fileId),
         parseResourceVersion(request.body ?? request.query),
@@ -613,7 +698,7 @@ export async function createApp(
   app.get<{ Params: { id: string } }>(
     "/api/requirements/:id/issues",
     async (request) =>
-      issueService.list(
+      await issueService.list(
         parseId(request.params.id),
         issueListQuery.parse(request.query ?? {}),
       ),
@@ -623,12 +708,14 @@ export async function createApp(
     async (request, reply) =>
       reply
         .status(201)
-        .send(issueService.create(parseId(request.params.id), request.body)),
+        .send(
+          await issueService.create(parseId(request.params.id), request.body),
+        ),
   );
   app.get<{ Params: { id: string; issueId: string } }>(
     "/api/requirements/:id/issues/:issueId",
     async (request) =>
-      issueService.detail(
+      await issueService.detail(
         parseId(request.params.id),
         parseId(request.params.issueId),
       ),
@@ -636,7 +723,7 @@ export async function createApp(
   app.patch<{ Params: { id: string; issueId: string } }>(
     "/api/requirements/:id/issues/:issueId",
     async (request) =>
-      issueService.update(
+      await issueService.update(
         parseId(request.params.id),
         parseId(request.params.issueId),
         request.body,
@@ -646,7 +733,7 @@ export async function createApp(
   app.get<{ Params: { id: string; issueId: string } }>(
     "/api/requirements/:id/issues/:issueId/description",
     async (request) =>
-      issueService.getDescription(
+      await issueService.getDescription(
         parseId(request.params.id),
         parseId(request.params.issueId),
       ),
@@ -654,7 +741,7 @@ export async function createApp(
   app.put<{ Params: { id: string; issueId: string } }>(
     "/api/requirements/:id/issues/:issueId/description",
     async (request) =>
-      issueService.saveDescription(
+      await issueService.saveDescription(
         parseId(request.params.id),
         parseId(request.params.issueId),
         request.body,
@@ -663,7 +750,7 @@ export async function createApp(
   app.post<{ Params: { id: string; issueId: string } }>(
     "/api/requirements/:id/issues/:issueId/activities",
     async (request) =>
-      issueService.comment(
+      await issueService.comment(
         parseId(request.params.id),
         parseId(request.params.issueId),
         request.body,
@@ -676,7 +763,7 @@ export async function createApp(
   app.delete<{ Params: { id: string; issueId: string } }>(
     "/api/requirements/:id/issues/:issueId",
     async (request, reply) => {
-      issueService.remove(
+      await issueService.remove(
         parseId(request.params.id),
         parseId(request.params.issueId),
         parseResourceVersion(request.body ?? request.query),
@@ -688,7 +775,7 @@ export async function createApp(
   app.get<{ Params: { id: string; issueId: string } }>(
     "/api/requirements/:id/issues/:issueId/assets",
     async (request) =>
-      issueService.listAssets(
+      await issueService.listAssets(
         parseId(request.params.id),
         parseId(request.params.issueId),
       ),
@@ -699,7 +786,7 @@ export async function createApp(
       reply
         .status(201)
         .send(
-          issueService.linkAsset(
+          await issueService.linkAsset(
             parseId(request.params.id),
             parseId(request.params.issueId),
             request.body,
@@ -709,7 +796,7 @@ export async function createApp(
   app.delete<{ Params: { id: string; issueId: string; assetId: string } }>(
     "/api/requirements/:id/issues/:issueId/assets/:assetId",
     async (request, reply) => {
-      issueService.unlinkAsset(
+      await issueService.unlinkAsset(
         parseId(request.params.id),
         parseId(request.params.issueId),
         parseId(request.params.assetId),
@@ -724,95 +811,117 @@ export async function createApp(
     .strict();
   app.get("/api/daily-tasks/calendar", async (request) => {
     const query = dailyCalendarQuery.parse(request.query ?? {});
-    return dailyTasks.calendar(query.month ?? dailyTasks.currentMonth());
+    return await dailyTasks.calendar(query.month ?? dailyTasks.currentMonth());
   });
-  app.get("/api/daily-tasks/active", async () => dailyTasks.activeState());
+  app.get(
+    "/api/daily-tasks/active",
+    async () => await dailyTasks.activeState(),
+  );
   app.get("/api/daily-tasks/summary-text", async (request) => {
     const query = dailyDayQuery.parse(request.query ?? {});
-    return dailyTasks.summaryText(query.date ?? dailyTasks.today());
+    return await dailyTasks.summaryText(query.date ?? dailyTasks.today());
   });
   app.get("/api/daily-tasks", async (request) => {
     const query = dailyDayQuery.parse(request.query ?? {});
-    return dailyTasks.day(query.date);
+    return await dailyTasks.day(query.date);
   });
   app.post("/api/daily-tasks", async (request, reply) =>
-    reply.status(201).send(dailyTasks.create(request.body)),
+    reply.status(201).send(await dailyTasks.create(request.body)),
   );
   // 静态路径先于 /:id 注册，避免排序与详情路由混淆
-  app.patch("/api/daily-tasks/order", async (request) =>
-    dailyTasks.reorder(request.body),
+  app.patch(
+    "/api/daily-tasks/order",
+    async (request) => await dailyTasks.reorder(request.body),
   );
   app.get<{ Params: { id: string } }>(
     "/api/daily-tasks/:id/time-entries",
     async (request) =>
-      dailyTasks.listTaskEntries(parseScopedId(request.params.id, "任务")),
+      await dailyTasks.listTaskEntries(
+        parseScopedId(request.params.id, "任务"),
+      ),
   );
   app.post<{ Params: { id: string } }>(
     "/api/daily-tasks/:id/start",
     async (request) =>
-      dailyTasks.start(parseScopedId(request.params.id, "任务")),
+      await dailyTasks.start(parseScopedId(request.params.id, "任务")),
   );
   app.post<{ Params: { id: string } }>(
     "/api/daily-tasks/:id/stop",
     async (request) =>
-      dailyTasks.stop(parseScopedId(request.params.id, "任务")),
+      await dailyTasks.stop(parseScopedId(request.params.id, "任务")),
   );
   app.patch<{ Params: { id: string } }>(
     "/api/daily-tasks/:id",
     async (request) =>
-      dailyTasks.update(parseScopedId(request.params.id, "任务"), request.body),
+      await dailyTasks.update(
+        parseScopedId(request.params.id, "任务"),
+        request.body,
+      ),
   );
   app.delete<{ Params: { id: string } }>(
     "/api/daily-tasks/:id",
     async (request) =>
-      dailyTasks.remove(parseScopedId(request.params.id, "任务")),
+      await dailyTasks.remove(parseScopedId(request.params.id, "任务")),
   );
   app.patch<{ Params: { id: string } }>(
     "/api/daily-time-entries/:id",
     async (request) =>
-      dailyTasks.updateTimeEntry(
+      await dailyTasks.updateTimeEntry(
         parseScopedId(request.params.id, "工时记录"),
         request.body,
       ),
   );
   // ===== 便签 =====
-  app.get("/api/notes", async (request) => notes.list(request.query ?? {}));
+  app.get(
+    "/api/notes",
+    async (request) => await notes.list(request.query ?? {}),
+  );
   app.post("/api/notes", async (request, reply) =>
-    reply.status(201).send(notes.create(request.body)),
+    reply.status(201).send(await notes.create(request.body)),
   );
   app.post<{ Params: { id: string } }>(
     "/api/notes/:id/convert",
-    async (request) => notes.convert(parseScopedId(request.params.id, "便签")),
+    async (request) =>
+      await notes.convert(parseScopedId(request.params.id, "便签")),
   );
-  app.patch<{ Params: { id: string } }>("/api/notes/:id", async (request) =>
-    notes.update(parseScopedId(request.params.id, "便签"), request.body),
+  app.patch<{ Params: { id: string } }>(
+    "/api/notes/:id",
+    async (request) =>
+      await notes.update(
+        parseScopedId(request.params.id, "便签"),
+        request.body,
+      ),
   );
   app.delete<{ Params: { id: string } }>(
     "/api/notes/:id",
     async (request, reply) => {
-      notes.remove(parseScopedId(request.params.id, "便签"));
+      await notes.remove(parseScopedId(request.params.id, "便签"));
       return reply.status(204).send();
     },
   );
   // ===== 工具箱 =====
-  app.get("/api/online-tools", async () => onlineTools.list());
-  app.get("/api/online-tools/favorites", async () => onlineTools.favorites());
+  app.get("/api/online-tools", async () => await onlineTools.list());
+  app.get(
+    "/api/online-tools/favorites",
+    async () => await onlineTools.favorites(),
+  );
   app.post("/api/online-tools", async (request, reply) =>
-    reply.status(201).send(onlineTools.create(request.body)),
+    reply.status(201).send(await onlineTools.create(request.body)),
   );
   // 静态路径先于 /:id 注册，避免排序路由被当作工具 ID
-  app.patch("/api/online-tools/order", async (request) =>
-    onlineTools.reorder(request.body),
+  app.patch(
+    "/api/online-tools/order",
+    async (request) => await onlineTools.reorder(request.body),
   );
   app.get<{ Params: { id: string } }>(
     "/api/online-tools/:id",
     async (request) =>
-      onlineTools.get(parseScopedId(request.params.id, "工具")),
+      await onlineTools.get(parseScopedId(request.params.id, "工具")),
   );
   app.patch<{ Params: { id: string } }>(
     "/api/online-tools/:id",
     async (request) =>
-      onlineTools.update(
+      await onlineTools.update(
         parseScopedId(request.params.id, "工具"),
         request.body,
       ),
@@ -820,43 +929,52 @@ export async function createApp(
   app.delete<{ Params: { id: string } }>(
     "/api/online-tools/:id",
     async (request, reply) => {
-      onlineTools.remove(parseScopedId(request.params.id, "工具"));
+      await onlineTools.remove(parseScopedId(request.params.id, "工具"));
       return reply.status(204).send();
     },
   );
   // ===== 会议记录 =====
-  app.get("/api/meetings", async (request) =>
-    meetings.list(request.query ?? {}),
+  app.get(
+    "/api/meetings",
+    async (request) => await meetings.list(request.query ?? {}),
   );
   app.post("/api/meetings", async (request, reply) =>
-    reply.status(201).send(meetings.create(request.body)),
+    reply.status(201).send(await meetings.create(request.body)),
   );
-  app.get<{ Params: { id: string } }>("/api/meetings/:id", async (request) =>
-    meetings.get(parseScopedId(request.params.id, "会议")),
+  app.get<{ Params: { id: string } }>(
+    "/api/meetings/:id",
+    async (request) =>
+      await meetings.get(parseScopedId(request.params.id, "会议")),
   );
-  app.patch<{ Params: { id: string } }>("/api/meetings/:id", async (request) =>
-    meetings.update(parseScopedId(request.params.id, "会议"), request.body),
+  app.patch<{ Params: { id: string } }>(
+    "/api/meetings/:id",
+    async (request) =>
+      await meetings.update(
+        parseScopedId(request.params.id, "会议"),
+        request.body,
+      ),
   );
   app.delete<{ Params: { id: string } }>(
     "/api/meetings/:id",
     async (request, reply) => {
-      meetings.remove(parseScopedId(request.params.id, "会议"));
+      await meetings.remove(parseScopedId(request.params.id, "会议"));
       return reply.status(204).send();
     },
   );
   // ===== 优化点管理 =====
   // 优化点与正式需求是两个独立实体：先轻量记录，评估后再转为正式需求。
-  app.get("/api/optimization-points", async (request) =>
-    optimizationPoints.list(request.query ?? {}),
+  app.get(
+    "/api/optimization-points",
+    async (request) => await optimizationPoints.list(request.query ?? {}),
   );
   app.post("/api/optimization-points", async (request, reply) =>
-    reply.status(201).send(optimizationPoints.create(request.body)),
+    reply.status(201).send(await optimizationPoints.create(request.body)),
   );
   // 转换走独立动作，复用需求创建流程（含目录初始化），不允许用 PATCH 改状态绕过
   app.post<{ Params: { id: string } }>(
     "/api/optimization-points/:id/convert",
     async (request) =>
-      optimizationPoints.convert(
+      await optimizationPoints.convert(
         parseScopedId(request.params.id, "优化点"),
         request.body ?? {},
       ),
@@ -864,12 +982,12 @@ export async function createApp(
   app.get<{ Params: { id: string } }>(
     "/api/optimization-points/:id",
     async (request) =>
-      optimizationPoints.get(parseScopedId(request.params.id, "优化点")),
+      await optimizationPoints.get(parseScopedId(request.params.id, "优化点")),
   );
   app.patch<{ Params: { id: string } }>(
     "/api/optimization-points/:id",
     async (request) =>
-      optimizationPoints.update(
+      await optimizationPoints.update(
         parseScopedId(request.params.id, "优化点"),
         request.body,
       ),
@@ -877,7 +995,9 @@ export async function createApp(
   app.delete<{ Params: { id: string } }>(
     "/api/optimization-points/:id",
     async (request, reply) => {
-      optimizationPoints.remove(parseScopedId(request.params.id, "优化点"));
+      await optimizationPoints.remove(
+        parseScopedId(request.params.id, "优化点"),
+      );
       return reply.status(204).send();
     },
   );
@@ -886,17 +1006,17 @@ export async function createApp(
   // 图片接口仍在用（富文本描述上传），与旧工作区 JSON 共用 workspaceService。
   app.get<{ Params: { id: string } }>(
     "/api/requirements/:id/workspace",
-    async (request) => workspaceService.get(parseId(request.params.id)),
+    async (request) => await workspaceService.get(parseId(request.params.id)),
   );
   app.put<{ Params: { id: string } }>(
     "/api/requirements/:id/workspace",
     async (request) =>
-      workspaceService.save(parseId(request.params.id), request.body),
+      await workspaceService.save(parseId(request.params.id), request.body),
   );
   app.post<{ Params: { id: string } }>(
     "/api/requirements/:id/images",
     async (request) =>
-      workspaceService.upload(
+      await workspaceService.upload(
         parseId(request.params.id),
         z
           .object({ data: z.string().max(7 * 1024 * 1024), mime: z.string() })
@@ -907,7 +1027,7 @@ export async function createApp(
   app.get<{ Params: { id: string; filename: string } }>(
     "/api/requirements/:id/images/:filename",
     async (request, reply) => {
-      const image = workspaceService.image(
+      const image = await workspaceService.image(
         parseId(request.params.id),
         request.params.filename,
       );
@@ -929,7 +1049,7 @@ export async function createApp(
         ? Number(parentIdRaw)
         : null;
       const keyword = typeof query.q === "string" ? query.q.slice(0, 200) : "";
-      return artifactService.listNodes(
+      return await artifactService.listNodes(
         parseId(request.params.id),
         parentId,
         keyword,
@@ -942,7 +1062,7 @@ export async function createApp(
       reply
         .status(201)
         .send(
-          artifactService.createFolder(
+          await artifactService.createFolder(
             parseId(request.params.id),
             request.body,
           ),
@@ -954,7 +1074,10 @@ export async function createApp(
       reply
         .status(201)
         .send(
-          artifactService.createFile(parseId(request.params.id), request.body),
+          await artifactService.createFile(
+            parseId(request.params.id),
+            request.body,
+          ),
         ),
   );
   // 本地文件上传：原始二进制 + 查询参数携带目标目录与文件名
@@ -974,7 +1097,7 @@ export async function createApp(
       return reply
         .status(201)
         .send(
-          artifactService.uploadFile(
+          await artifactService.uploadFile(
             parseId(request.params.id),
             parentIdRaw ? Number(parentIdRaw) : null,
             name,
@@ -986,7 +1109,7 @@ export async function createApp(
   app.post<{ Params: { id: string } }>(
     "/api/requirements/:id/artifacts/refresh",
     async (request) =>
-      artifactService.refreshDirectory(
+      await artifactService.refreshDirectory(
         parseId(request.params.id),
         request.body ?? {},
       ),
@@ -997,18 +1120,24 @@ export async function createApp(
       reply
         .status(201)
         .send(
-          artifactService.createLink(parseId(request.params.id), request.body),
+          await artifactService.createLink(
+            parseId(request.params.id),
+            request.body,
+          ),
         ),
   );
   app.patch<{ Params: { linkId: string } }>(
     "/api/artifacts/links/:linkId",
     async (request) =>
-      artifactService.updateLink(parseId(request.params.linkId), request.body),
+      await artifactService.updateLink(
+        parseId(request.params.linkId),
+        request.body,
+      ),
   );
   app.patch<{ Params: { linkId: string } }>(
     "/api/artifacts/links/:linkId/final",
     async (request) =>
-      artifactService.setLinkFinal(
+      await artifactService.setLinkFinal(
         parseId(request.params.linkId),
         request.body,
       ),
@@ -1016,7 +1145,7 @@ export async function createApp(
   app.delete<{ Params: { linkId: string } }>(
     "/api/artifacts/links/:linkId",
     async (request, reply) => {
-      artifactService.deleteLink(
+      await artifactService.deleteLink(
         parseId(request.params.linkId),
         parseResourceVersion(request.body ?? request.query),
       );
@@ -1026,17 +1155,20 @@ export async function createApp(
   app.get<{ Params: { nodeId: string } }>(
     "/api/artifacts/nodes/:nodeId",
     async (request) =>
-      artifactService.getNodeDetails(parseId(request.params.nodeId)),
+      await artifactService.getNodeDetails(parseId(request.params.nodeId)),
   );
   app.patch<{ Params: { nodeId: string } }>(
     "/api/artifacts/nodes/:nodeId",
     async (request) =>
-      artifactService.renameNode(parseId(request.params.nodeId), request.body),
+      await artifactService.renameNode(
+        parseId(request.params.nodeId),
+        request.body,
+      ),
   );
   app.patch<{ Params: { nodeId: string } }>(
     "/api/artifacts/nodes/:nodeId/final",
     async (request) =>
-      artifactService.setNodeFinal(
+      await artifactService.setNodeFinal(
         parseId(request.params.nodeId),
         request.body,
       ),
@@ -1044,14 +1176,17 @@ export async function createApp(
   app.post<{ Params: { nodeId: string } }>(
     "/api/artifacts/nodes/:nodeId/move",
     async (request) =>
-      artifactService.moveNode(parseId(request.params.nodeId), request.body),
+      await artifactService.moveNode(
+        parseId(request.params.nodeId),
+        request.body,
+      ),
   );
   app.delete<{ Params: { nodeId: string } }>(
     "/api/artifacts/nodes/:nodeId",
     async (request, reply) => {
       const query = (request.query ?? {}) as Record<string, unknown>;
       const recursive = query.recursive === "1" || query.recursive === "true";
-      artifactService.deleteNode(
+      await artifactService.deleteNode(
         parseId(request.params.nodeId),
         recursive,
         parseResourceVersion(request.body ?? request.query),
@@ -1061,18 +1196,22 @@ export async function createApp(
   );
   app.get<{ Params: { nodeId: string } }>(
     "/api/artifacts/nodes/:nodeId/content",
-    async (request) => artifactService.readText(parseId(request.params.nodeId)),
+    async (request) =>
+      await artifactService.readText(parseId(request.params.nodeId)),
   );
   app.put<{ Params: { nodeId: string } }>(
     "/api/artifacts/nodes/:nodeId/content",
     async (request) =>
-      artifactService.saveText(parseId(request.params.nodeId), request.body),
+      await artifactService.saveText(
+        parseId(request.params.nodeId),
+        request.body,
+      ),
   );
   // raw 读取：图片预览 / PDF 预览 / 下载（download=1 时按附件返回）
   app.get<{ Params: { nodeId: string } }>(
     "/api/artifacts/nodes/:nodeId/raw",
     async (request, reply) => {
-      const raw = artifactService.raw(parseId(request.params.nodeId));
+      const raw = await artifactService.raw(parseId(request.params.nodeId));
       const query = (request.query ?? {}) as Record<string, unknown>;
       if (query.download === "1" || query.download === "true") {
         reply.header(
@@ -1100,28 +1239,29 @@ export async function createApp(
   // 需求记忆：读取（懒初始化）与元数据刷新
   app.get<{ Params: { id: string } }>(
     "/api/requirements/:id/memory",
-    async (request) => artifactService.ensureMemory(parseId(request.params.id)),
+    async (request) =>
+      await artifactService.ensureMemory(parseId(request.params.id)),
   );
   app.post<{ Params: { id: string } }>(
     "/api/requirements/:id/memory/refresh",
     async (request) =>
-      artifactService.refreshMemory(parseId(request.params.id)),
+      await artifactService.refreshMemory(parseId(request.params.id)),
   );
   // ===== 需求物理目录初始化与系统级资源（文档 §12）=====
   // 初始化状态：目录名、初始化结果、失败阶段与磁盘缺失资源（供前端提示与重试入口）
   app.get<{ Params: { id: string } }>(
     "/api/requirements/:id/directory",
-    async (request) => directories.state(parseId(request.params.id)),
+    async (request) => await directories.state(parseId(request.params.id)),
   );
   // 重新初始化：幂等，已存在的文件与目录不覆盖
   app.post<{ Params: { id: string } }>(
     "/api/requirements/:id/directory/initialize",
-    async (request) => directories.initialize(parseId(request.params.id)),
+    async (request) => await directories.initialize(parseId(request.params.id)),
   );
   // 修复默认结构：显式补建缺失的系统级资源与默认目录（普通刷新不会重建）
   app.post<{ Params: { id: string } }>(
     "/api/requirements/:id/directory/repair",
-    async (request) => directories.repair(parseId(request.params.id)),
+    async (request) => await directories.repair(parseId(request.params.id)),
   );
   // 打开物理目录：relativePath 为空时打开需求根目录，便于从当前浏览位置直达磁盘
   app.post<{
@@ -1141,7 +1281,10 @@ export async function createApp(
       reply
         .status(201)
         .send(
-          artifactService.uploadImage(parseId(request.params.id), request.body),
+          await artifactService.uploadImage(
+            parseId(request.params.id),
+            request.body,
+          ),
         ),
   );
   // 图片读取：按文档相对路径解析（../images/a.png），供 Markdown 图片预览
@@ -1159,7 +1302,7 @@ export async function createApp(
       typeof query.nodeId === "string" && query.nodeId
         ? parseId(query.nodeId)
         : null;
-    const image = artifactService.imageByPath(
+    const image = await artifactService.imageByPath(
       parseId(request.params.id),
       nodeId,
       relativePath,

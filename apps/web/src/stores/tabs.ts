@@ -109,6 +109,8 @@ const FEATURE_TAB_LABELS: Record<string, string> = {
   "/online-tools": "工具箱",
   "/notifications": "系统通知",
   "/settings": "系统设置",
+  "/team": "团队管理",
+  "/permissions": "我的权限",
 };
 
 export const tabsStore = reactive<{

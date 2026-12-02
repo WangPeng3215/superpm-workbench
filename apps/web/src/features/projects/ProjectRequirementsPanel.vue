@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import type { ProjectDetail, Requirement } from "@superpm/shared";
 import { projectApi, type ProjectSharePreview } from "../../api/projects";
 import { requirementApi } from "../../api/requirements";
+import { productCapabilities } from "../../product";
 import { ApiError, errorMessage } from "../../api/client";
 import RequirementTable from "../requirements/RequirementTable.vue";
 const props = defineProps<{
@@ -147,7 +148,13 @@ defineExpose({
     />
     <el-dialog
       v-model="shareOpen"
-      :title="preview ? '确认共享整棵需求树' : '选择已有私人需求'"
+      :title="
+        preview
+          ? productCapabilities.collaboration
+            ? '确认共享整棵需求树'
+            : '确认关联需求树'
+          : '选择已有私人需求'
+      "
       width="min(800px, 94vw)"
       :close-on-click-modal="false"
       @closed="closeShare"
@@ -187,14 +194,21 @@ defineExpose({
       </template>
       <template v-else>
         <el-alert
-          title="共享后，项目有效成员将可以按角色访问这些需求及其问题、文档、文件和图片。私人会议、便签等个人记录不会随之公开。此操作不会移动本地目录。"
+          :title="
+            productCapabilities.collaboration
+              ? '共享后，项目有效成员将可以按角色访问这些需求及其问题、文档、文件和图片。私人会议、便签等个人记录不会随之公开。此操作不会移动本地目录。'
+              : '需求树及其问题、文档与文件将关联到当前个人项目。此操作不会移动本地目录。'
+          "
           type="warning"
           :closable="false"
           show-icon
         />
         <p class="intro">
-          以下 {{ preview.requirements.length }} 条需求将整体共享，同时包含
-          {{ preview.issueCount }} 个问题、{{ preview.artifactCount }}
+          以下 {{ preview.requirements.length }} 条需求将整体{{
+            productCapabilities.collaboration ? "共享" : "关联"
+          }}，同时包含 {{ preview.issueCount }} 个问题、{{
+            preview.artifactCount
+          }}
           项文档与文件资料。
         </p>
         <el-table :data="preview.requirements" max-height="300"
@@ -207,7 +221,7 @@ defineExpose({
             label="需求编号"
             width="150" /><el-table-column prop="name" label="需求名称"
         /></el-table>
-        <div class="assignment">
+        <div v-if="productCapabilities.collaboration" class="assignment">
           <el-select
             v-model="assignee"
             clearable
@@ -251,13 +265,17 @@ defineExpose({
           :loading="saving"
           :disabled="!selected"
           @click="makePreview"
-          >预览共享范围</el-button
+          >{{
+            productCapabilities.collaboration ? "预览共享范围" : "预览关联范围"
+          }}</el-button
         ><el-button
           v-else
           type="primary"
           :loading="saving"
           @click="confirmShare"
-          >确认共享并关联</el-button
+          >{{
+            productCapabilities.collaboration ? "确认共享并关联" : "确认关联"
+          }}</el-button
         ></template
       >
     </el-dialog>

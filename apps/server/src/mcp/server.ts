@@ -4,13 +4,15 @@ import { z } from "zod";
 import { mcpToolContracts, mcpWritePrepareInput } from "@superpm/shared";
 import type { McpGateway } from "../services/mcp-gateway.js";
 
-export const MCP_SERVER_NAME = "superpm";
+export const MCP_SERVER_NAME = "superpm-workbench";
 
 export interface SystemInfo {
   name: string;
   version: string;
   schemaVersion: number;
   transport: "stdio";
+  edition?: "full" | "lite";
+  databaseEngine?: "mysql" | "sqlite";
   capabilities: {
     readonly: boolean;
     write: boolean;
@@ -29,6 +31,8 @@ const systemInfoSchema = {
   version: z.string(),
   schemaVersion: z.number().int().nonnegative(),
   transport: z.literal("stdio"),
+  edition: z.enum(["full", "lite"]).optional(),
+  databaseEngine: z.enum(["mysql", "sqlite"]).optional(),
   capabilities: z.object({
     readonly: z.boolean(),
     write: z.boolean(),
@@ -68,7 +72,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     input: unknown,
   ): Promise<CallToolResult> => {
     try {
-      const result = options.gateway.call(name, input, {
+      const result = await options.gateway.call(name, input, {
         actorName: clientActorName(server),
       });
       if (!result.ok) return toolError(result.error.code, result.error.message);
@@ -124,7 +128,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         },
       },
       async (input: unknown): Promise<CallToolResult> =>
-        runTool(contract.name, input),
+        await runTool(contract.name, input),
     );
   }
   if (options.gateway.writeEnabled) {
@@ -143,7 +147,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         },
       },
       async (input: unknown): Promise<CallToolResult> =>
-        runTool("write.prepare", input),
+        await runTool("write.prepare", input),
     );
   }
   return server;

@@ -167,7 +167,9 @@ test("项目生命周期显式记录原因且取消后可归档与重开", async
   await expect(page.locator(".project-status .el-tag").first()).toHaveText(
     "进行中",
   );
-  await expect(page.getByRole("button", { name: "结项项目", exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "结项项目", exact: true }),
+  ).toBeVisible();
   for (const [button, reason, expected] of [
     ["暂停项目", "等待业务确认", "已暂停"],
     ["恢复项目", "业务已确认", "进行中"],
@@ -243,11 +245,13 @@ test("默认交付验收通过后可结项并重开，保留结项历史", async
     })
   ).json();
   const projectRequirements = await (
-    await request.get(`/api/requirements?projectId=${projectId}&page=1&pageSize=100`)
+    await request.get(
+      `/api/requirements?projectId=${projectId}&page=1&pageSize=100`,
+    )
   ).json();
-  expect(projectRequirements.items.map((item: { id: number }) => item.id)).toContain(
-    requirement.id,
-  );
+  expect(
+    projectRequirements.items.map((item: { id: number }) => item.id),
+  ).toContain(requirement.id);
 
   await page.goto(`/projects/${projectId}`);
   await page.getByRole("button", { name: "开始项目", exact: true }).click();
@@ -275,8 +279,12 @@ test("默认交付验收通过后可结项并重开，保留结项历史", async
 
   await panel.getByRole("button", { name: "提交验收", exact: true }).click();
   const submission = page.getByRole("dialog", { name: "提交交付验收" });
-  await submission.getByLabel("不可变文本证据").fill("版本 1.0 已部署，登录验收通过");
-  await submission.getByRole("button", { name: "提交给验收人", exact: true }).click();
+  await submission
+    .getByLabel("不可变文本证据")
+    .fill("版本 1.0 已部署，登录验收通过");
+  await submission
+    .getByRole("button", { name: "提交给验收人", exact: true })
+    .click();
   await expect(panel.getByRole("heading", { name: /待验收/ })).toBeVisible();
   await panel
     .locator("label.el-radio-button")
@@ -290,11 +298,20 @@ test("默认交付验收通过后可结项并重开，保留结项历史", async
     .click();
   await expect(panel.getByText("通过", { exact: true })).toBeVisible();
   expect(
-    (await (await request.get(`/api/deliveries/${(await request.get(`/api/projects/${projectId}/deliveries`).then((r) => r.json())).items[0].id}/acceptance-rounds`)).json())[0].status,
+    (
+      await (
+        await request.get(
+          `/api/deliveries/${(await request.get(`/api/projects/${projectId}/deliveries`).then((r) => r.json())).items[0].id}/acceptance-rounds`,
+        )
+      ).json()
+    )[0].status,
   ).toBe("passed");
 
   await page.getByRole("button", { name: "结项项目", exact: true }).click();
-  await page.getByRole("dialog").getByRole("textbox").fill("默认交付已验收通过");
+  await page
+    .getByRole("dialog")
+    .getByRole("textbox")
+    .fill("默认交付已验收通过");
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "确认", exact: true })
@@ -303,9 +320,9 @@ test("默认交付验收通过后可结项并重开，保留结项历史", async
     "已结项",
   );
   expect(
-    (await (await request.get(`/api/projects/${projectId}/closures`)).json()).map(
-      (closure: { action: string }) => closure.action,
-    ),
+    (
+      await (await request.get(`/api/projects/${projectId}/closures`)).json()
+    ).map((closure: { action: string }) => closure.action),
   ).toEqual(["close"]);
 
   await page.getByRole("button", { name: "重开项目", exact: true }).click();
@@ -318,14 +335,14 @@ test("默认交付验收通过后可结项并重开，保留结项历史", async
     "进行中",
   );
   expect(
-    (await (await request.get(`/api/projects/${projectId}/closures`)).json()).map(
-      (closure: { action: string }) => closure.action,
-    ),
+    (
+      await (await request.get(`/api/projects/${projectId}/closures`)).json()
+    ).map((closure: { action: string }) => closure.action),
   ).toEqual(["close", "reopen"]);
   expect(
-    (await (await request.get(`/api/projects/${projectId}/events`)).json()).items.map(
-      (event: { action: string }) => event.action,
-    ),
+    (
+      await (await request.get(`/api/projects/${projectId}/events`)).json()
+    ).items.map((event: { action: string }) => event.action),
   ).toEqual(expect.arrayContaining(["project_closed", "project_reopen"]));
   expect(requirement.projectId).toBe(projectId);
 });
@@ -333,7 +350,9 @@ test("默认交付验收通过后可结项并重开，保留结项历史", async
 test("验收不通过关联问题后可重新提交并通过", async ({ page, request }) => {
   const stamp = Date.now();
   const created = await (
-    await request.post("/api/projects", { data: { name: `验收重提项目${stamp}` } })
+    await request.post("/api/projects", {
+      data: { name: `验收重提项目${stamp}` },
+    })
   ).json();
   const projectId = created.project.id as number;
   const requirement = await (
@@ -360,7 +379,10 @@ test("验收不通过关联问题后可重新提交并通过", async ({ page, re
 
   await page.goto(`/projects/${projectId}`);
   await page.getByRole("button", { name: "开始项目", exact: true }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "开始项目", exact: true }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "开始项目", exact: true })
+    .click();
   await page.getByRole("tab", { name: "交付验收", exact: true }).click();
   const panel = page.getByRole("tabpanel", { name: "交付验收" });
   await panel.getByRole("button", { name: "确认范围", exact: true }).click();
@@ -369,29 +391,51 @@ test("验收不通过关联问题后可重新提交并通过", async ({ page, re
     .locator("label.el-checkbox")
     .filter({ hasText: `验收重提范围${stamp}` })
     .click();
-  await page.getByRole("dialog", { name: "确认交付范围" }).getByRole("button", { name: "确认范围", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "确认交付范围" })
+    .getByRole("button", { name: "确认范围", exact: true })
+    .click();
 
   const submitRound = async (evidence: string) => {
     await panel.getByRole("button", { name: "提交验收", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "提交交付验收" });
     await dialog.getByLabel("不可变文本证据").fill(evidence);
-    await dialog.getByRole("button", { name: "提交给验收人", exact: true }).click();
+    await dialog
+      .getByRole("button", { name: "提交给验收人", exact: true })
+      .click();
     await expect(panel.getByRole("heading", { name: /待验收/ })).toBeVisible();
   };
   const selectOutcome = async (label: string) =>
     panel
       .locator("label.el-radio-button")
       .filter({ hasText: new RegExp(`^${label}$`) });
+  const submitResults = async () => {
+    const resultsSaved = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        response.url().includes("/api/acceptance-rounds/") &&
+        new URL(response.url()).pathname.endsWith("/results"),
+    );
+    await panel
+      .getByRole("button", { name: "提交验收结果", exact: true })
+      .click();
+    const resultsResponse = await resultsSaved;
+    expect(resultsResponse.status(), await resultsResponse.text()).toBe(200);
+  };
 
   await submitRound("首轮验收发现问题");
   await (await selectOutcome("不通过")).click();
   await panel.getByPlaceholder("填写不通过原因").fill("资料区块未显示");
   await panel.locator(".acceptance-section .el-select").click();
   await page.getByRole("option", { name: issue.title, exact: true }).click();
-  await panel.getByRole("button", { name: "提交验收结果", exact: true }).click();
+  await submitResults();
 
-  const delivery = (await (await request.get(`/api/projects/${projectId}/deliveries`)).json()).items[0];
-  const rounds = await (await request.get(`/api/deliveries/${delivery.id}/acceptance-rounds`)).json();
+  const delivery = (
+    await (await request.get(`/api/projects/${projectId}/deliveries`)).json()
+  ).items[0];
+  const rounds = await (
+    await request.get(`/api/deliveries/${delivery.id}/acceptance-rounds`)
+  ).json();
   expect(rounds[0].status).toBe("failed");
   expect(rounds[0].items[0]).toMatchObject({
     result: "failed",
@@ -401,11 +445,13 @@ test("验收不通过关联问题后可重新提交并通过", async ({ page, re
 
   await submitRound("资料区块已修复并重新验收");
   await (await selectOutcome("通过")).click();
-  await panel.getByRole("button", { name: "提交验收结果", exact: true }).click();
+  await submitResults();
   const completedRounds = await (
     await request.get(`/api/deliveries/${delivery.id}/acceptance-rounds`)
   ).json();
-  expect(completedRounds.map((round: { status: string }) => round.status)).toEqual(["failed", "passed"]);
+  expect(
+    completedRounds.map((round: { status: string }) => round.status),
+  ).toEqual(["failed", "passed"]);
   expect(completedRounds[1].items[0].result).toBe("passed");
 });
 test("私人需求整树先预览再确认共享", async ({ page, request }) => {
@@ -986,8 +1032,13 @@ test("交付面板可新增批次并显示服务端结果", async ({ page, reque
   await dialog.getByLabel("批次名称").fill(batchName);
   await dialog.getByRole("button", { name: "创建批次", exact: true }).click();
   await expect(
-    page.getByRole("tabpanel", { name: "交付验收" }).locator(".panel-toolbar").getByText(batchName, { exact: true }),
+    page
+      .getByRole("tabpanel", { name: "交付验收" })
+      .locator(".panel-toolbar")
+      .getByText(batchName, { exact: true }),
   ).toBeVisible();
   const listed = await request.get(`/api/projects/${projectId}/deliveries`);
-  expect((await listed.json()).items.map((item: { name: string }) => item.name)).toContain(batchName);
+  expect(
+    (await listed.json()).items.map((item: { name: string }) => item.name),
+  ).toContain(batchName);
 });

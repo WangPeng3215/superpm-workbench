@@ -1,5 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import Database from "better-sqlite3";
+import {
+  describe,
+  openTestDatabase,
+  createApp,
+} from "./mysql-legacy-helper.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import type Database from "../src/db/database.js";
 import {
   existsSync,
   mkdtempSync,
@@ -11,7 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { createApp } from "../src/app";
+
 import { authedInject } from "./auth-helper";
 import { requirementRootPath } from "./workspace-helper";
 
@@ -96,18 +101,20 @@ describe("artifact service", () => {
     });
   }
   // 测试直连数据库：模拟升级前已写入的历史 ~$ 索引记录
-  function withDatabase<T>(work: (db: Database.Database) => T): T {
-    const db = new Database(join(directory, "test.sqlite"));
+  async function withDatabase<T>(
+    work: (db: Database.Database) => T | Promise<T>,
+  ): Promise<T> {
+    const db = await openTestDatabase(join(directory, "test.sqlite"));
     try {
-      return work(db);
+      return await work(db);
     } finally {
-      db.close();
+      await db.close();
     }
   }
-  function insertLegacyTemporaryNode(name: string): number {
-    return withDatabase((db) => {
+  async function insertLegacyTemporaryNode(name: string): Promise<number> {
+    return withDatabase(async (db) => {
       const now = new Date().toISOString();
-      const result = db
+      const result = await db
         .prepare(
           "INSERT INTO artifact_nodes(requirement_id, parent_id, node_type, name, relative_path, indexed_at, status, created_at, updated_at) VALUES (?, NULL, 'file', ?, ?, ?, 'normal', ?, ?)",
         )
@@ -378,34 +385,36 @@ describe("artifact service", () => {
     const tempName = "~$正式方案.docx";
     const tempPath = join(requirementRoot(), tempName);
     writeFileSync(tempPath, "wps-crash-leftover");
-    const tempId = insertLegacyTemporaryNode(tempName);
-    withDatabase((db) => {
-      db.prepare(
-        "INSERT INTO issue_artifact_links(issue_id, artifact_id, relation_type, created_at) VALUES (?, ?, 'reference', ?)",
-      ).run(issue.id, tempId, new Date().toISOString());
+    const tempId = await insertLegacyTemporaryNode(tempName);
+    await withDatabase(async (db) => {
+      await db
+        .prepare(
+          "INSERT INTO issue_artifact_links(issue_id, artifact_id, relation_type, created_at) VALUES (?, ?, 'reference', ?)",
+        )
+        .run(issue.id, tempId, new Date().toISOString());
     });
     const first = await app.inject({
       method: "POST",
       url: `/api/requirements/${requirementId}/artifacts/refresh`,
     });
     expect(first.statusCode).toBe(200);
-    const stateAfterFirst = withDatabase((db) => ({
-      temp: db
+    const stateAfterFirst = await withDatabase(async (db) => ({
+      temp: (await db
         .prepare("SELECT id FROM artifact_nodes WHERE id=?")
-        .get(tempId) as { id: number } | undefined,
-      formal: db
+        .get(tempId)) as { id: number } | undefined,
+      formal: (await db
         .prepare("SELECT id, status FROM artifact_nodes WHERE id=?")
-        .get(formal.id) as { id: number; status: string } | undefined,
-      formalLinks: db
+        .get(formal.id)) as { id: number; status: string } | undefined,
+      formalLinks: (await db
         .prepare(
           "SELECT COUNT(*) AS total FROM issue_artifact_links WHERE artifact_id=?",
         )
-        .get(formal.id) as { total: number },
-      tempLinks: db
+        .get(formal.id)) as { total: number },
+      tempLinks: (await db
         .prepare(
           "SELECT COUNT(*) AS total FROM issue_artifact_links WHERE artifact_id=?",
         )
-        .get(tempId) as { total: number },
+        .get(tempId)) as { total: number },
     }));
     expect(stateAfterFirst.temp).toBeUndefined();
     expect(stateAfterFirst.formal).toMatchObject({
@@ -423,11 +432,15 @@ describe("artifact service", () => {
     });
     expect(second.statusCode).toBe(200);
     expect(
-      withDatabase(
-        (db) =>
-          db
-            .prepare("SELECT COUNT(*) AS total FROM artifact_nodes WHERE id=?")
-            .get(tempId) as { total: number },
+      (
+        await withDatabase(
+          async (db) =>
+            (await db
+              .prepare(
+                "SELECT COUNT(*) AS total FROM artifact_nodes WHERE id=?",
+              )
+              .get(tempId)) as { total: number },
+        )
       ).total,
     ).toBe(0);
     expect(
@@ -439,7 +452,7 @@ describe("artifact service", () => {
 
   it("服务启动时清理历史 ~$ 记录，重复启动保持幂等", async () => {
     const formal = (await createFile("启动保留.md", null, "内容")).json();
-    const tempId = insertLegacyTemporaryNode("~$启动清理.docx");
+    const tempId = await insertLegacyTemporaryNode("~$启动清理.docx");
     const options = {
       databasePath: join(directory, "test.sqlite"),
       workspacePath: join(directory, "workspace"),
@@ -448,13 +461,13 @@ describe("artifact service", () => {
     await app.close();
     app = await createApp(options);
     await authedInject(app);
-    const afterFirstStart = withDatabase((db) => ({
-      temp: db
+    const afterFirstStart = await withDatabase(async (db) => ({
+      temp: (await db
         .prepare("SELECT id FROM artifact_nodes WHERE id=?")
-        .get(tempId) as { id: number } | undefined,
-      formal: db
+        .get(tempId)) as { id: number } | undefined,
+      formal: (await db
         .prepare("SELECT id FROM artifact_nodes WHERE id=?")
-        .get(formal.id) as { id: number } | undefined,
+        .get(formal.id)) as { id: number } | undefined,
     }));
     expect(afterFirstStart.temp).toBeUndefined();
     expect(afterFirstStart.formal).toBeDefined();
@@ -462,13 +475,13 @@ describe("artifact service", () => {
     await app.close();
     app = await createApp(options);
     await authedInject(app);
-    const afterSecondStart = withDatabase((db) => ({
-      temp: db
+    const afterSecondStart = await withDatabase(async (db) => ({
+      temp: (await db
         .prepare("SELECT id FROM artifact_nodes WHERE id=?")
-        .get(tempId) as { id: number } | undefined,
-      formal: db
+        .get(tempId)) as { id: number } | undefined,
+      formal: (await db
         .prepare("SELECT id FROM artifact_nodes WHERE id=?")
-        .get(formal.id) as { id: number } | undefined,
+        .get(formal.id)) as { id: number } | undefined,
     }));
     expect(afterSecondStart.temp).toBeUndefined();
     expect(afterSecondStart.formal).toBeDefined();

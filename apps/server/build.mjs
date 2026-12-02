@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { cpSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -12,7 +12,10 @@ await build({
     index: "src/index.ts",
     "mcp/stdio": "src/mcp/stdio.ts",
     "backup-cli": "src/backup-cli.ts",
+    "server-backup-cli": "src/server-backup-cli.ts",
     "db/migrate-cli": "src/db/migrate-cli.ts",
+    "db/mysql-migrate-cli": "src/db/mysql-migrate-cli.ts",
+    "db/import-sqlite-cli": "src/db/import-sqlite-cli.ts",
   },
   outdir: "dist",
   bundle: true,
@@ -29,4 +32,10 @@ await build({
   },
   legalComments: "none",
   logLevel: "info",
+});
+
+// Keep the MySQL baseline with the built artifact; container packaging also
+// preserves apps/server/drizzle-mysql for the default runtime lookup.
+cpSync(join(root, "drizzle-mysql"), join(root, "dist/drizzle-mysql"), {
+  recursive: true,
 });

@@ -1,6 +1,6 @@
 {
   "name": "superpm-workbench",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -11,16 +11,28 @@
     "node": ">=22.12.0 <25"
   },
   "scripts": {
-    "dev": "concurrently -k -n server,web -c cyan,green \"npm run dev -w @superpm/server\" \"npm run dev -w @superpm/web\"",
-    "build": "npm run build -w @superpm/web && npm run build -w @superpm/server",
-    "start": "npm run start -w @superpm/server",
+    "dev": "node scripts/run-edition.mjs full dev",
+    "build": "npm run build:full && npm run build:lite",
+    "start": "npm run start:full",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "vitest run",
     "db:migrate": "npm run db:migrate -w @superpm/server",
     "backup": "npm run backup -w @superpm/server --",
+    "server:backup": "npm run server:backup -w @superpm/server --",
+    "server:restore": "npm run server:restore -w @superpm/server --",
     "test:e2e": "npm run build -w @superpm/web && playwright test",
+    "test:e2e:lite": "npm run build:lite && playwright test --config playwright.lite.config.ts",
     "format": "prettier --write apps packages tests scripts *.ts *.json",
-    "format:check": "prettier --check apps packages tests scripts *.ts *.json"
+    "format:check": "prettier --check apps packages tests scripts *.ts *.json",
+    "dev:full": "node scripts/run-edition.mjs full dev",
+    "dev:lite": "node scripts/run-edition.mjs lite dev",
+    "build:full": "node scripts/run-edition.mjs full build",
+    "build:lite": "node scripts/run-edition.mjs lite build",
+    "start:full": "node scripts/run-edition.mjs full start",
+    "start:lite": "node scripts/run-edition.mjs lite start",
+    "mcp:full": "node scripts/run-edition.mjs full mcp",
+    "mcp:lite": "node scripts/run-edition.mjs lite mcp",
+    "backup:lite": "node scripts/run-edition.mjs lite backup"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.0",

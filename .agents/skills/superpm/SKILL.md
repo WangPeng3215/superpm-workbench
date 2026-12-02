@@ -7,6 +7,12 @@ description: superPM Workbench 使用入口。用于了解 superPM 的产品能�
 
 本 Skill 面向已部署的 Release 安装版，只覆盖三件事：superPM 能做什么、MCP 能做什么、如何启动服务。
 
+## 两种产品
+
+- `superPM-workbench`：MySQL 完整版，支持团队协作与云端/私有部署；默认本机端口 3001，首次服务器启动须显式配置管理员密码和数据库。
+- `superPM-workbench-lite`：SQLite 本地个人版，无需 MySQL；默认端口 3002，只允许回环访问。保留个人项目、需求、任务、交付与资料，不提供团队、成员和角色管理。本机初始账号为 `admin` / `admin123`，建议首次登录后修改。
+- 先读取用户提供的安装目录 `install.json` 或实际调用 `system.info` 判断产品。不要按版本号、目录名或客户端名称猜测数据库。两个产品使用独立数据根、会话和更新渠道，不能混装或交叉更新。旧 v1.3.0 的 `superPM` 数据目录不自动迁移。
+
 ## 何时使用
 
 - 需要了解 superPM 的产品能力、数据位置或更新方式。
@@ -27,7 +33,7 @@ description: superPM Workbench 使用入口。用于了解 superPM 的产品能�
 - 便签：卡片内编辑与自动保存，搜索、置顶、筛选、归档、删除，可转为每日任务。
 - 工具箱：维护常用工具的名称、地址、图标与分类；全局悬浮入口可拖动，快捷弹窗按收藏搜索并打开。
 - 富文本：需求描述、需求文档与会议正文共用 Tiptap 编辑器，支持颜色、高亮、需求引用、表格与文本对齐/缩进。
-- 本地数据：SQLite 数据库与 `workspace/` 文件目录，数据根可配置；更新在应用内完成，升级前自动备份，失败可回滚。
+- 本地个人版数据：SQLite 数据库与 `workspace/` 文件目录，数据根可配置；安装版在应用内更新，升级前自动备份，失败可回滚。完整版业务数据在 MySQL、文件在独立数据根，升级须先显式备份后手动部署，不能使用 SQLite 文件回滚。
 
 MCP 提供需求、问题、文档、会议与便签的只读查询，以及默认关闭的受控写入。
 
@@ -42,7 +48,7 @@ MCP 提供需求、问题、文档、会议与便签的只读查询，以及默�
 ### 命令
 
 ```powershell
-SuperPM.cmd                       # 启动，默认 http://127.0.0.1:3001
+SuperPM.cmd                       # 启动：Full 默认 3001，Lite 默认 3002
 SuperPM.cmd --version
 SuperPM.cmd --home
 Stop.cmd                          # 优雅停止
@@ -50,15 +56,15 @@ Stop.cmd -Home D:\data\superPM    # 显式指定数据根
 Stop.cmd -Force                   # 优雅停止失败时强制结束
 ```
 
-- 服务只监听本机，浏览器打开 `http://127.0.0.1:3001`；打开页面先登录。
+- 本机安装版默认回环，打开实际产品的端口后先登录；Lite 只能本机访问，Full 对外部署须由用户单独配置。
 - 不要用 `taskkill` 或其他通用进程工具代替 `Stop.cmd`。
 - 应用更新在「系统设置 → 版本与更新」；更新后重启 MCP 客户端以加载新工具。
 
 ### 数据根
 
-优先级：`SUPERPM_HOME` 环境变量 > `%APPDATA%\superPM\config.json` 指针 > 默认 `%LOCALAPPDATA%\superPM`。
+优先级：`SUPERPM_HOME` 环境变量 > `%APPDATA%/<产品名>/config.json` 指针 > 默认 `%LOCALAPPDATA%/<产品名>`。产品目录名分别为 `superPM-workbench` 与 `superPM-workbench-lite`。显式数据根也校验产品标记，拒绝串用。
 
-数据根包含 `data/`（SQLite）、`workspace/`（需求文件、图片、产出物）、`logs/`、`backups/`、`runtime/`、`updates/` 与可选 `.env`。查看当前数据根用 `SuperPM.cmd --home`。
+Lite 数据根包含 `data/`（SQLite）、`workspace/`（需求文件、图片、产出物）、`logs/`、`backups/`、`runtime/`、`updates/` 与可选 `.env`。Full 的业务库在 MySQL，数据根用于文件与运行状态。查看当前数据根用 `SuperPM.cmd --home`。
 
 ## MCP 能力
 
@@ -69,6 +75,7 @@ Stop.cmd -Force                   # 优雅停止失败时强制结束
 - 自动写：需求记忆更新、白名单文本文件创建与更新。不需要令牌，但仍需写开关、幂等键、路径/格式校验与审计；更新已有文件必须带 `expectedVersion`。
 - 写入默认关闭，模型不能自行开启；正式写入必须获得用户明确授权。
 - 当前 stdio 无可信项目账号，项目共享需求及其资源默认拒绝访问；没有项目、项目任务、交付或项目资料工具，不能用 MCP 客户端名或 HTTP 登录态绕过。
+- 上述项目身份限制适用于 Full；Lite stdio 使用同一本机个人拥有者，可以查询本人项目关联需求，但仍不开放通用 SQL 或任意文件权限，写开关和确认令牌保持有效。
 - 工具是否真的可用，以实际 MCP 客户端调用 `system.info` 或工具列表为准，不要凭仓库或文档假定已连接。
 - 工具分组与完整入参、返回、错误码见 `references/mcp-guide.md` 与 `docs/mcp.md`。
 

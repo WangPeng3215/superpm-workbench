@@ -1,7 +1,8 @@
+import { describe, openTestDatabase } from "./mysql-legacy-helper.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import Database from "better-sqlite3";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import type Database from "../src/db/database.js";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +21,7 @@ import type {
   Note,
   Requirement,
 } from "@superpm/shared";
-import { migrate } from "../src/db/migrate.js";
+
 import { createMcpServer } from "../src/mcp/server.js";
 import { ArtifactService } from "../src/services/artifacts.js";
 import { DailyTaskService } from "../src/services/daily-tasks.js";
@@ -69,8 +70,8 @@ describe("MCP 会议与便签能力", () => {
     directory = mkdtempSync(join(tmpdir(), "superpm-mcp-meeting-note-"));
     const workspace = join(directory, "workspace");
     mkdirSync(workspace, { recursive: true });
-    db = new Database(join(directory, "test.sqlite"));
-    migrate(db);
+    db = await openTestDatabase(join(directory, "test.sqlite"));
+
     requirements = new RequirementService(db);
     directories = new RequirementDirectoryResolver(db, workspace);
     artifacts = new ArtifactService(db, workspace, requirements, directories);
@@ -123,7 +124,7 @@ describe("MCP 会议与便签能力", () => {
 
   afterEach(async () => {
     await close();
-    db.close();
+    await db.close();
     rmSync(directory, { recursive: true, force: true });
   });
 
@@ -192,53 +193,53 @@ describe("MCP 会议与便签能力", () => {
     });
   };
 
-  const createRequirement = (name = "关联需求") =>
-    requirements.create({
+  const createRequirement = async (name = "关联需求") =>
+    (await requirements.create({
       name,
       proposedAt: "2026-10-15",
-    }) as Requirement;
+    })) as Requirement;
 
-  const seedMeetings = () => {
-    const requirement = createRequirement("会议关联需求");
-    const weekly = meetings.create({
+  const seedMeetings = async () => {
+    const requirement = await createRequirement("会议关联需求");
+    const weekly = (await meetings.create({
       title: "周例会",
       type: "weekly",
       meetingTime: "2026-10-01T02:00:00.000Z",
       requirementIds: [requirement.id],
       contentHtml: richHtml,
-    }) as Meeting;
-    const requirementMeeting = meetings.create({
+    })) as Meeting;
+    const requirementMeeting = (await meetings.create({
       title: "需求沟通会",
       type: "requirement",
       meetingTime: "2026-10-15T02:00:00.000Z",
       contentHtml: "<p>讨论支付流程</p>",
-    }) as Meeting;
-    const training = meetings.create({
+    })) as Meeting;
+    const training = (await meetings.create({
       title: "新人培训",
       type: "training",
       meetingTime: "2026-10-20T02:00:00.000Z",
       contentHtml: "<p>介绍工作台</p>",
-    }) as Meeting;
+    })) as Meeting;
     return { requirement, weekly, requirementMeeting, training };
   };
 
-  const seedNotes = () => {
-    const pinned = notes.create({
+  const seedNotes = async () => {
+    const pinned = (await notes.create({
       title: "灵感A",
       content: "第一条灵感内容",
       isPinned: true,
-    }) as Note;
+    })) as Note;
     const longContent = "长".repeat(150);
-    const memo = notes.create({
+    const memo = (await notes.create({
       title: "工作备忘",
       content: longContent,
       type: "work_memo",
-    }) as Note;
-    const archived = notes.create({
+    })) as Note;
+    const archived = (await notes.create({
       title: "旧想法",
       content: "归档内容 关键词收藏",
-    }) as Note;
-    notes.update(archived.id, { isArchived: true });
+    })) as Note;
+    await notes.update(archived.id, { isArchived: true });
     return { pinned, memo, archived, longContent };
   };
 
@@ -275,7 +276,7 @@ describe("MCP 会议与便签能力", () => {
   });
 
   it("会议列表分页与筛选返回摘要，详情返回完整富文本正文", async () => {
-    const { requirement, weekly } = seedMeetings();
+    const { requirement, weekly } = await seedMeetings();
 
     const firstPage = await dataOf<McpMeetingListData>("meeting.list", {
       pageSize: 2,
@@ -336,7 +337,7 @@ describe("MCP 会议与便签能力", () => {
   });
 
   it("会议只读错误：无效 ID、非法分页与倒置时间范围", async () => {
-    seedMeetings();
+    await seedMeetings();
     expect((await errorOf("meeting.get", { id: 9999 })).error.code).toBe(
       "NOT_FOUND",
     );
@@ -361,7 +362,7 @@ describe("MCP 会议与便签能力", () => {
   });
 
   it("便签列表默认排除归档且不返回正文，归档筛选与全文检索可显式指定", async () => {
-    const { pinned, memo, archived, longContent } = seedNotes();
+    const { pinned, memo, archived, longContent } = await seedNotes();
 
     const active = await dataOf<McpNoteListData>("note.list");
     expect(active.total).toBe(2);
@@ -413,8 +414,8 @@ describe("MCP 会议与便签能力", () => {
   });
 
   it("会议写入：创建保留 HTML 与需求关联，部分更新不清空未提交字段，删除级联关联", async () => {
-    const requirement = createRequirement("会议写入需求");
-    const extra = createRequirement("另一个需求");
+    const requirement = await createRequirement("会议写入需求");
+    const extra = await createRequirement("另一个需求");
     const created = await perform<McpMeetingWriteData>(
       "meeting.create",
       {
@@ -432,7 +433,7 @@ describe("MCP 会议与便签能力", () => {
     expect(created.meeting.requirementCount).toBe(1);
     expect(created.changedFields).toContain("contentHtml");
 
-    const stored = db
+    const stored = await db
       .prepare(
         "SELECT title, content_html, meeting_time FROM meetings WHERE id=?",
       )
@@ -488,7 +489,7 @@ describe("MCP 会议与便签能力", () => {
     );
     expect(cleared.meeting.requirementCount).toBe(0);
     expect(
-      db
+      await db
         .prepare(
           "SELECT COUNT(*) AS count FROM meeting_requirements WHERE meeting_id=?",
         )
@@ -512,11 +513,15 @@ describe("MCP 会议与便签能力", () => {
       "idem-meeting-delete-01",
     );
     expect(deleted).toEqual({ meetingId: created.meeting.id, deleted: true });
-    expect(db.prepare("SELECT COUNT(*) AS count FROM meetings").get()).toEqual({
+    expect(
+      await db.prepare("SELECT COUNT(*) AS count FROM meetings").get(),
+    ).toEqual({
       count: 0,
     });
     expect(
-      db.prepare("SELECT COUNT(*) AS count FROM meeting_requirements").get(),
+      await db
+        .prepare("SELECT COUNT(*) AS count FROM meeting_requirements")
+        .get(),
     ).toEqual({ count: 0 });
     expect(
       (await errorOf("meeting.get", { id: created.meeting.id })).error.code,
@@ -524,7 +529,7 @@ describe("MCP 会议与便签能力", () => {
   });
 
   it("会议写入业务校验：无效需求、缺失确认令牌与无效 ID", async () => {
-    const requirement = createRequirement();
+    const requirement = await createRequirement();
     const invalidRequirement = await performRaw(
       "meeting.create",
       {
@@ -540,7 +545,9 @@ describe("MCP 会议与便签能力", () => {
       (invalidRequirement.content as { text: string }[])[0].text,
     ) as CallError;
     expect(invalidBody.error.code).toBe("VALIDATION_ERROR");
-    expect(db.prepare("SELECT COUNT(*) AS count FROM meetings").get()).toEqual({
+    expect(
+      await db.prepare("SELECT COUNT(*) AS count FROM meetings").get(),
+    ).toEqual({
       count: 0,
     });
 
@@ -664,7 +671,7 @@ describe("MCP 会议与便签能力", () => {
       exists: true,
     });
     expect(
-      db
+      await db
         .prepare(
           "SELECT title, description, plan_date, estimated_minutes FROM daily_tasks WHERE id=?",
         )
@@ -684,7 +691,7 @@ describe("MCP 会议与便签能力", () => {
     expect(second.created).toBe(false);
     expect(second.task.id).toBe(first.task.id);
     expect(
-      db.prepare("SELECT COUNT(*) AS count FROM daily_tasks").get(),
+      await db.prepare("SELECT COUNT(*) AS count FROM daily_tasks").get(),
     ).toEqual({ count: 1 });
 
     const failing = await perform<McpNoteWriteData>(
@@ -692,8 +699,8 @@ describe("MCP 会议与便签能力", () => {
       { title: "失败便签", content: "不应被标记" },
       "idem-note-create-03",
     );
-    db.exec(
-      "CREATE TRIGGER block_task_insert BEFORE INSERT ON daily_tasks BEGIN SELECT RAISE(ABORT, 'task insert blocked'); END",
+    await db.exec(
+      "CREATE TRIGGER block_task_insert BEFORE INSERT ON daily_tasks FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='task insert blocked'",
     );
     const failed = await performRaw(
       "note.convertToTask",
@@ -703,12 +710,12 @@ describe("MCP 会议与便签能力", () => {
     expect(failed.isError).toBe(true);
     expect(
       (
-        db
+        (await db
           .prepare("SELECT converted_task_id FROM notes WHERE id=?")
-          .get(failing.note.id) as { converted_task_id: number | null }
+          .get(failing.note.id)) as { converted_task_id: number | null }
       ).converted_task_id,
     ).toBeNull();
-    db.exec("DROP TRIGGER block_task_insert");
+    await db.exec("DROP TRIGGER block_task_insert");
 
     const retried = await perform<McpNoteConvertData>(
       "note.convertToTask",
@@ -724,12 +731,12 @@ describe("MCP 会议与便签能力", () => {
     );
     expect(noteRow.deleted).toBe(true);
     expect(
-      db
+      await db
         .prepare("SELECT COUNT(*) AS count FROM notes WHERE id=?")
         .get(note.note.id),
     ).toEqual({ count: 0 });
     expect(
-      db
+      await db
         .prepare("SELECT COUNT(*) AS count FROM daily_tasks WHERE id=?")
         .get(first.task.id),
     ).toEqual({ count: 1 });
@@ -747,7 +754,7 @@ describe("MCP 会议与便签能力", () => {
   });
 
   it("会议/便签写入审计不归属需求，摘要不含正文", async () => {
-    const requirement = createRequirement();
+    const requirement = await createRequirement();
     const meeting = await perform<McpMeetingWriteData>(
       "meeting.create",
       {
@@ -780,11 +787,11 @@ describe("MCP 会议与便签能力", () => {
       "idem-audit-meeting-03",
     );
 
-    const rows = db
+    const rows = (await db
       .prepare(
         "SELECT tool, requirement_id, target_type, outcome, result_summary FROM mcp_audit WHERE tool LIKE 'meeting.%' OR tool LIKE 'note.%' ORDER BY id",
       )
-      .all() as AuditRow[];
+      .all()) as AuditRow[];
     expect(rows.length).toBeGreaterThanOrEqual(10);
     for (const row of rows) {
       expect(row.requirement_id).toBeNull();
@@ -794,19 +801,19 @@ describe("MCP 会议与便签能力", () => {
     expect(rows.filter((row) => row.outcome === "success")).toHaveLength(5);
 
     const confirmationOwners = (
-      db
+      (await db
         .prepare(
           "SELECT DISTINCT requirement_id FROM mcp_write_confirmations WHERE tool LIKE 'meeting.%' OR tool LIKE 'note.%'",
         )
-        .all() as { requirement_id: number }[]
+        .all()) as { requirement_id: number }[]
     ).map((row) => row.requirement_id);
     expect(confirmationOwners).toEqual([0]);
   });
 
   it("既有需求/文档/问题只读工具在扩展后仍正常返回", async () => {
-    const requirement = createRequirement("回归需求");
-    directories.initialize(requirement.id);
-    issues.create(requirement.id, { title: "回归问题" });
+    const requirement = await createRequirement("回归需求");
+    await directories.initialize(requirement.id);
+    await issues.create(requirement.id, { title: "回归问题" });
 
     const requirementsData = await dataOf<McpRequirementListData>(
       "requirement.list",

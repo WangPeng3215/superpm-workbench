@@ -1,15 +1,13 @@
-import Database from "better-sqlite3";
-import { defaultPaths, ensurePaths } from "../config/index.js";
-import { migrate } from "./migrate.js";
+import { createMysqlDatabase, mysqlOptionsFromEnvironment } from "./mysql.js";
+import { migrateMysql } from "./mysql-migrate.js";
 
-export function migrateDefaultDatabase() {
-  const paths = defaultPaths();
-  ensurePaths(paths.databasePath, paths.workspacePath);
-  const db = new Database(paths.databasePath);
+/** Production migration target is MySQL. SQLite remains an explicit import source only. */
+export async function migrateDefaultDatabase(): Promise<string> {
+  const db = createMysqlDatabase(mysqlOptionsFromEnvironment());
   try {
-    migrate(db, undefined, paths.workspacePath);
+    await migrateMysql(db);
   } finally {
-    db.close();
+    await db.close();
   }
-  return paths.databasePath;
+  return "mysql";
 }

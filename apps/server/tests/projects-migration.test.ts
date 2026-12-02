@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
 import { migrate } from "../src/db/migrate";
 import { projectRoot } from "../src/config";
-import { AuthService } from "../src/services/auth";
 describe("项目迁移保留旧需求及工作区映射", () => {
   it("0021旧库升级不猜归属、不建项目、保持编号与作者；重跑幂等且外键有效", () => {
     const dir = mkdtempSync(join(tmpdir(), "superpm-project-migrate-"));
@@ -25,7 +24,9 @@ describe("项目迁移保留旧需求及工作区映射", () => {
       ))
         copyFileSync(join(source, file), join(old, file));
       migrate(db, old);
-      new AuthService(db).ensureSeed();
+      db.prepare(
+        "INSERT INTO users(username,display_name,password_hash,password_salt,is_admin,created_at,updated_at) VALUES ('admin','管理员','historical-fixture','historical-fixture',1,'now','now')",
+      ).run();
       const owner = (
         db.prepare("SELECT id FROM users WHERE username='admin'").get() as {
           id: number;

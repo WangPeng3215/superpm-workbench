@@ -1,8 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  describe,
+  openTestDatabase,
+  createApp,
+} from "./mysql-legacy-helper.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import type Database from "../src/db/database.js";
 import type { FastifyInstance } from "fastify";
 import { stages } from "@superpm/shared";
 import type {
@@ -12,7 +17,7 @@ import type {
   IssueDetail,
   IssueListResult,
 } from "@superpm/shared";
-import { createApp } from "../src/app";
+
 import { authedInject } from "./auth-helper";
 import { requirementRootPath } from "./workspace-helper";
 
@@ -352,14 +357,14 @@ describe("issues API with real SQLite", () => {
       description: "冒烟用例未通过",
     });
     // 直接固定 updated_at，验证列表严格按最近更新时间倒序
-    const inspection = new Database(join(directory, "test.sqlite"));
+    const inspection = await openTestDatabase(join(directory, "test.sqlite"));
     const setUpdatedAt = inspection.prepare(
       "UPDATE issues SET updated_at=? WHERE id=?",
     );
-    setUpdatedAt.run("2026-10-01T00:00:00.000Z", development.id);
-    setUpdatedAt.run("2026-10-02T00:00:00.000Z", testing.id);
-    setUpdatedAt.run("2026-10-03T00:00:00.000Z", ui.id);
-    inspection.close();
+    await setUpdatedAt.run("2026-10-01T00:00:00.000Z", development.id);
+    await setUpdatedAt.run("2026-10-02T00:00:00.000Z", testing.id);
+    await setUpdatedAt.run("2026-10-03T00:00:00.000Z", ui.id);
+    await inspection.close();
     const ordered = (
       await app.inject(`/api/requirements/${requirement.id}/issues`)
     ).json<IssueListResult>();
@@ -729,13 +734,13 @@ describe("issues API with real SQLite", () => {
       method: "DELETE",
       url: `/api/requirements/${requirement.id}/issues/${issue.id}`,
     });
-    const inspection = new Database(join(directory, "test.sqlite"));
-    const rows = inspection
+    const inspection = await openTestDatabase(join(directory, "test.sqlite"));
+    const rows = (await inspection
       .prepare(
         "SELECT COUNT(*) AS count FROM issue_artifact_links WHERE issue_id=?",
       )
-      .get(issue.id) as { count: number };
-    inspection.close();
+      .get(issue.id)) as { count: number };
+    await inspection.close();
     expect(rows.count).toBe(0);
     // 产出物本体不受问题删除影响：节点详情仍可访问
     expect(

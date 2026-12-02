@@ -1,12 +1,13 @@
 import { z } from "zod";
 
-/** 固定发布源：GitHub Release 的 latest 清单；应用与更新器共用同一地址。 */
+/** 按产品 tag 筛选 Release，避免全仓 latest 在 SQLite 与 MySQL 间串版。 */
 export const UPDATE_DEFAULT_MANIFEST_URL =
-  "https://github.com/WangPeng3215/superpm-workbench/releases/latest/download/update-manifest.json";
+  "https://api.github.com/repos/WangPeng3215/superpm-workbench/releases?per_page=100";
 
 // 与 scripts/install/updater.mjs 的允许列表保持一致，避免应用内检查与独立更新器判断不同。
 export const updateAllowedHosts = [
   "github.com",
+  "api.github.com",
   "objects.githubusercontent.com",
   "release-assets.githubusercontent.com",
   "github-releases.githubusercontent.com",
@@ -31,7 +32,9 @@ export const updateManifestArtifactSchema = z
 export const updateManifestSchema = z
   .object({
     manifestVersion: z.literal(1),
-    name: z.literal("superpm-workbench"),
+    name: z.enum(["superpm-workbench", "superpm-workbench-lite"]),
+    edition: z.enum(["full", "lite"]).optional(),
+    databaseEngine: z.enum(["mysql", "sqlite"]).optional(),
     version: z.string().regex(versionPattern, "更新清单版本号无效"),
     platform: z.string().trim().min(1).max(50),
     releasedAt: z.string().trim().min(1).max(100),
@@ -44,7 +47,19 @@ export const updateManifestSchema = z
     full: updateManifestArtifactSchema.optional(),
     update: updateManifestArtifactSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((manifest, ctx) => {
+    if (!manifest.edition && !manifest.databaseEngine) return; // 旧安装版清单由独立更新器单独处理。
+    const lite = manifest.name === "superpm-workbench-lite";
+    if (
+      manifest.edition !== (lite ? "lite" : "full") ||
+      manifest.databaseEngine !== (lite ? "sqlite" : "mysql")
+    )
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "更新清单产品与数据库身份不一致",
+      });
+  });
 export type UpdateManifest = z.infer<typeof updateManifestSchema>;
 
 export const updateInstallRequestSchema = z

@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "../db/database.js";
 import { createHash } from "node:crypto";
 import { currentUserScope } from "../db/scope.js";
 import { projectRolesFor } from "./project-access.js";
@@ -132,22 +132,26 @@ export class RequirementFileService {
     this.directories =
       directories ?? new RequirementDirectoryResolver(db, root);
   }
-  list(id: number, phase: Stage | "all", all: boolean): RequirementFileList {
-    this.requirements.get(id);
+  async list(
+    id: number,
+    phase: Stage | "all",
+    all: boolean,
+  ): Promise<Awaited<RequirementFileList>> {
+    await this.requirements.get(id);
     if (
       phase !== "all" &&
-      assertRequirementAccess(this.db, id).project_id === null
+      (await assertRequirementAccess(this.db, id)).project_id === null
     )
-      this.ensureScope(id, phase);
+      await this.ensureScope(id, phase);
     // all 模式：跨阶段聚合右栏七分类；其余按单阶段分组
     const rows = (
       phase === "all"
-        ? this.db
+        ? await this.db
             .prepare(
               "SELECT * FROM requirement_files WHERE requirement_id=? AND is_deleted=0 ORDER BY category, is_final DESC, updated_at DESC, id DESC",
             )
             .all(id)
-        : this.db
+        : await this.db
             .prepare(
               "SELECT * FROM requirement_files WHERE requirement_id=? AND phase=? AND is_deleted=0 ORDER BY category, is_final DESC, updated_at DESC, id DESC",
             )
@@ -184,14 +188,14 @@ export class RequirementFileService {
         ) ?? null,
     };
   }
-  create(id: number, input: unknown) {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, id, "artifact_write");
-        this.requirements.get(id);
+  async create(id: number, input: unknown) {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, id, "artifact_write");
+        await this.requirements.get(id);
         const data = requirementFileCreateSchema.parse(input);
         if (data.isFinal)
-          assertRequirementAccess(this.db, id, "artifact_manage");
+          await assertRequirementAccess(this.db, id, "artifact_manage");
         // 分类形态校验：链接语义按分类约束；text 作为轻量文档形态可在文件类分类下创建
         const allowed = fileCategoryKinds[data.category];
         if (
@@ -202,15 +206,15 @@ export class RequirementFileService {
           throw new DomainError("VALIDATION_ERROR", "该分类不支持链接条目");
         if (data.resourceType === "file" && allowed === "link")
           throw new DomainError("VALIDATION_ERROR", "该分类仅支持链接条目");
-        this.ensureScope(id, data.phase);
+        await this.ensureScope(id, data.phase);
         const now = new Date().toISOString();
         const status: AssetStatus = data.isFinal ? "final" : "draft";
-        return this.db.transaction(() => {
+        return await this.db.transaction(async () => {
           if (data.isFinal)
-            this.unmarkFinal(id, data.phase, data.category, data.name);
+            await this.unmarkFinal(id, data.phase, data.category, data.name);
           if (data.resourceType === "text") {
             // 文本资源：不入盘，直接存库
-            const result = this.db
+            const result = await this.db
               .prepare(
                 "INSERT INTO requirement_files(user_id, requirement_id, phase, category, name, file_name, kind, link_url, is_final, resource_type, storage_type, text_content, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, '', 'text', NULL, ?, 'text', 'database', ?, ?, ?, ?)",
               )
@@ -226,7 +230,7 @@ export class RequirementFileService {
                 now,
                 now,
               );
-            return this.row(id, Number(result.lastInsertRowid));
+            return await this.row(id, Number(result.lastInsertRowid));
           }
           if (data.resourceType === "link") {
             // 链接条目：只写索引，不落盘；协议白名单拒绝 javascript:/data: 等危险协议
@@ -235,7 +239,7 @@ export class RequirementFileService {
                 "VALIDATION_ERROR",
                 "链接仅支持 http(s):// 或 ftp:// 开头的地址",
               );
-            const result = this.db
+            const result = await this.db
               .prepare(
                 "INSERT INTO requirement_files(user_id, requirement_id, phase, category, name, file_name, kind, link_url, is_final, resource_type, storage_type, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, '', 'link', ?, ?, 'link', 'external', ?, ?, ?)",
               )
@@ -251,7 +255,7 @@ export class RequirementFileService {
                 now,
                 now,
               );
-            return this.row(id, Number(result.lastInsertRowid));
+            return await this.row(id, Number(result.lastInsertRowid));
           }
           // 文件条目：统一落 files/ 目录，相对路径入库
           const buffer = Buffer.from(data.data ?? "", "base64");
@@ -261,12 +265,12 @@ export class RequirementFileService {
               "文件大小应为 1 字节至 5 MB",
             );
           const fileName = `${randomUUID()}${extensionFor(data.name, data.mime)}`;
-          const directory = this.directory(id, ["files"]);
+          const directory = await this.directory(id, ["files"]);
           const path = join(directory, fileName);
           writeFileSync(path, buffer, { flag: "wx" });
           // 相对路径由目录映射推导，保证与实际落盘的物理目录名一致
-          const relativePath = `${this.directories.relativeRoot(id, "artifact_write")}/files/${fileName}`;
-          const result = this.db
+          const relativePath = `${await this.directories.relativeRoot(id, "artifact_write")}/files/${fileName}`;
+          const result = await this.db
             .prepare(
               "INSERT INTO requirement_files(user_id, requirement_id, phase, category, name, file_name, kind, link_url, is_final, resource_type, storage_type, relative_path, mime_type, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'file', NULL, ?, 'file', 'local', ?, ?, ?, ?, ?)",
             )
@@ -284,16 +288,16 @@ export class RequirementFileService {
               now,
               now,
             );
-          return this.row(id, Number(result.lastInsertRowid));
+          return await this.row(id, Number(result.lastInsertRowid));
         })();
       })
       .immediate();
   }
-  content(id: number, fileId: number) {
-    const file = this.row(id, fileId);
+  async content(id: number, fileId: number) {
+    const file = await this.row(id, fileId);
     this.assertContentable(file);
     if (file.resourceType === "text") {
-      const row = this.rawRow(file.id);
+      const row = await this.rawRow(file.id);
       if (row.text_content === null)
         throw new DomainError("NOT_FOUND", "文本内容不存在", 404);
       return {
@@ -302,23 +306,28 @@ export class RequirementFileService {
         content: row.text_content,
       };
     }
-    const path = this.resolveLocalPath(file);
-    this.assertLocalFile(file, path);
+    const path = await this.resolveLocalPath(file);
+    await this.assertLocalFile(file, path);
     const content = readFileSync(path, "utf8");
     return { file, content, version: contentVersion(content) };
   }
-  saveContent(id: number, fileId: number, input: unknown) {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, id, "artifact_write");
-        const file = this.row(id, fileId);
-        const raw = this.rawRow(fileId);
-        assertResourceWritable(this.db, id, raw.user_id, Boolean(raw.is_final));
+  async saveContent(id: number, fileId: number, input: unknown) {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, id, "artifact_write");
+        const file = await this.row(id, fileId);
+        const raw = await this.rawRow(fileId);
+        await assertResourceWritable(
+          this.db,
+          id,
+          raw.user_id,
+          Boolean(raw.is_final),
+        );
         this.assertContentable(file);
         const { content, expectedVersion } =
           requirementFileContentSchema.parse(input);
-        const current = this.content(id, fileId).content;
-        assertResourceVersion(
+        const current = (await this.content(id, fileId)).content;
+        await assertResourceVersion(
           this.db,
           id,
           contentVersion(current),
@@ -326,21 +335,21 @@ export class RequirementFileService {
           { file, content: current },
         );
         if (file.resourceType === "text") {
-          this.db
+          await this.db
             .prepare(
               "UPDATE requirement_files SET text_content=?, version=version+1, updated_at=? WHERE id=?",
             )
             .run(content, new Date().toISOString(), fileId);
-          return this.row(id, fileId);
+          return await this.row(id, fileId);
         }
-        const path = this.resolveLocalPath(file);
+        const path = await this.resolveLocalPath(file);
         if (existsSync(path) && lstatSync(path).isSymbolicLink())
           throw new DomainError("INVALID_PATH", "文件不能是符号链接");
         const previous = readFileSync(path);
         writeFileSync(path, content, "utf8");
         try {
-          this.touch(fileId);
-          return this.row(id, fileId);
+          await this.touch(fileId);
+          return await this.row(id, fileId);
         } catch (error) {
           try {
             writeFileSync(path, previous);
@@ -356,13 +365,13 @@ export class RequirementFileService {
       })
       .immediate();
   }
-  update(id: number, fileId: number, input: unknown) {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, id, "artifact_manage");
-        const file = this.row(id, fileId);
+  async update(id: number, fileId: number, input: unknown) {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, id, "artifact_manage");
+        const file = await this.row(id, fileId);
         const patch = requirementFileUpdateSchema.parse(input);
-        assertResourceVersion(
+        await assertResourceVersion(
           this.db,
           id,
           file.version,
@@ -377,16 +386,16 @@ export class RequirementFileService {
             : patch.isFinal
               ? "final"
               : "draft";
-        return this.db.transaction(() => {
+        return await this.db.transaction(async () => {
           if (nextStatus === "final")
-            this.unmarkFinal(
+            await this.unmarkFinal(
               id,
               file.phase,
               file.category,
               patch.name ?? file.name,
             );
           const now = new Date().toISOString();
-          this.db
+          await this.db
             .prepare(
               "UPDATE requirement_files SET name=?, description=?, status=?, is_final=?, version=version+1, updated_at=? WHERE id=?",
             )
@@ -401,17 +410,17 @@ export class RequirementFileService {
               now,
               fileId,
             );
-          return this.row(id, fileId);
+          return await this.row(id, fileId);
         })();
       })
       .immediate();
   }
-  remove(id: number, fileId: number, expectedVersion?: number) {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, id, "artifact_manage");
-        const current = this.row(id, fileId);
-        assertResourceVersion(
+  async remove(id: number, fileId: number, expectedVersion?: number) {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, id, "artifact_manage");
+        const current = await this.row(id, fileId);
+        await assertResourceVersion(
           this.db,
           id,
           current.version,
@@ -419,27 +428,27 @@ export class RequirementFileService {
           current,
         );
         // 软删除：仅标记索引行，不触碰磁盘文件；关联关系随索引一并失效
-        this.row(id, fileId);
-        this.db.transaction(() => {
-          this.db
+        await this.row(id, fileId);
+        await this.db.transaction(async () => {
+          await this.db
             .prepare(
               "UPDATE requirement_files SET is_deleted=1, version=version+1, updated_at=? WHERE id=?",
             )
             .run(new Date().toISOString(), fileId);
-          this.db
+          await this.db
             .prepare("DELETE FROM issue_assets WHERE asset_id=?")
             .run(fileId);
         })();
       })
       .immediate();
   }
-  raw(id: number, fileId: number) {
-    const file = this.row(id, fileId);
+  async raw(id: number, fileId: number) {
+    const file = await this.row(id, fileId);
     this.assertContentable(file);
     if (file.resourceType === "text")
       throw new DomainError("VALIDATION_ERROR", "文本资源请通过内容接口读取");
-    const path = this.resolveLocalPath(file);
-    this.assertLocalFile(file, path);
+    const path = await this.resolveLocalPath(file);
+    await this.assertLocalFile(file, path);
     // 优先使用创建时记录的 MIME，缺失时按扩展名推断
     const extension = extname(file.fileName).slice(1).toLowerCase();
     return {
@@ -457,14 +466,14 @@ export class RequirementFileService {
         "FORBIDDEN",
         "本地程序打开功能已关闭（SUPERPM_ALLOW_SYSTEM_OPEN=0）",
       );
-    const file = this.row(id, fileId);
+    const file = await this.row(id, fileId);
     if (file.resourceType !== "file")
       throw new DomainError(
         "VALIDATION_ERROR",
         "链接与文本条目不支持本地程序打开",
       );
-    const path = this.resolveLocalPath(file);
-    this.assertLocalFile(file, path);
+    const path = await this.resolveLocalPath(file);
+    await this.assertLocalFile(file, path);
     try {
       await launchSystemOpen(path);
     } catch (error) {
@@ -481,13 +490,14 @@ export class RequirementFileService {
       throw new DomainError("VALIDATION_ERROR", "链接条目没有文件内容");
   }
   // 本地文件存在性检测：缺失时标记 missing（不删行，不删文件）
-  private assertLocalFile(file: RequirementFile, path: string) {
+  private async assertLocalFile(file: RequirementFile, path: string) {
     if (!existsSync(path) || lstatSync(path).isSymbolicLink()) {
       if (
         file.status !== "missing" &&
-        assertRequirementAccess(this.db, file.requirementId).project_id === null
+        (await assertRequirementAccess(this.db, file.requirementId))
+          .project_id === null
       )
-        this.db
+        await this.db
           .prepare(
             "UPDATE requirement_files SET status='missing', updated_at=? WHERE id=?",
           )
@@ -495,29 +505,30 @@ export class RequirementFileService {
       throw new DomainError("NOT_FOUND", "文件不存在或已被移动", 404);
     }
   }
-  private rawRow(fileId: number) {
-    const row = this.db
+  private async rawRow(fileId: number) {
+    const row = (await this.db
       .prepare("SELECT * FROM requirement_files WHERE id=?")
-      .get(fileId) as FileRow;
+      .get(fileId)) as FileRow;
     return row;
   }
   // 解析本地文件绝对路径：优先使用入库的相对路径；旧数据惰性回填
-  private resolveLocalPath(file: RequirementFile) {
-    if (file.relativePath) return this.tamperedSafePath(file);
-    const legacy = this.legacyPath(file);
+  private async resolveLocalPath(file: RequirementFile) {
+    if (file.relativePath) return await this.tamperedSafePath(file);
+    const legacy = await this.legacyPath(file);
     const relativePath = relative(this.root, legacy).split(sep).join("/");
     if (
-      assertRequirementAccess(this.db, file.requirementId).project_id === null
+      (await assertRequirementAccess(this.db, file.requirementId))
+        .project_id === null
     )
-      this.db
+      await this.db
         .prepare("UPDATE requirement_files SET relative_path=? WHERE id=?")
         .run(relativePath, file.id);
     return legacy;
   }
   // 库中相对路径可能被篡改：必须仍在 Workspace 与该需求目录内，且不经过符号链接目录
-  private tamperedSafePath(file: RequirementFile) {
+  private async tamperedSafePath(file: RequirementFile) {
     const target = resolveWorkspacePath(this.root, file.relativePath!);
-    const requirementRoot = this.directories.tryResolveReadOnly(
+    const requirementRoot = await this.directories.tryResolveReadOnly(
       file.requirementId,
       "",
     );
@@ -531,55 +542,55 @@ export class RequirementFileService {
     return target;
   }
   // 旧版推导规则：requirements/{id}/{phase}/{分类目录}/{file_name}
-  private legacyPath(file: RequirementFile) {
-    return this.directories.resolveReadOnly(
+  private async legacyPath(file: RequirementFile) {
+    return await this.directories.resolveReadOnly(
       file.requirementId,
       [file.phase, fileCategoryFolders[file.category], file.fileName].join("/"),
     );
   }
-  private row(requirementId: number, fileId: number) {
-    this.requirements.get(requirementId);
-    const row = this.db
+  private async row(requirementId: number, fileId: number) {
+    await this.requirements.get(requirementId);
+    const row = (await this.db
       .prepare("SELECT * FROM requirement_files WHERE id=? AND is_deleted=0")
-      .get(fileId) as FileRow | undefined;
+      .get(fileId)) as FileRow | undefined;
     if (!row || row.requirement_id !== requirementId)
       throw new DomainError("NOT_FOUND", "文件不存在", 404);
     return toFile(row);
   }
-  private unmarkFinal(
+  private async unmarkFinal(
     id: number,
     phase: Stage,
     category: FileCategory,
     name: string,
   ) {
-    this.db
+    await this.db
       .prepare(
         "UPDATE requirement_files SET is_final=0, status='draft', version=version+1, updated_at=? WHERE requirement_id=? AND phase=? AND category=? AND name=? AND is_final=1",
       )
       .run(new Date().toISOString(), id, phase, category, name);
   }
-  private touch(fileId: number) {
-    this.db
+  private async touch(fileId: number) {
+    await this.db
       .prepare(
         "UPDATE requirement_files SET version=version+1, updated_at=? WHERE id=?",
       )
       .run(new Date().toISOString(), fileId);
   }
-  private ensureScope(id: number, phase: Stage) {
+  private async ensureScope(id: number, phase: Stage) {
     // 自动创建该阶段的固定单文档（目前仅分析记录），已存在则跳过
     for (const category of stageFileCategories[phase]) {
       const doc = categoryDefaultDocs[category];
       if (!doc) continue;
-      const existing = this.db
+      const existing = (await this.db
         .prepare(
           "SELECT id FROM requirement_files WHERE requirement_id=? AND phase=? AND category=? AND name=? AND is_deleted=0",
         )
-        .get(id, phase, category, doc.name) as { id: number } | undefined;
+        .get(id, phase, category, doc.name)) as { id: number } | undefined;
       if (existing) continue;
-      const path = this.path(id, phase, category, doc.fileName);
+      const path = await this.path(id, phase, category, doc.fileName);
       if (!existsSync(path)) writeFileSync(path, doc.template, "utf8");
       const now = new Date().toISOString();
-      this.db
+      await this.db
         .prepare(
           "INSERT INTO requirement_files(user_id, requirement_id, phase, category, name, file_name, kind, link_url, is_final, resource_type, storage_type, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'file', NULL, 1, 'file', 'local', 'final', ?, ?)",
         )
@@ -595,7 +606,7 @@ export class RequirementFileService {
         );
     }
   }
-  private path(
+  private async path(
     id: number,
     phase: Stage,
     category: FileCategory,
@@ -603,13 +614,13 @@ export class RequirementFileService {
   ) {
     // 旧文件仍按分类目录推导；该目录可能尚未创建（如手工迁移的数据）
     return join(
-      this.directory(id, [phase, fileCategoryFolders[category]]),
+      await this.directory(id, [phase, fileCategoryFolders[category]]),
       fileName,
     );
   }
-  private directory(id: number, segments: string[]) {
+  private async directory(id: number, segments: string[]) {
     // 需求根目录由统一解析器给出（可读目录名），段内路径仍逐级校验符号链接与越界
-    return this.directories.resolve(
+    return await this.directories.resolve(
       id,
       segments.join("/"),
       true,
@@ -621,14 +632,14 @@ export class RequirementFileService {
 export function contentVersion(content: string | Buffer): string {
   return createHash("sha256").update(content).digest("hex");
 }
-export function assertResourceVersion(
+export async function assertResourceVersion(
   db: Database.Database,
   requirementId: number,
   actual: number | string,
   expected: number | string | undefined,
   current?: unknown,
-): void {
-  const requirement = assertRequirementAccess(db, requirementId);
+): Promise<Awaited<void>> {
+  const requirement = await assertRequirementAccess(db, requirementId);
   if (expected === undefined && requirement.project_id !== null)
     throw new DomainError(
       "VERSION_REQUIRED",
@@ -644,20 +655,20 @@ export function assertResourceVersion(
     );
 }
 
-export function assertResourceWritable(
+export async function assertResourceWritable(
   db: Database.Database,
   requirementId: number,
   authorUserId: number,
   isFinal: boolean,
-): void {
-  const requirement = assertRequirementAccess(
+): Promise<Awaited<void>> {
+  const requirement = await assertRequirementAccess(
     db,
     requirementId,
     "artifact_write",
   );
   const scope = currentUserScope();
   if (requirement.project_id === null || !scope) return;
-  const roles = projectRolesFor(db, requirement.project_id, scope.userId);
+  const roles = await projectRolesFor(db, requirement.project_id, scope.userId);
   if (
     !roles.some((role) => role === "owner" || role === "product_owner") &&
     (authorUserId !== scope.userId || isFinal)

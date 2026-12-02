@@ -130,12 +130,8 @@ function moveIntoPlace(source: string, target: string) {
 export async function prepareHomeIfConfigured(): Promise<
   HomeMigrationResult | undefined
 > {
-  if (!appHome) return undefined;
-  return prepareHome({
-    legacyRoot,
-    home: appHome,
-    version: appVersion,
-  });
+  // Full uses MySQL; the legacy SQLite file migration cannot initialize this product.
+  return undefined;
 }
 
 export async function prepareHome(

@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "../db/database.js";
 import {
   assertRequirementAccess,
   type RequirementAction,
@@ -255,27 +255,28 @@ export class ArtifactService {
    * sync=false 时完全跳过磁盘检查与索引写入（MCP 只读工具使用）；
    * limit 为每类（目录/文件/链接）上限，返回 total 与 truncated 供调用方判断。
    */
-  listNodes(
+  async listNodes(
     requirementId: number,
     parentId: number | null,
     q = "",
     options: { sync?: boolean; limit?: number } = {},
-  ): ArtifactDirectory {
-    const requirement = assertRequirementAccess(this.db, requirementId);
+  ): Promise<Awaited<ArtifactDirectory>> {
+    const requirement = await assertRequirementAccess(this.db, requirementId);
     const keyword = q.trim();
-    if (keyword) return this.searchNodes(requirementId, keyword, options.limit);
-    const parent = this.requireParent(requirementId, parentId);
+    if (keyword)
+      return await this.searchNodes(requirementId, keyword, options.limit);
+    const parent = await this.requireParent(requirementId, parentId);
     const parentPath = parent ? parent.relativePath : "";
     // 轻量检查：对比当前目录的磁盘与索引（缺失标记、外部修改提示、新条目拾取）
     if (options.sync !== false && requirement.project_id === null)
-      this.lightCheck(requirementId, parent, parentPath);
-    const rows = this.rowsOf(requirementId, parentId);
+      await this.lightCheck(requirementId, parent, parentPath);
+    const rows = await this.rowsOf(requirementId, parentId);
     const childCounts = new Map<number, number>();
-    for (const row of this.db
+    for (const row of (await this.db
       .prepare(
         "SELECT parent_id, COUNT(*) AS total FROM artifact_nodes WHERE requirement_id=? AND parent_id IS NOT NULL GROUP BY parent_id",
       )
-      .all(requirementId) as { parent_id: number; total: number }[]) {
+      .all(requirementId)) as { parent_id: number; total: number }[]) {
       childCounts.set(row.parent_id, row.total);
     }
     const folders = rows
@@ -288,7 +289,7 @@ export class ArtifactService {
       .filter((row) => row.node_type === "file")
       .sort((a, b) => a.name.localeCompare(b.name, "zh-Hans-CN"))
       .map(toNode);
-    const links = this.linksOf(requirementId, parentId)
+    const links = (await this.linksOf(requirementId, parentId))
       .sort((a, b) => a.name.localeCompare(b.name, "zh-Hans-CN"))
       .map(toLink);
     return this.finalizeDirectory(
@@ -296,7 +297,7 @@ export class ArtifactService {
         requirementId,
         parentId,
         parentPath,
-        breadcrumb: this.breadcrumbFrom(requirementId, parentId),
+        breadcrumb: await this.breadcrumbFrom(requirementId, parentId),
         folders,
         files,
         links,
@@ -307,20 +308,20 @@ export class ArtifactService {
   }
 
   /** 节点详情：路径链 + 子树规模（供删除影响范围提示与详情展示） */
-  getNodeDetails(nodeId: number): ArtifactNodeDetails {
-    return this.detailsOf(this.nodeRow(nodeId));
+  async getNodeDetails(nodeId: number): Promise<Awaited<ArtifactNodeDetails>> {
+    return await this.detailsOf(await this.nodeRow(nodeId));
   }
 
   /** 需求作用域的节点详情：跨需求节点一律按不存在处理（MCP 使用） */
-  getNodeDetailsForRequirement(
+  async getNodeDetailsForRequirement(
     requirementId: number,
     nodeId: number,
-  ): ArtifactNodeDetails {
-    this.requirements.get(requirementId);
-    const row = this.nodeRow(nodeId);
+  ): Promise<Awaited<ArtifactNodeDetails>> {
+    await this.requirements.get(requirementId);
+    const row = await this.nodeRow(nodeId);
     if (row.requirement_id !== requirementId)
       throw new DomainError("NOT_FOUND", "文件或目录不存在", 404);
-    return this.detailsOf(row);
+    return await this.detailsOf(row);
   }
 
   /**
@@ -329,12 +330,15 @@ export class ArtifactService {
    * - 文本文件：返回截断后的正文，不写回索引元数据；
    * - 二进制文件：只返回元数据，content=null（不返回 base64）。
    */
-  readArtifact(
+  async readArtifact(
     requirementId: number,
     nodeId: number,
     maxChars = 50000,
-  ): ArtifactReadResult {
-    const details = this.getNodeDetailsForRequirement(requirementId, nodeId);
+  ): Promise<Awaited<ArtifactReadResult>> {
+    const details = await this.getNodeDetailsForRequirement(
+      requirementId,
+      nodeId,
+    );
     const node = details.node;
     const cap = Math.max(1, Math.min(Math.trunc(maxChars), 100000));
     if (node.nodeType === "folder")
@@ -355,7 +359,10 @@ export class ArtifactService {
         maxChars: cap,
         version: null,
       };
-    const path = this.resolvePathReadOnly(requirementId, node.relativePath);
+    const path = await this.resolvePathReadOnly(
+      requirementId,
+      node.relativePath,
+    );
     // 只读读取不标记 missing：文件缺失时明确报错，由用户刷新目录处理
     if (!existsSync(path) || lstatSync(path).isSymbolicLink())
       throw new DomainError("NOT_FOUND", "文件不存在或已被移动", 404);
@@ -371,11 +378,11 @@ export class ArtifactService {
   }
 
   /** 只读需求记忆：不初始化工作区、不创建目录/模板、不刷新索引 */
-  readMemory(
+  async readMemory(
     requirementId: number,
     maxChars = 50000,
-  ): ArtifactMemoryReadResult {
-    const requirement = this.requirements.get(requirementId);
+  ): Promise<Awaited<ArtifactMemoryReadResult>> {
+    const requirement = await this.requirements.get(requirementId);
     const cap = Math.max(1, Math.min(Math.trunc(maxChars), 100000));
     const empty = (
       status: ArtifactMemoryStatus,
@@ -390,10 +397,13 @@ export class ArtifactService {
       maxChars: cap,
       version: null,
     });
-    const rootAbs = this.directories.tryResolveReadOnly(requirementId, "");
+    const rootAbs = await this.directories.tryResolveReadOnly(
+      requirementId,
+      "",
+    );
     if (!rootAbs) return empty("not_initialized", null);
     const fileAbs = join(rootAbs, artifactMemoryName);
-    const node = this.memoryNode(requirementId);
+    const node = await this.memoryNode(requirementId);
     if (!existsSync(fileAbs)) return empty("missing", node);
     if (lstatSync(fileAbs).isSymbolicLink())
       throw new DomainError("INVALID_PATH", "需求记忆文件不能是符号链接");
@@ -411,23 +421,23 @@ export class ArtifactService {
   }
 
   /** 产出物统计（只读 SQL + 磁盘存在性；不读取正文） */
-  stats(requirementId: number): ArtifactStats {
-    this.requirements.get(requirementId);
-    const typeRows = this.db
+  async stats(requirementId: number): Promise<Awaited<ArtifactStats>> {
+    await this.requirements.get(requirementId);
+    const typeRows = (await this.db
       .prepare(
         "SELECT node_type, COUNT(*) AS total FROM artifact_nodes WHERE requirement_id=? GROUP BY node_type",
       )
-      .all(requirementId) as { node_type: ArtifactNodeType; total: number }[];
-    const statusRows = this.db
+      .all(requirementId)) as { node_type: ArtifactNodeType; total: number }[];
+    const statusRows = (await this.db
       .prepare(
         "SELECT status, COUNT(*) AS total FROM artifact_nodes WHERE requirement_id=? AND status != 'normal' GROUP BY status",
       )
-      .all(requirementId) as { status: ArtifactStatus; total: number }[];
-    const links = this.db
+      .all(requirementId)) as { status: ArtifactStatus; total: number }[];
+    const links = (await this.db
       .prepare(
         "SELECT COUNT(*) AS total FROM artifact_links WHERE requirement_id=?",
       )
-      .get(requirementId) as { total: number };
+      .get(requirementId)) as { total: number };
     const countOf = (type: ArtifactNodeType) =>
       typeRows.find((row) => row.node_type === type)?.total ?? 0;
     const statusOf = (status: ArtifactStatus) =>
@@ -438,28 +448,35 @@ export class ArtifactService {
       links: links.total,
       missing: statusOf("missing"),
       externalChanged: statusOf("external_changed"),
-      memoryStatus: this.memoryStatus(requirementId),
+      memoryStatus: await this.memoryStatus(requirementId),
     };
   }
 
   // ===== 新建 =====
 
-  createFolder(requirementId: number, input: unknown): ArtifactNode {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, requirementId, "artifact_write");
+  async createFolder(
+    requirementId: number,
+    input: unknown,
+  ): Promise<Awaited<ArtifactNode>> {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, requirementId, "artifact_write");
         const data = artifactFolderCreateSchema.parse(input);
         const name = this.assertNodeName(data.name);
-        const parent = this.requireParent(requirementId, data.parentId);
-        this.assertParentOnDisk(parent);
+        const parent = await this.requireParent(requirementId, data.parentId);
+        await this.assertParentOnDisk(parent);
         const relativePath = this.childPath(parent, name);
-        const target = this.resolvePath(requirementId, relativePath, false);
-        this.assertNoSibling(requirementId, data.parentId, name);
+        const target = await this.resolvePath(
+          requirementId,
+          relativePath,
+          false,
+        );
+        await this.assertNoSibling(requirementId, data.parentId, name);
         // 先磁盘后索引：目标已存在时拒绝，避免索引与磁盘状态分叉
         if (existsSync(target))
           throw new DomainError("CONFLICT", "磁盘上已存在同名文件或目录", 409);
         mkdirSync(target);
-        return this.insertNode(
+        return await this.insertNode(
           requirementId,
           data.parentId,
           "folder",
@@ -473,20 +490,27 @@ export class ArtifactService {
       .immediate();
   }
 
-  createFile(requirementId: number, input: unknown): ArtifactNode {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, requirementId, "artifact_write");
+  async createFile(
+    requirementId: number,
+    input: unknown,
+  ): Promise<Awaited<ArtifactNode>> {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, requirementId, "artifact_write");
         const data = artifactFileCreateSchema.parse(input);
         const requestedName = this.assertNodeName(data.name);
         const name = extname(requestedName)
           ? requestedName
           : `${requestedName}.md`;
-        const parent = this.requireParent(requirementId, data.parentId);
-        this.assertParentOnDisk(parent);
+        const parent = await this.requireParent(requirementId, data.parentId);
+        await this.assertParentOnDisk(parent);
         const relativePath = this.childPath(parent, name);
-        const target = this.resolvePath(requirementId, relativePath, false);
-        this.assertNoSibling(requirementId, data.parentId, name);
+        const target = await this.resolvePath(
+          requirementId,
+          relativePath,
+          false,
+        );
+        await this.assertNoSibling(requirementId, data.parentId, name);
         if (existsSync(target))
           throw new DomainError("CONFLICT", "磁盘上已存在同名文件或目录", 409);
         // 文件类型不设白名单：任意扩展名都真实落盘（空文件或带初始文本）
@@ -494,7 +518,7 @@ export class ArtifactService {
         writeFileSync(target, content, { flag: "wx", encoding: "utf8" });
         const stat = statSync(target);
         const extension = extensionOf(name);
-        return this.insertNode(
+        return await this.insertNode(
           requirementId,
           data.parentId,
           "file",
@@ -518,13 +542,13 @@ export class ArtifactService {
    * 创建文本产出物（MCP 使用）：仅允许白名单文本扩展名，未写扩展名默认 .md。
    * 同名冲突不覆盖；磁盘写入成功后登记索引，索引失败时回滚新建文件。
    */
-  createTextFile(
+  async createTextFile(
     requirementId: number,
     input: unknown,
-  ): ArtifactTextWriteResult {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, requirementId, "artifact_write");
+  ): Promise<Awaited<ArtifactTextWriteResult>> {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, requirementId, "artifact_write");
         const data = artifactTextCreateSchema.parse(input);
         const requestedName = this.assertNodeName(data.name);
         const name = extname(requestedName)
@@ -543,7 +567,7 @@ export class ArtifactService {
             "需求记忆只能通过 requirement.memory.update 更新",
             409,
           );
-        const parent = this.requireParent(requirementId, data.parentId);
+        const parent = await this.requireParent(requirementId, data.parentId);
         if (
           parent &&
           (parent.relativePath === requirementImagesFolder ||
@@ -554,10 +578,14 @@ export class ArtifactService {
             "images 目录仅用于存放系统图片资源",
             409,
           );
-        this.assertParentOnDisk(parent);
+        await this.assertParentOnDisk(parent);
         const relativePath = this.childPath(parent, name);
-        const target = this.resolvePath(requirementId, relativePath, false);
-        this.assertNoSibling(requirementId, data.parentId, name);
+        const target = await this.resolvePath(
+          requirementId,
+          relativePath,
+          false,
+        );
+        await this.assertNoSibling(requirementId, data.parentId, name);
         if (existsSync(target))
           throw new DomainError("CONFLICT", "磁盘上已存在同名文件或目录", 409);
         try {
@@ -578,7 +606,7 @@ export class ArtifactService {
         const stat = statSync(target);
         const version = this.hashOf(readFileSync(target));
         try {
-          const node = this.insertNode(
+          const node = await this.insertNode(
             requirementId,
             data.parentId,
             "file",
@@ -613,15 +641,15 @@ export class ArtifactService {
    * 上传本地文件到指定文件夹：原名写入磁盘并登记索引。
    * 同名时自动追加 -1、-2 等后缀，不覆盖已有文件（与图片上传策略一致）。
    */
-  uploadFile(
+  async uploadFile(
     requirementId: number,
     parentId: number | null,
     rawName: string,
     data: Buffer,
-  ): ArtifactNode {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, requirementId, "artifact_write");
+  ): Promise<Awaited<ArtifactNode>> {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, requirementId, "artifact_write");
         if (!Buffer.isBuffer(data))
           throw new DomainError("VALIDATION_ERROR", "缺少文件内容");
         if (data.length > artifactUploadMaxBytes)
@@ -631,20 +659,24 @@ export class ArtifactService {
             413,
           );
         const requestedName = this.assertNodeName(rawName);
-        const parent = this.requireParent(requirementId, parentId);
-        this.assertParentOnDisk(parent);
-        const name = this.uniqueUploadName(
+        const parent = await this.requireParent(requirementId, parentId);
+        await this.assertParentOnDisk(parent);
+        const name = await this.uniqueUploadName(
           requirementId,
           parentId,
           parent,
           requestedName,
         );
         const relativePath = this.childPath(parent, name);
-        const target = this.resolvePath(requirementId, relativePath, false);
+        const target = await this.resolvePath(
+          requirementId,
+          relativePath,
+          false,
+        );
         writeFileSync(target, data, { flag: "wx" });
         const stat = statSync(target);
         const extension = extensionOf(name);
-        return this.insertNode(
+        return await this.insertNode(
           requirementId,
           parentId,
           "file",
@@ -666,13 +698,16 @@ export class ArtifactService {
 
   // ===== 重命名 / 移动 / 删除 =====
 
-  renameNode(nodeId: number, input: unknown): ArtifactNode {
-    return this.db
-      .transaction(() => {
+  async renameNode(
+    nodeId: number,
+    input: unknown,
+  ): Promise<Awaited<ArtifactNode>> {
+    return await this.db
+      .transaction(async () => {
         const data = artifactRenameSchema.parse(input);
         const name = this.assertNodeName(data.name);
-        const node = toNode(this.nodeRow(nodeId, "artifact_manage"));
-        assertResourceVersion(
+        const node = toNode(await this.nodeRow(nodeId, "artifact_manage"));
+        await assertResourceVersion(
           this.db,
           node.requirementId,
           node.version,
@@ -681,16 +716,28 @@ export class ArtifactService {
         );
         this.assertMutable(node, "重命名");
         if (node.name === name) return node;
-        const parent = this.requireParent(node.requirementId, node.parentId);
-        this.assertParentOnDisk(parent);
-        this.assertNoSibling(node.requirementId, node.parentId, name, node.id);
+        const parent = await this.requireParent(
+          node.requirementId,
+          node.parentId,
+        );
+        await this.assertParentOnDisk(parent);
+        await this.assertNoSibling(
+          node.requirementId,
+          node.parentId,
+          name,
+          node.id,
+        );
         const nextPath = this.childPath(parent, name);
-        const currentAbs = this.resolvePath(
+        const currentAbs = await this.resolvePath(
           node.requirementId,
           node.relativePath,
           false,
         );
-        const nextAbs = this.resolvePath(node.requirementId, nextPath, false);
+        const nextAbs = await this.resolvePath(
+          node.requirementId,
+          nextPath,
+          false,
+        );
         if (!existsSync(currentAbs))
           throw new DomainError("NOT_FOUND", "磁盘上找不到原文件或目录", 404);
         if (existsSync(nextAbs))
@@ -698,7 +745,7 @@ export class ArtifactService {
         // 先磁盘后索引；磁盘失败时保留旧元数据并抛出明确错误
         renameSync(currentAbs, nextAbs);
         // 文档位置变化后图片相对路径失效：能可靠识别引用时同步改写（文档 §12.4）
-        this.rebaseImageReferences(
+        await this.rebaseImageReferences(
           node.id,
           node.requirementId,
           node.relativePath,
@@ -706,35 +753,38 @@ export class ArtifactService {
         );
         // 目录改名/移动会整体位移其后代文档，同样需要改写这些文档内的图片引用
         if (node.nodeType === "folder")
-          this.rebaseDescendantImageReferences(
+          await this.rebaseDescendantImageReferences(
             node.requirementId,
             node.relativePath,
             nextPath,
           );
-        return this.db.transaction(() => {
+        return await this.db.transaction(async () => {
           const extension = node.nodeType === "file" ? extensionOf(name) : null;
-          this.db
+          await this.db
             .prepare(
               "UPDATE artifact_nodes SET name=?, relative_path=?, extension=?, version=version+1, updated_at=? WHERE id=?",
             )
             .run(name, nextPath, extension, new Date().toISOString(), node.id);
-          this.repathDescendants(
+          await this.repathDescendants(
             node.requirementId,
             node.relativePath,
             nextPath,
           );
-          return toNode(this.nodeRow(node.id));
+          return toNode(await this.nodeRow(node.id));
         })();
       })
       .immediate();
   }
 
-  moveNode(nodeId: number, input: unknown): ArtifactNode {
-    return this.db
-      .transaction(() => {
+  async moveNode(
+    nodeId: number,
+    input: unknown,
+  ): Promise<Awaited<ArtifactNode>> {
+    return await this.db
+      .transaction(async () => {
         const data = artifactMoveSchema.parse(input);
-        const node = toNode(this.nodeRow(nodeId, "artifact_manage"));
-        assertResourceVersion(
+        const node = toNode(await this.nodeRow(nodeId, "artifact_manage"));
+        await assertResourceVersion(
           this.db,
           node.requirementId,
           node.version,
@@ -743,35 +793,39 @@ export class ArtifactService {
         );
         this.assertMutable(node, "移动");
         if (data.targetParentId === node.parentId) return node;
-        const target = this.requireParent(
+        const target = await this.requireParent(
           node.requirementId,
           data.targetParentId,
         );
-        this.assertParentOnDisk(target);
+        await this.assertParentOnDisk(target);
         // 循环移动：目标不能是自身，也不能位于自身子树内
         if (target) {
           if (target.id === node.id)
             throw new DomainError("CONFLICT", "不能将目录移动到自身内部", 409);
-          if (this.ancestorIds(target).has(node.id))
+          if ((await this.ancestorIds(target)).has(node.id))
             throw new DomainError(
               "CONFLICT",
               "不能将目录移动到其子目录内",
               409,
             );
         }
-        this.assertNoSibling(
+        await this.assertNoSibling(
           node.requirementId,
           data.targetParentId,
           node.name,
           node.id,
         );
         const nextPath = this.childPath(target, node.name);
-        const currentAbs = this.resolvePath(
+        const currentAbs = await this.resolvePath(
           node.requirementId,
           node.relativePath,
           false,
         );
-        const nextAbs = this.resolvePath(node.requirementId, nextPath, false);
+        const nextAbs = await this.resolvePath(
+          node.requirementId,
+          nextPath,
+          false,
+        );
         if (!existsSync(currentAbs))
           throw new DomainError("NOT_FOUND", "磁盘上找不到原文件或目录", 404);
         if (existsSync(nextAbs))
@@ -782,7 +836,7 @@ export class ArtifactService {
           );
         renameSync(currentAbs, nextAbs);
         // 文档移动后图片相对路径失效：能可靠识别引用时同步改写（文档 §12.4）
-        this.rebaseImageReferences(
+        await this.rebaseImageReferences(
           node.id,
           node.requirementId,
           node.relativePath,
@@ -790,13 +844,13 @@ export class ArtifactService {
         );
         // 目录移动会整体位移其后代文档，同样需要改写这些文档内的图片引用
         if (node.nodeType === "folder")
-          this.rebaseDescendantImageReferences(
+          await this.rebaseDescendantImageReferences(
             node.requirementId,
             node.relativePath,
             nextPath,
           );
-        return this.db.transaction(() => {
-          this.db
+        return await this.db.transaction(async () => {
+          await this.db
             .prepare(
               "UPDATE artifact_nodes SET parent_id=?, relative_path=?, version=version+1, updated_at=? WHERE id=?",
             )
@@ -806,26 +860,26 @@ export class ArtifactService {
               new Date().toISOString(),
               node.id,
             );
-          this.repathDescendants(
+          await this.repathDescendants(
             node.requirementId,
             node.relativePath,
             nextPath,
           );
-          return toNode(this.nodeRow(node.id));
+          return toNode(await this.nodeRow(node.id));
         })();
       })
       .immediate();
   }
 
-  deleteNode(
+  async deleteNode(
     nodeId: number,
     recursive: boolean,
     expectedVersion?: number,
-  ): void {
-    return this.db
-      .transaction(() => {
-        const node = toNode(this.nodeRow(nodeId, "artifact_manage"));
-        assertResourceVersion(
+  ): Promise<Awaited<void>> {
+    return await this.db
+      .transaction(async () => {
+        const node = toNode(await this.nodeRow(nodeId, "artifact_manage"));
+        await assertResourceVersion(
           this.db,
           node.requirementId,
           node.version,
@@ -835,21 +889,21 @@ export class ArtifactService {
         // 需求记忆文件与 images 目录不可通过普通删除移除（文档 §12.3）
         this.assertMutable(node, "删除");
         // 图片仍被系统管理的文档引用时阻止删除，避免 Markdown 出现失效图片
-        if (node.nodeType === "file") this.assertNotReferencedImage(node);
-        const all = this.db
+        if (node.nodeType === "file") await this.assertNotReferencedImage(node);
+        const all = (await this.db
           .prepare("SELECT * FROM artifact_nodes WHERE requirement_id=?")
-          .all(node.requirementId) as ArtifactNodeRow[];
+          .all(node.requirementId)) as ArtifactNodeRow[];
         const descendants = this.filterDescendants(all, node.relativePath);
         if (node.nodeType === "folder" && !recursive) {
           const directChildren = all.filter(
             (item) => item.parent_id === node.id,
           ).length;
           const links = (
-            this.db
+            (await this.db
               .prepare(
                 "SELECT COUNT(*) AS total FROM artifact_links WHERE requirement_id=? AND folder_node_id=?",
               )
-              .get(node.requirementId, node.id) as { total: number }
+              .get(node.requirementId, node.id)) as { total: number }
           ).total;
           if (directChildren + links > 0) {
             const total = descendants.length + links;
@@ -860,24 +914,34 @@ export class ArtifactService {
             );
           }
         }
-        const target = this.resolvePath(
+        const target = await this.resolvePath(
           node.requirementId,
           node.relativePath,
           false,
         );
         if (existsSync(target)) rmSync(target, { recursive: true });
         // 磁盘删除成功后清理索引：后代节点与被删目录内的链接记录
-        this.db.transaction(() => {
+        await this.db.transaction(async () => {
           const doomed = [node.id, ...descendants.map((item) => item.id)];
           const placeholders = doomed.map(() => "?").join(",");
-          this.db
+          await this.db
             .prepare(
               `DELETE FROM artifact_links WHERE requirement_id=? AND folder_node_id IN (${placeholders})`,
             )
             .run(node.requirementId, ...doomed);
-          this.db
-            .prepare(`DELETE FROM artifact_nodes WHERE id IN (${placeholders})`)
-            .run(...doomed);
+          // InnoDB checks the self-reference per row, so children must be
+          // removed before their parent rather than relying on IN-list order.
+          const bottomUp = [...descendants]
+            .sort(
+              (left, right) =>
+                right.relative_path.split("/").length -
+                left.relative_path.split("/").length,
+            )
+            .map((item) => item.id);
+          const remove = this.db.prepare(
+            "DELETE FROM artifact_nodes WHERE id=?",
+          );
+          for (const id of [...bottomUp, node.id]) await remove.run(id);
         })();
       })
       .immediate();
@@ -885,12 +949,15 @@ export class ArtifactService {
 
   // ===== 最终确认版本 =====
 
-  setNodeFinal(nodeId: number, input: unknown): ArtifactNode {
-    return this.db
-      .transaction(() => {
+  async setNodeFinal(
+    nodeId: number,
+    input: unknown,
+  ): Promise<Awaited<ArtifactNode>> {
+    return await this.db
+      .transaction(async () => {
         const data = artifactFinalSchema.parse(input);
-        const node = toNode(this.nodeRow(nodeId, "artifact_manage"));
-        assertResourceVersion(
+        const node = toNode(await this.nodeRow(nodeId, "artifact_manage"));
+        await assertResourceVersion(
           this.db,
           node.requirementId,
           node.version,
@@ -899,12 +966,12 @@ export class ArtifactService {
         );
         if (node.nodeType === "folder")
           throw new DomainError("VALIDATION_ERROR", "文件夹不支持标记最终版");
-        this.db
+        await this.db
           .prepare(
             "UPDATE artifact_nodes SET is_final=?, version=version+1, updated_at=? WHERE id=?",
           )
           .run(data.isFinal ? 1 : 0, new Date().toISOString(), node.id);
-        return toNode(this.nodeRow(node.id));
+        return toNode(await this.nodeRow(node.id));
       })
       .immediate();
   }
@@ -912,16 +979,22 @@ export class ArtifactService {
   // ===== 内容读写（编辑器 / raw）=====
 
   /** 读取文本内容（Markdown 编辑器等）：磁盘缺失时标记 missing 并返回 404 */
-  readText(nodeId: number): {
-    node: ArtifactNode;
-    content: string;
-    version: string;
-  } {
-    const node = toNode(this.nodeRow(nodeId));
+  async readText(nodeId: number): Promise<
+    Awaited<{
+      node: ArtifactNode;
+      content: string;
+      version: string;
+    }>
+  > {
+    const node = toNode(await this.nodeRow(nodeId));
     if (node.nodeType !== "file")
       throw new DomainError("VALIDATION_ERROR", "目录节点没有文件内容");
-    const path = this.resolvePath(node.requirementId, node.relativePath, false);
-    this.assertOnDisk(node, path);
+    const path = await this.resolvePath(
+      node.requirementId,
+      node.relativePath,
+      false,
+    );
+    await this.assertOnDisk(node, path);
     const stat = statSync(path);
     const modifiedAt = stat.mtime.toISOString();
     const metadataChanged =
@@ -930,9 +1003,9 @@ export class ArtifactService {
       node.status !== "normal";
     return {
       node:
-        assertRequirementAccess(this.db, node.requirementId).project_id ===
-          null && metadataChanged
-          ? this.syncMetadata(node, stat.size, modifiedAt, null)
+        (await assertRequirementAccess(this.db, node.requirementId))
+          .project_id === null && metadataChanged
+          ? await this.syncMetadata(node, stat.size, modifiedAt, null)
           : node,
       version: this.hashOf(readFileSync(path)),
       content: readFileSync(path, "utf8"),
@@ -940,13 +1013,16 @@ export class ArtifactService {
   }
 
   /** 写入文本内容：磁盘修改时间与索引不一致（外部修改）时不静默覆盖，需 force 显式确认 */
-  saveText(nodeId: number, input: unknown): ArtifactNode {
-    return this.db
-      .transaction(() => {
+  async saveText(
+    nodeId: number,
+    input: unknown,
+  ): Promise<Awaited<ArtifactNode>> {
+    return await this.db
+      .transaction(async () => {
         const data = artifactContentSaveSchema.parse(input);
-        const node = toNode(this.nodeRow(nodeId, "artifact_write"));
-        const row = this.nodeRow(nodeId);
-        assertResourceWritable(
+        const node = toNode(await this.nodeRow(nodeId, "artifact_write"));
+        const row = await this.nodeRow(nodeId);
+        await assertResourceWritable(
           this.db,
           node.requirementId,
           row.user_id,
@@ -954,7 +1030,7 @@ export class ArtifactService {
         );
         if (node.nodeType !== "file")
           throw new DomainError("VALIDATION_ERROR", "目录节点没有文件内容");
-        const path = this.resolvePath(
+        const path = await this.resolvePath(
           node.requirementId,
           node.relativePath,
           false,
@@ -964,7 +1040,7 @@ export class ArtifactService {
           if (lstatSync(path).isSymbolicLink())
             throw new DomainError("INVALID_PATH", "文件不能是符号链接");
           previous = readFileSync(path);
-          assertResourceVersion(
+          await assertResourceVersion(
             this.db,
             node.requirementId,
             this.hashOf(previous),
@@ -985,14 +1061,14 @@ export class ArtifactService {
         }
         if (
           !existsSync(path) &&
-          assertRequirementAccess(this.db, node.requirementId).project_id !==
-            null
+          (await assertRequirementAccess(this.db, node.requirementId))
+            .project_id !== null
         )
           throw new DomainError("NOT_FOUND", "文件不存在", 404);
         writeFileSync(path, data.content, "utf8");
         const stat = statSync(path);
         try {
-          return this.syncMetadata(
+          return await this.syncMetadata(
             node,
             stat.size,
             stat.mtime.toISOString(),
@@ -1019,19 +1095,19 @@ export class ArtifactService {
    * 更新文本产出物（MCP 使用）：按节点 ID 定位，只允许白名单文本文件；
    * 必须匹配读取时返回的 expectedVersion，全量替换，不静默覆盖外部修改。
    */
-  updateTextFile(
+  async updateTextFile(
     requirementId: number,
     nodeId: number,
     input: unknown,
-  ): ArtifactTextWriteResult {
-    return this.db
-      .transaction(() => {
+  ): Promise<Awaited<ArtifactTextWriteResult>> {
+    return await this.db
+      .transaction(async () => {
         const data = artifactTextUpdateSchema.parse(input);
-        this.requirements.get(requirementId);
-        const row = this.nodeRow(nodeId, "artifact_write");
+        await this.requirements.get(requirementId);
+        const row = await this.nodeRow(nodeId, "artifact_write");
         if (row.requirement_id !== requirementId)
           throw new DomainError("NOT_FOUND", "文件或目录不存在", 404);
-        assertResourceWritable(
+        await assertResourceWritable(
           this.db,
           requirementId,
           row.user_id,
@@ -1052,7 +1128,11 @@ export class ArtifactService {
             "仅支持更新 .md、.markdown 或 .txt 文本文件",
             400,
           );
-        const path = this.resolvePath(requirementId, node.relativePath, false);
+        const path = await this.resolvePath(
+          requirementId,
+          node.relativePath,
+          false,
+        );
         if (!existsSync(path) || lstatSync(path).isSymbolicLink())
           throw new DomainError(
             "NOT_FOUND",
@@ -1060,7 +1140,7 @@ export class ArtifactService {
             404,
           );
         const previous = readFileSync(path);
-        assertResourceVersion(
+        await assertResourceVersion(
           this.db,
           requirementId,
           this.hashOf(previous),
@@ -1078,7 +1158,7 @@ export class ArtifactService {
         const version = this.hashOf(readFileSync(path));
         let updated: ArtifactNode;
         try {
-          updated = this.syncMetadata(
+          updated = await this.syncMetadata(
             node,
             stat.size,
             stat.mtime.toISOString(),
@@ -1100,12 +1180,18 @@ export class ArtifactService {
   }
 
   /** 二进制读取（图片预览 / PDF / 下载）：按扩展名推断 MIME */
-  raw(nodeId: number): { data: Buffer; mime: string; fileName: string } {
-    const node = toNode(this.nodeRow(nodeId));
+  async raw(
+    nodeId: number,
+  ): Promise<Awaited<{ data: Buffer; mime: string; fileName: string }>> {
+    const node = toNode(await this.nodeRow(nodeId));
     if (node.nodeType !== "file")
       throw new DomainError("VALIDATION_ERROR", "目录节点没有文件内容");
-    const path = this.resolvePath(node.requirementId, node.relativePath, false);
-    this.assertOnDisk(node, path);
+    const path = await this.resolvePath(
+      node.requirementId,
+      node.relativePath,
+      false,
+    );
+    await this.assertOnDisk(node, path);
     const extension = (node.extension ?? extensionOf(node.name) ?? "").slice(1);
     return {
       data: readFileSync(path),
@@ -1121,17 +1207,17 @@ export class ArtifactService {
    * 图片上传（文档 §12.4）：写入需求根目录的 images/，按文档所在目录计算相对路径。
    * 同名图片不静默覆盖：重名时追加 -1、-2 等安全后缀。
    */
-  uploadImage(
+  async uploadImage(
     requirementId: number,
     input: unknown,
-  ): ArtifactImageUploadResult {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, requirementId, "artifact_write");
+  ): Promise<Awaited<ArtifactImageUploadResult>> {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, requirementId, "artifact_write");
         const data = artifactImageUploadSchema.parse(input);
         if (data.fileName && isTemporaryArtifactName(data.fileName))
           throw new DomainError("VALIDATION_ERROR", TEMPORARY_ARTIFACT_MESSAGE);
-        this.requirements.get(requirementId);
+        await this.requirements.get(requirementId);
         const buffer = Buffer.from(data.data, "base64");
         if (!buffer.length || buffer.length > 5 * 1024 * 1024)
           throw new DomainError(
@@ -1147,7 +1233,7 @@ export class ArtifactService {
         // 文档所在目录决定相对路径基准；未提供节点时按需求根目录计算
         let baseDir = "";
         if (data.nodeId !== null) {
-          const node = toNode(this.nodeRow(data.nodeId));
+          const node = toNode(await this.nodeRow(data.nodeId));
           if (node.requirementId !== requirementId)
             throw new DomainError("NOT_FOUND", "文档不存在", 404);
           baseDir = node.relativePath.includes("/")
@@ -1157,7 +1243,7 @@ export class ArtifactService {
         const stem = data.fileName
           ? sanitizeImageStem(data.fileName)
           : `image-${Date.now().toString(36)}`;
-        const imagesAbs = this.resolvePath(
+        const imagesAbs = await this.resolvePath(
           requirementId,
           requirementImagesFolder,
           true,
@@ -1177,20 +1263,20 @@ export class ArtifactService {
         const stat = statSync(targetAbs);
         const relativePath = `images/${fileName}`;
         // 登记（或复用）images 目录节点与图片节点，保持索引与磁盘一致
-        const imagesNode = this.ensureImagesFolder(requirementId);
-        const existing = this.db
+        const imagesNode = await this.ensureImagesFolder(requirementId);
+        const existing = (await this.db
           .prepare(
             "SELECT * FROM artifact_nodes WHERE requirement_id=? AND relative_path=?",
           )
-          .get(requirementId, relativePath) as ArtifactNodeRow | undefined;
+          .get(requirementId, relativePath)) as ArtifactNodeRow | undefined;
         const node = existing
-          ? this.syncMetadata(
+          ? await this.syncMetadata(
               toNode(existing),
               stat.size,
               stat.mtime.toISOString(),
               this.hashOf(buffer),
             )
-          : this.insertNode(
+          : await this.insertNode(
               requirementId,
               imagesNode.id,
               "file",
@@ -1217,16 +1303,22 @@ export class ArtifactService {
   }
 
   // images 目录节点：系统级目录，缺索引时补建（不新建磁盘目录，调用方已确保存在）
-  private ensureImagesFolder(requirementId: number): ArtifactNode {
-    const row = this.db
+  private async ensureImagesFolder(
+    requirementId: number,
+  ): Promise<Awaited<ArtifactNode>> {
+    const row = (await this.db
       .prepare(
         "SELECT * FROM artifact_nodes WHERE requirement_id=? AND relative_path=?",
       )
-      .get(requirementId, requirementImagesFolder) as
+      .get(requirementId, requirementImagesFolder)) as
       ArtifactNodeRow | undefined;
     if (row) return toNode(row);
-    const abs = this.resolvePath(requirementId, requirementImagesFolder, false);
-    return this.insertNode(
+    const abs = await this.resolvePath(
+      requirementId,
+      requirementImagesFolder,
+      false,
+    );
+    return await this.insertNode(
       requirementId,
       null,
       "folder",
@@ -1242,15 +1334,15 @@ export class ArtifactService {
    * 按文档相对路径读取图片（文档 §12.4）：Markdown 里写的是相对文档所在目录的路径，
    * 如 需求分析/xx.md 中的 ../images/a.png。这里以文档目录为基准解析并限制在需求根目录内。
    */
-  imageByPath(
+  async imageByPath(
     requirementId: number,
     docNodeId: number | null,
     relativePath: string,
-  ): { data: Buffer; mime: string } {
-    this.requirements.get(requirementId);
+  ): Promise<Awaited<{ data: Buffer; mime: string }>> {
+    await this.requirements.get(requirementId);
     let baseDir = "";
     if (docNodeId !== null) {
-      const node = toNode(this.nodeRow(docNodeId));
+      const node = toNode(await this.nodeRow(docNodeId));
       if (node.requirementId !== requirementId)
         throw new DomainError("NOT_FOUND", "文档不存在", 404);
       baseDir = node.relativePath.includes("/")
@@ -1258,7 +1350,7 @@ export class ArtifactService {
         : "";
     }
     const target = resolveDocRelative(baseDir, relativePath);
-    const abs = this.resolvePath(requirementId, target, false);
+    const abs = await this.resolvePath(requirementId, target, false);
     if (!existsSync(abs) || !statSync(abs).isFile())
       throw new DomainError("NOT_FOUND", "图片不存在", 404);
     if (lstatSync(abs).isSymbolicLink())
@@ -1275,7 +1367,7 @@ export class ArtifactService {
     nodeId: number,
     options: { reveal?: boolean } = {},
   ): Promise<void> {
-    const node = toNode(this.nodeRow(nodeId));
+    const node = toNode(await this.nodeRow(nodeId));
     if (node.nodeType === "folder" && options.reveal)
       throw new DomainError("VALIDATION_ERROR", "目录不支持定位文件");
     // 打开目录与在文件夹中定位只做展示；仅“用默认程序打开文件”受执行开关约束
@@ -1285,8 +1377,12 @@ export class ArtifactService {
         "本地程序打开功能已关闭（SUPERPM_ALLOW_SYSTEM_OPEN=0）",
         403,
       );
-    const path = this.resolvePath(node.requirementId, node.relativePath, false);
-    this.assertOnDisk(node, path);
+    const path = await this.resolvePath(
+      node.requirementId,
+      node.relativePath,
+      false,
+    );
+    await this.assertOnDisk(node, path);
     try {
       await launchSystemOpen(path, { reveal: options.reveal });
     } catch (error) {
@@ -1300,8 +1396,8 @@ export class ArtifactService {
 
   /** 打开需求内物理目录（relativePath 为空表示需求根目录） */
   async openDirectory(requirementId: number, relativePath = ""): Promise<void> {
-    this.requirements.get(requirementId);
-    const path = this.resolvePath(requirementId, relativePath, false);
+    await this.requirements.get(requirementId);
+    const path = await this.resolvePath(requirementId, relativePath, false);
     if (!existsSync(path))
       throw new DomainError("NOT_FOUND", "目录不存在，请重新初始化或刷新", 404);
     if (!statSync(path).isDirectory())
@@ -1323,33 +1419,35 @@ export class ArtifactService {
    * 清理历史遗留的 ~$ 临时文件索引记录：只删数据库行，不触碰磁盘。
    * 仅匹配 node_type='file' 且名称以 ~$ 开头的节点，可重复执行。
    */
-  purgeTemporaryArtifacts(requirementId?: number): number {
+  async purgeTemporaryArtifacts(
+    requirementId?: number,
+  ): Promise<Awaited<number>> {
     if (requirementId !== undefined)
-      assertRequirementAccess(this.db, requirementId, "artifact_manage");
+      await assertRequirementAccess(this.db, requirementId, "artifact_manage");
     else if (currentUserScope())
       throw new DomainError("FORBIDDEN", "全局清理仅限系统维护", 403);
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `SELECT id FROM artifact_nodes WHERE node_type='file' AND substr(name, 1, 2)='~$'${requirementId === undefined ? "" : " AND requirement_id=?"}`,
       )
-      .all(...(requirementId === undefined ? [] : [requirementId])) as {
+      .all(...(requirementId === undefined ? [] : [requirementId]))) as {
       id: number;
     }[];
     if (!rows.length) return 0;
     const ids = rows.map((row) => row.id);
     const placeholders = ids.map(() => "?").join(",");
-    this.db.transaction(() => {
-      this.db
+    await this.db.transaction(async () => {
+      await this.db
         .prepare(
           `DELETE FROM issue_artifact_links WHERE artifact_id IN (${placeholders})`,
         )
         .run(...ids);
-      this.db
+      await this.db
         .prepare(
           `DELETE FROM artifact_links WHERE folder_node_id IN (${placeholders})`,
         )
         .run(...ids);
-      this.db
+      await this.db
         .prepare(`DELETE FROM artifact_nodes WHERE id IN (${placeholders})`)
         .run(...ids);
     })();
@@ -1357,16 +1455,20 @@ export class ArtifactService {
   }
 
   /** 递归扫描目录（默认需求根目录）：新增拾取、外部删除标记 missing、外部修改刷新元数据并标记 */
-  refreshDirectory(
+  async refreshDirectory(
     requirementId: number,
     input: unknown = {},
-  ): ArtifactRefreshResult {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, requirementId, "artifact_manage");
+  ): Promise<Awaited<ArtifactRefreshResult>> {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(
+          this.db,
+          requirementId,
+          "artifact_manage",
+        );
         const data = artifactRefreshSchema.parse(input);
         // 历史遗留的 ~$ 临时文件记录先清理，避免被后续缺失检测当成正式文档
-        this.purgeTemporaryArtifacts(requirementId);
+        await this.purgeTemporaryArtifacts(requirementId);
         // 普通刷新不得重建系统级资源（文档 §12.1/§12.3）：需求记忆缺失时按 missing 标记，
         // 由状态查询提示并交给显式「修复默认结构」补建，避免覆盖用户的整理结果。
         const relativePath = (data.relativePath ?? "").replace(
@@ -1379,22 +1481,26 @@ export class ArtifactService {
             .some((segment) => segment === ".." || segment === ".")
         )
           throw new DomainError("INVALID_PATH", "路径包含非法段");
-        const all = this.db
+        const all = (await this.db
           .prepare("SELECT * FROM artifact_nodes WHERE requirement_id=?")
-          .all(requirementId) as ArtifactNodeRow[];
+          .all(requirementId)) as ArtifactNodeRow[];
         const byPath = new Map(all.map((row) => [row.relative_path, row]));
         const prefix = relativePath ? `${relativePath}/` : "";
         const scoped = relativePath
           ? all.filter((row) => row.relative_path.startsWith(prefix))
           : all;
-        const rootAbs = this.resolvePath(requirementId, relativePath, false);
+        const rootAbs = await this.resolvePath(
+          requirementId,
+          relativePath,
+          false,
+        );
         const now = new Date().toISOString();
         // 目录本体在磁盘缺失：索引子树全部标记 missing，等待用户清理或恢复
         if (!existsSync(rootAbs)) {
           let missing = 0;
           for (const row of scoped) {
             if (row.status !== "missing") {
-              this.db
+              await this.db
                 .prepare(
                   "UPDATE artifact_nodes SET version=version+1, status='missing', updated_at=? WHERE id=?",
                 )
@@ -1414,7 +1520,7 @@ export class ArtifactService {
             const parentRow = byPath.get(
               relativePath.slice(0, relativePath.lastIndexOf("/")),
             );
-            rootParentId = this.insertNodeRow(
+            rootParentId = await this.insertNodeRow(
               requirementId,
               parentRow?.id ?? null,
               "folder",
@@ -1430,7 +1536,7 @@ export class ArtifactService {
         let updated = 0;
         let missing = 0;
         const seen = new Set<string>();
-        const walk = (
+        const walk = async (
           dirAbs: string,
           relPrefix: string,
           parentId: number | null,
@@ -1446,7 +1552,7 @@ export class ArtifactService {
             if (entry.isDirectory()) {
               let folderId = existing?.id;
               if (!existing) {
-                folderId = this.insertNodeRow(
+                folderId = await this.insertNodeRow(
                   requirementId,
                   parentId,
                   "folder",
@@ -1456,19 +1562,19 @@ export class ArtifactService {
                 );
                 added += 1;
               } else if (existing.status === "missing") {
-                this.db
+                await this.db
                   .prepare(
                     "UPDATE artifact_nodes SET status='normal', version=version+1, updated_at=? WHERE id=?",
                   )
                   .run(now, existing.id);
               }
-              walk(abs, `${rel}/`, folderId ?? null);
+              await walk(abs, `${rel}/`, folderId ?? null);
             } else if (entry.isFile()) {
               const stat = statSync(abs);
               const modifiedAt = stat.mtime.toISOString();
               if (!existing) {
                 const extension = extensionOf(entry.name);
-                this.insertNodeRow(
+                await this.insertNodeRow(
                   requirementId,
                   parentId,
                   "file",
@@ -1490,7 +1596,7 @@ export class ArtifactService {
                   existing.size_bytes !== stat.size ||
                   existing.modified_at !== modifiedAt;
                 if (changed || existing.status === "missing") {
-                  this.db
+                  await this.db
                     .prepare(
                       "UPDATE artifact_nodes SET version=version+1, size_bytes=?, modified_at=?, status=?, updated_at=? WHERE id=?",
                     )
@@ -1507,11 +1613,11 @@ export class ArtifactService {
             }
           }
         };
-        walk(rootAbs, prefix, rootParentId);
+        await walk(rootAbs, prefix, rootParentId);
         // 索引中存在但磁盘缺失的子树：标记 missing（不删行，由用户决定清理或恢复）
         for (const row of scoped) {
           if (!seen.has(row.relative_path) && row.status !== "missing") {
-            this.db
+            await this.db
               .prepare(
                 "UPDATE artifact_nodes SET version=version+1, status='missing', updated_at=? WHERE id=?",
               )
@@ -1526,10 +1632,13 @@ export class ArtifactService {
 
   // ===== 外部链接 =====
 
-  createLink(requirementId: number, input: unknown): ArtifactLink {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, requirementId, "artifact_write");
+  async createLink(
+    requirementId: number,
+    input: unknown,
+  ): Promise<Awaited<ArtifactLink>> {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(this.db, requirementId, "artifact_write");
         const data = artifactLinkCreateSchema.parse(input);
         // 外部链接默认仅允许 http/https（文档 3），删除只影响本地记录
         if (!isSafeExternalUrl(data.url) || /^ftp:/i.test(data.url))
@@ -1537,11 +1646,11 @@ export class ArtifactService {
             "VALIDATION_ERROR",
             "链接仅支持 http:// 或 https:// 开头的地址",
           );
-        this.requireParent(requirementId, data.folderNodeId);
+        await this.requireParent(requirementId, data.folderNodeId);
         const name = this.assertNodeName(data.name);
-        this.assertNoSibling(requirementId, data.folderNodeId, name);
+        await this.assertNoSibling(requirementId, data.folderNodeId, name);
         const now = new Date().toISOString();
-        const result = this.db
+        const result = await this.db
           .prepare(
             "INSERT INTO artifact_links(user_id, requirement_id, folder_node_id, name, url, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
           )
@@ -1555,17 +1664,20 @@ export class ArtifactService {
             now,
             now,
           );
-        return toLink(this.linkRow(Number(result.lastInsertRowid)));
+        return toLink(await this.linkRow(Number(result.lastInsertRowid)));
       })
       .immediate();
   }
 
-  updateLink(linkId: number, input: unknown): ArtifactLink {
-    return this.db
-      .transaction(() => {
+  async updateLink(
+    linkId: number,
+    input: unknown,
+  ): Promise<Awaited<ArtifactLink>> {
+    return await this.db
+      .transaction(async () => {
         const data = artifactLinkUpdateSchema.parse(input);
-        const link = toLink(this.linkRow(linkId, "artifact_manage"));
-        assertResourceVersion(
+        const link = toLink(await this.linkRow(linkId, "artifact_manage"));
+        await assertResourceVersion(
           this.db,
           link.requirementId,
           link.version,
@@ -1587,16 +1699,16 @@ export class ArtifactService {
             ? link.folderNodeId
             : data.folderNodeId;
         if (folderNodeId !== link.folderNodeId)
-          this.requireParent(link.requirementId, folderNodeId);
+          await this.requireParent(link.requirementId, folderNodeId);
         if (name !== link.name || folderNodeId !== link.folderNodeId)
-          this.assertNoSibling(
+          await this.assertNoSibling(
             link.requirementId,
             folderNodeId,
             name,
             undefined,
             link.id,
           );
-        this.db
+        await this.db
           .prepare(
             "UPDATE artifact_links SET folder_node_id=?, name=?, url=?, description=?, version=version+1, updated_at=? WHERE id=?",
           )
@@ -1610,46 +1722,54 @@ export class ArtifactService {
             new Date().toISOString(),
             link.id,
           );
-        return toLink(this.linkRow(link.id));
+        return toLink(await this.linkRow(link.id));
       })
       .immediate();
   }
 
-  setLinkFinal(linkId: number, input: unknown): ArtifactLink {
-    return this.db
-      .transaction(() => {
+  async setLinkFinal(
+    linkId: number,
+    input: unknown,
+  ): Promise<Awaited<ArtifactLink>> {
+    return await this.db
+      .transaction(async () => {
         const data = artifactFinalSchema.parse(input);
-        const link = toLink(this.linkRow(linkId, "artifact_manage"));
-        assertResourceVersion(
+        const link = toLink(await this.linkRow(linkId, "artifact_manage"));
+        await assertResourceVersion(
           this.db,
           link.requirementId,
           link.version,
           data.expectedVersion,
           link,
         );
-        this.db
+        await this.db
           .prepare(
             "UPDATE artifact_links SET is_final=?, version=version+1, updated_at=? WHERE id=?",
           )
           .run(data.isFinal ? 1 : 0, new Date().toISOString(), link.id);
-        return toLink(this.linkRow(link.id));
+        return toLink(await this.linkRow(link.id));
       })
       .immediate();
   }
 
-  deleteLink(linkId: number, expectedVersion?: number): void {
-    return this.db
-      .transaction(() => {
+  async deleteLink(
+    linkId: number,
+    expectedVersion?: number,
+  ): Promise<Awaited<void>> {
+    return await this.db
+      .transaction(async () => {
         // 只删除本地记录，不影响外部资源
-        const link = this.linkRow(linkId, "artifact_manage");
-        assertResourceVersion(
+        const link = await this.linkRow(linkId, "artifact_manage");
+        await assertResourceVersion(
           this.db,
           link.requirement_id,
           link.version,
           expectedVersion,
           toLink(link),
         );
-        this.db.prepare("DELETE FROM artifact_links WHERE id=?").run(linkId);
+        await this.db
+          .prepare("DELETE FROM artifact_links WHERE id=?")
+          .run(linkId);
       })
       .immediate();
   }
@@ -1661,17 +1781,21 @@ export class ArtifactService {
    * 需求尚未初始化时懒初始化整套目录结构；已初始化但文件在磁盘上缺失（外部删除）时，
    * 不静默重建，而是标记索引缺失并提示走显式「修复默认结构」。
    */
-  ensureMemory(
+  async ensureMemory(
     requirementId: number,
     action: RequirementAction = "read",
-  ): ArtifactNode {
-    const access = assertRequirementAccess(this.db, requirementId, action);
-    const requirement = this.requirements.get(requirementId);
-    const existing = this.db
+  ): Promise<Awaited<ArtifactNode>> {
+    const access = await assertRequirementAccess(
+      this.db,
+      requirementId,
+      action,
+    );
+    const requirement = await this.requirements.get(requirementId);
+    const existing = (await this.db
       .prepare(
         "SELECT * FROM artifact_nodes WHERE requirement_id=? AND relative_path=?",
       )
-      .get(requirementId, artifactMemoryName) as ArtifactNodeRow | undefined;
+      .get(requirementId, artifactMemoryName)) as ArtifactNodeRow | undefined;
     if (access.project_id !== null && action === "read") {
       if (!existing)
         throw new DomainError(
@@ -1681,25 +1805,25 @@ export class ArtifactService {
         );
       return toNode(existing);
     }
-    const initialized = this.directories.row(requirementId);
+    const initialized = await this.directories.row(requirementId);
     if (!initialized) {
       // 存量需求首次访问：按统一流程初始化（含目录映射、默认目录与需求记忆）
-      this.directories.initialize(requirementId);
-      const row = this.db
+      await this.directories.initialize(requirementId);
+      const row = (await this.db
         .prepare(
           "SELECT * FROM artifact_nodes WHERE requirement_id=? AND relative_path=?",
         )
-        .get(requirementId, artifactMemoryName) as ArtifactNodeRow | undefined;
+        .get(requirementId, artifactMemoryName)) as ArtifactNodeRow | undefined;
       if (row) return toNode(row);
     }
-    const rootAbs = this.resolvePath(requirementId, "", false);
+    const rootAbs = await this.resolvePath(requirementId, "", false);
     const fileAbs = join(rootAbs, artifactMemoryName);
     const template = requirementMemoryTemplate(requirement.name);
     if (!existsSync(fileAbs)) {
       // 已初始化却缺失：系统级资源被外部删除，交由显式修复流程处理
       if (initialized) {
         if (existing && existing.status !== "missing")
-          this.db
+          await this.db
             .prepare(
               "UPDATE artifact_nodes SET version=version+1, status='missing', updated_at=? WHERE id=?",
             )
@@ -1715,14 +1839,14 @@ export class ArtifactService {
       writeFileSync(fileAbs, template, "utf8");
       const stat = statSync(fileAbs);
       if (existing) {
-        return this.syncMetadata(
+        return await this.syncMetadata(
           toNode(existing),
           stat.size,
           stat.mtime.toISOString(),
           this.hashOf(template),
         );
       }
-      return this.insertNode(
+      return await this.insertNode(
         requirementId,
         null,
         "file",
@@ -1740,7 +1864,7 @@ export class ArtifactService {
     if (!existing) {
       // 磁盘已有文件但索引缺失（外部放置或历史数据）：登记
       const stat = statSync(fileAbs);
-      return this.insertNode(
+      return await this.insertNode(
         requirementId,
         null,
         "file",
@@ -1764,40 +1888,40 @@ export class ArtifactService {
    * - replace 全量替换，append 追加（缺失时先补齐模板）；
    * - 写入后同步索引，索引失败时回滚磁盘内容，避免出现索引不可见的成功结果。
    */
-  updateMemory(
+  async updateMemory(
     requirementId: number,
     input: unknown,
-  ): ArtifactMemoryWriteResult {
-    return this.db
-      .transaction(() => {
-        const access = assertRequirementAccess(
+  ): Promise<Awaited<ArtifactMemoryWriteResult>> {
+    return await this.db
+      .transaction(async () => {
+        const access = await assertRequirementAccess(
           this.db,
           requirementId,
           "artifact_write",
         );
-        const indexedMemory = this.memoryNode(requirementId);
+        const indexedMemory = await this.memoryNode(requirementId);
         if (indexedMemory) {
-          const row = this.nodeRow(indexedMemory.id);
-          assertResourceWritable(
+          const row = await this.nodeRow(indexedMemory.id);
+          await assertResourceWritable(
             this.db,
             requirementId,
             row.user_id,
             Boolean(row.is_final),
           );
-        } else assertRequirementAccess(this.db, requirementId, "edit");
+        } else await assertRequirementAccess(this.db, requirementId, "edit");
         const data = artifactMemoryUpdateSchema.parse(input);
-        const requirement = this.requirements.get(requirementId);
-        const hadMapping = Boolean(this.directories.row(requirementId));
+        const requirement = await this.requirements.get(requirementId);
+        const hadMapping = Boolean(await this.directories.row(requirementId));
         // 未初始化但磁盘已有旧目录/记忆文件时，仍视为“已存在”，避免初始化后被无版本覆盖
-        const previousRoot = this.directories.tryResolveReadOnly(
+        const previousRoot = await this.directories.tryResolveReadOnly(
           requirementId,
           "",
         );
         const existedBefore = previousRoot
           ? existsSync(join(previousRoot, artifactMemoryName))
           : false;
-        if (!hadMapping) this.directories.initialize(requirementId);
-        const rootAbs = this.resolvePath(requirementId, "", false);
+        if (!hadMapping) await this.directories.initialize(requirementId);
+        const rootAbs = await this.resolvePath(requirementId, "", false);
         if (!existsSync(rootAbs)) mkdirSync(rootAbs, { recursive: true });
         const fileAbs = join(rootAbs, artifactMemoryName);
         if (existsSync(fileAbs) && lstatSync(fileAbs).isSymbolicLink())
@@ -1809,7 +1933,7 @@ export class ArtifactService {
           baseline !== null && (hadMapping || existedBefore);
         if (existedForCaller) {
           if (access.project_id !== null) {
-            assertResourceVersion(
+            await assertResourceVersion(
               this.db,
               requirementId,
               baselineVersion as string,
@@ -1853,22 +1977,22 @@ export class ArtifactService {
           );
         const stat = statSync(fileAbs);
         const version = this.hashOf(readFileSync(fileAbs));
-        const existing = this.db
+        const existing = (await this.db
           .prepare(
             "SELECT * FROM artifact_nodes WHERE requirement_id=? AND relative_path=?",
           )
-          .get(requirementId, artifactMemoryName) as
+          .get(requirementId, artifactMemoryName)) as
           ArtifactNodeRow | undefined;
         let node: ArtifactNode;
         try {
           node = existing
-            ? this.syncMetadata(
+            ? await this.syncMetadata(
                 toNode(existing),
                 stat.size,
                 stat.mtime.toISOString(),
                 version,
               )
-            : this.insertNode(
+            : await this.insertNode(
                 requirementId,
                 null,
                 "file",
@@ -1907,18 +2031,22 @@ export class ArtifactService {
   }
 
   /** 刷新需求记忆：外部修改后重新登记大小与修改时间（文件缺失时明确报错，不静默重建） */
-  refreshMemory(requirementId: number): ArtifactNode {
-    return this.db
-      .transaction(() => {
-        assertRequirementAccess(this.db, requirementId, "artifact_manage");
-        const node = this.ensureMemory(requirementId, "artifact_manage");
-        const fileAbs = this.resolvePath(
+  async refreshMemory(requirementId: number): Promise<Awaited<ArtifactNode>> {
+    return await this.db
+      .transaction(async () => {
+        await assertRequirementAccess(
+          this.db,
+          requirementId,
+          "artifact_manage",
+        );
+        const node = await this.ensureMemory(requirementId, "artifact_manage");
+        const fileAbs = await this.resolvePath(
           requirementId,
           artifactMemoryName,
           false,
         );
         const stat = statSync(fileAbs);
-        return this.syncMetadata(
+        return await this.syncMetadata(
           node,
           stat.size,
           stat.mtime.toISOString(),
@@ -1932,12 +2060,12 @@ export class ArtifactService {
 
   // 逐级解析需求内相对路径：委托给目录解析器，保证与其它服务同一套防护。
   // create=false 时不落盘建目录（用于"目标必须不存在"或只读解析），存在性由调用方判定
-  private resolvePath(
+  private async resolvePath(
     requirementId: number,
     relativePath: string,
     create: boolean,
-  ): string {
-    return this.directories.resolve(requirementId, relativePath, create);
+  ): Promise<Awaited<string>> {
+    return await this.directories.resolve(requirementId, relativePath, create);
   }
 
   private assertNodeName(name: string): string {
@@ -1956,13 +2084,13 @@ export class ArtifactService {
   }
 
   // 目标父目录：null 为需求根；否则必须是同一需求下的目录节点
-  private requireParent(
+  private async requireParent(
     requirementId: number,
     parentId: number | null,
-  ): ArtifactNode | null {
-    this.requirements.get(requirementId);
+  ): Promise<Awaited<ArtifactNode | null>> {
+    await this.requirements.get(requirementId);
     if (parentId === null) return null;
-    const row = this.nodeRow(parentId);
+    const row = await this.nodeRow(parentId);
     if (row.requirement_id !== requirementId)
       throw new DomainError("NOT_FOUND", "父目录不存在", 404);
     if (row.node_type !== "folder")
@@ -1971,9 +2099,9 @@ export class ArtifactService {
   }
 
   // 父目录在磁盘缺失（外部删除后）时不允许在其下新建或移入，避免"凭空恢复"
-  private assertParentOnDisk(parent: ArtifactNode | null) {
+  private async assertParentOnDisk(parent: ArtifactNode | null) {
     if (!parent) return;
-    const parentAbs = this.resolvePath(
+    const parentAbs = await this.resolvePath(
       parent.requirementId,
       parent.relativePath,
       false,
@@ -1987,70 +2115,70 @@ export class ArtifactService {
   }
 
   // 同级重名检测：上传需要在保留原名与自动改名之间判断，不抛错
-  private siblingExists(
+  private async siblingExists(
     requirementId: number,
     parentId: number | null,
     name: string,
-  ): boolean {
-    const node = this.db
+  ): Promise<Awaited<boolean>> {
+    const node = await this.db
       .prepare(
-        "SELECT id FROM artifact_nodes WHERE requirement_id=? AND parent_id IS ? AND name=?",
+        "SELECT id FROM artifact_nodes WHERE requirement_id=? AND parent_id <=> ? AND name=?",
       )
       .get(requirementId, parentId, name);
     if (node) return true;
-    const link = this.db
+    const link = await this.db
       .prepare(
-        "SELECT id FROM artifact_links WHERE requirement_id=? AND folder_node_id IS ? AND name=?",
+        "SELECT id FROM artifact_links WHERE requirement_id=? AND folder_node_id <=> ? AND name=?",
       )
       .get(requirementId, parentId, name);
     return Boolean(link);
   }
 
   // 同名上传不覆盖：保留扩展名并追加 -1、-2 等安全后缀
-  private uniqueUploadName(
+  private async uniqueUploadName(
     requirementId: number,
     parentId: number | null,
     parent: ArtifactNode | null,
     name: string,
-  ): string {
+  ): Promise<Awaited<string>> {
     const extension = extname(name);
     const stem = extension ? name.slice(0, -extension.length) : name;
-    const taken = (candidate: string) =>
+    const taken = async (candidate: string) =>
       existsSync(
-        this.resolvePath(
+        await this.resolvePath(
           requirementId,
           this.childPath(parent, candidate),
           false,
         ),
-      ) || this.siblingExists(requirementId, parentId, candidate);
-    if (!taken(name)) return name;
+      ) || (await this.siblingExists(requirementId, parentId, candidate));
+    if (!(await taken(name))) return name;
     for (let index = 1; index <= 999; index += 1) {
       const suffix = `-${index}`;
       const maxStem = Math.max(0, 200 - suffix.length - extension.length);
       const candidate = `${stem.slice(0, maxStem)}${suffix}${extension}`;
-      if (!taken(candidate)) return candidate;
+      if (!(await taken(candidate))) return candidate;
     }
     throw new DomainError("CONFLICT", "同名文件过多，请更换文件名", 409);
   }
 
   // 同级重名拒绝：文件夹/文件/链接共享命名空间，避免索引与磁盘歧义
-  private assertNoSibling(
+  private async assertNoSibling(
     requirementId: number,
     parentId: number | null,
     name: string,
     excludeNodeId?: number,
     excludeLinkId?: number,
   ) {
-    const node = this.db
+    const node = await this.db
       .prepare(
-        "SELECT id FROM artifact_nodes WHERE requirement_id=? AND parent_id IS ? AND name=? AND id != ?",
+        "SELECT id FROM artifact_nodes WHERE requirement_id=? AND parent_id <=> ? AND name=? AND id != ?",
       )
       .get(requirementId, parentId, name, excludeNodeId ?? -1);
     if (node)
       throw new DomainError("CONFLICT", "同级已存在同名文件或文件夹", 409);
-    const link = this.db
+    const link = await this.db
       .prepare(
-        "SELECT id FROM artifact_links WHERE requirement_id=? AND folder_node_id IS ? AND name=? AND id != ?",
+        "SELECT id FROM artifact_links WHERE requirement_id=? AND folder_node_id <=> ? AND name=? AND id != ?",
       )
       .get(requirementId, parentId, name, excludeLinkId ?? -1);
     if (link) throw new DomainError("CONFLICT", "同级已存在同名链接", 409);
@@ -2060,9 +2188,12 @@ export class ArtifactService {
    * 图片引用检查（文档 §12.4）：images/ 下的图片仍被系统管理的文档引用时阻止删除，
    * 并提示引用来源；引用形式按相对路径或文件名匹配（Markdown 与 HTML 两种写法都覆盖）。
    */
-  private assertNotReferencedImage(node: ArtifactNode) {
+  private async assertNotReferencedImage(node: ArtifactNode) {
     if (!node.relativePath.startsWith(`${requirementImagesFolder}/`)) return;
-    const referrers = this.findImageReferences(node.requirementId, node.name);
+    const referrers = await this.findImageReferences(
+      node.requirementId,
+      node.name,
+    );
     if (!referrers.length) return;
     throw new DomainError(
       "CONFLICT",
@@ -2076,7 +2207,7 @@ export class ArtifactService {
    * 只处理能以「原文档目录」为基准安全还原到需求内 images/ 的相对路径；
    * 还原不可靠（绝对地址、外部地址、越界）时原样保留，避免静默破坏内容。
    */
-  private rebaseImageReferences(
+  private async rebaseImageReferences(
     nodeId: number,
     requirementId: number,
     oldDocPath: string,
@@ -2086,7 +2217,7 @@ export class ArtifactService {
     const oldDir = dirOf(oldDocPath);
     const newDir = dirOf(newDocPath);
     if (oldDir === newDir) return;
-    this.rewriteImageReferences(
+    await this.rewriteImageReferences(
       nodeId,
       requirementId,
       newDocPath,
@@ -2099,23 +2230,23 @@ export class ArtifactService {
    * 目录改名/移动后修正其后代文档的图片相对路径（文档 §12.4）。
    * 后代文档的所在目录整体位移，逐个按新旧目录基准改写；不可靠的引用保持原样。
    */
-  private rebaseDescendantImageReferences(
+  private async rebaseDescendantImageReferences(
     requirementId: number,
     oldPrefix: string,
     newPrefix: string,
   ) {
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         "SELECT * FROM artifact_nodes WHERE requirement_id=? AND node_type='file'",
       )
-      .all(requirementId) as ArtifactNodeRow[];
+      .all(requirementId)) as ArtifactNodeRow[];
     for (const row of this.filterDescendants(rows, oldPrefix)) {
       if (!isTextReadable(row.extension)) continue;
       const newPath = `${newPrefix}/${row.relative_path.slice(oldPrefix.length + 1)}`;
       const oldDir = dirOf(row.relative_path);
       const newDir = dirOf(newPath);
       if (oldDir === newDir) continue;
-      this.rewriteImageReferences(
+      await this.rewriteImageReferences(
         row.id,
         requirementId,
         newPath,
@@ -2126,14 +2257,14 @@ export class ArtifactService {
   }
 
   /** 把 docPath 文档内指向 images/ 的相对引用从 oldDir 基准改写到 newDir 基准 */
-  private rewriteImageReferences(
+  private async rewriteImageReferences(
     nodeId: number,
     requirementId: number,
     docPath: string,
     oldDir: string,
     newDir: string,
   ) {
-    const abs = this.resolvePath(requirementId, docPath, false);
+    const abs = await this.resolvePath(requirementId, docPath, false);
     if (!existsSync(abs) || lstatSync(abs).isSymbolicLink()) return;
     let content: string;
     try {
@@ -2161,8 +2292,8 @@ export class ArtifactService {
     if (!changed) return;
     writeFileSync(abs, next, "utf8");
     const stat = statSync(abs);
-    this.syncMetadata(
-      toNode(this.nodeRow(nodeId)),
+    await this.syncMetadata(
+      toNode(await this.nodeRow(nodeId)),
       stat.size,
       stat.mtime.toISOString(),
       this.hashOf(next),
@@ -2174,15 +2305,15 @@ export class ArtifactService {
    * 问题描述存于 issues/{id}.md、解决方案存于 issues.solution，二者都不在
    * artifact_nodes 索引中，需要单独扫描，否则删除被问题引用的图片不会被拦截。
    */
-  private findImageReferences(
+  private async findImageReferences(
     requirementId: number,
     fileName: string,
-  ): string[] {
-    const rows = this.db
+  ): Promise<Awaited<string[]>> {
+    const rows = (await this.db
       .prepare(
         "SELECT * FROM artifact_nodes WHERE requirement_id=? AND node_type='file'",
       )
-      .all(requirementId) as ArtifactNodeRow[];
+      .all(requirementId)) as ArtifactNodeRow[];
     const pattern = new RegExp(
       `${fileName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=["')\\s]|$)`,
       "i",
@@ -2191,7 +2322,11 @@ export class ArtifactService {
     for (const row of rows) {
       if (row.relative_path.startsWith(`${requirementImagesFolder}/`)) continue;
       if (!isTextReadable(row.extension)) continue;
-      const abs = this.resolvePath(requirementId, row.relative_path, false);
+      const abs = await this.resolvePath(
+        requirementId,
+        row.relative_path,
+        false,
+      );
       if (!existsSync(abs) || lstatSync(abs).isSymbolicLink()) continue;
       try {
         if (pattern.test(readFileSync(abs, "utf8")))
@@ -2200,17 +2335,17 @@ export class ArtifactService {
         // 读取失败（编码/权限）不作为引用判定依据，跳过
       }
     }
-    const issues = this.db
+    const issues = (await this.db
       .prepare(
         "SELECT id, solution FROM issues WHERE requirement_id=? AND is_deleted=0",
       )
-      .all(requirementId) as { id: number; solution: string | null }[];
+      .all(requirementId)) as { id: number; solution: string | null }[];
     for (const issue of issues) {
       let referenced = Boolean(issue.solution && pattern.test(issue.solution));
       if (!referenced) {
         try {
           const file = join(
-            this.directories.resolve(requirementId, "issues", false),
+            await this.directories.resolve(requirementId, "issues", false),
             `${issue.id}.md`,
           );
           referenced =
@@ -2239,7 +2374,7 @@ export class ArtifactService {
       );
   }
 
-  private insertNode(
+  private async insertNode(
     requirementId: number,
     parentId: number | null,
     nodeType: ArtifactNodeType,
@@ -2252,8 +2387,8 @@ export class ArtifactService {
       modifiedAt?: string | null;
       contentHash?: string | null;
     } = {},
-  ): ArtifactNode {
-    const id = this.insertNodeRow(
+  ): Promise<Awaited<ArtifactNode>> {
+    const id = await this.insertNodeRow(
       requirementId,
       parentId,
       nodeType,
@@ -2262,10 +2397,10 @@ export class ArtifactService {
       extra.modifiedAt ?? null,
       extra,
     );
-    return toNode(this.nodeRow(id));
+    return toNode(await this.nodeRow(id));
   }
 
-  private insertNodeRow(
+  private async insertNodeRow(
     requirementId: number,
     parentId: number | null,
     nodeType: ArtifactNodeType,
@@ -2278,9 +2413,9 @@ export class ArtifactService {
       sizeBytes?: number | null;
       contentHash?: string | null;
     } = {},
-  ): number {
+  ): Promise<Awaited<number>> {
     const now = new Date().toISOString();
-    const result = this.db
+    const result = await this.db
       .prepare(
         "INSERT INTO artifact_nodes(user_id, requirement_id, parent_id, node_type, name, relative_path, extension, mime_type, size_bytes, modified_at, indexed_at, content_hash, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'normal', ?, ?)",
       )
@@ -2303,88 +2438,88 @@ export class ArtifactService {
     return Number(result.lastInsertRowid);
   }
 
-  private nodeRow(
+  private async nodeRow(
     nodeId: number,
     action: RequirementAction = "read",
-  ): ArtifactNodeRow {
-    const row = this.db
+  ): Promise<Awaited<ArtifactNodeRow>> {
+    const row = (await this.db
       .prepare("SELECT * FROM artifact_nodes WHERE id=?")
-      .get(nodeId) as ArtifactNodeRow | undefined;
+      .get(nodeId)) as ArtifactNodeRow | undefined;
     if (!row) throw new DomainError("NOT_FOUND", "文件或目录不存在", 404);
-    assertRequirementAccess(this.db, row.requirement_id, action);
+    await assertRequirementAccess(this.db, row.requirement_id, action);
     return row;
   }
 
-  private linkRow(
+  private async linkRow(
     linkId: number,
     action: RequirementAction = "read",
-  ): ArtifactLinkRow {
-    const row = this.db
+  ): Promise<Awaited<ArtifactLinkRow>> {
+    const row = (await this.db
       .prepare("SELECT * FROM artifact_links WHERE id=?")
-      .get(linkId) as ArtifactLinkRow | undefined;
+      .get(linkId)) as ArtifactLinkRow | undefined;
     if (!row) throw new DomainError("NOT_FOUND", "链接不存在", 404);
-    assertRequirementAccess(this.db, row.requirement_id, action);
+    await assertRequirementAccess(this.db, row.requirement_id, action);
     return row;
   }
 
-  private rowsOf(requirementId: number, parentId: number | null) {
-    return this.db
+  private async rowsOf(requirementId: number, parentId: number | null) {
+    return (await this.db
       .prepare(
-        "SELECT * FROM artifact_nodes WHERE requirement_id=? AND parent_id IS ?",
+        "SELECT * FROM artifact_nodes WHERE requirement_id=? AND parent_id <=> ?",
       )
-      .all(requirementId, parentId) as ArtifactNodeRow[];
+      .all(requirementId, parentId)) as ArtifactNodeRow[];
   }
 
-  private linksOf(requirementId: number, parentId: number | null) {
-    return this.db
+  private async linksOf(requirementId: number, parentId: number | null) {
+    return (await this.db
       .prepare(
-        "SELECT * FROM artifact_links WHERE requirement_id=? AND folder_node_id IS ?",
+        "SELECT * FROM artifact_links WHERE requirement_id=? AND folder_node_id <=> ?",
       )
-      .all(requirementId, parentId) as ArtifactLinkRow[];
+      .all(requirementId, parentId)) as ArtifactLinkRow[];
   }
 
-  private breadcrumbFrom(
+  private async breadcrumbFrom(
     requirementId: number,
     parentId: number | null,
-  ): ArtifactBreadcrumbItem[] {
+  ): Promise<Awaited<ArtifactBreadcrumbItem[]>> {
     const chain: ArtifactBreadcrumbItem[] = [];
     let cursor = parentId;
     // 深度上限仅防御脏数据成环；正常目录树远小于该值
     while (cursor !== null && chain.length < 64) {
-      const row = this.nodeRow(cursor);
+      const row = await this.nodeRow(cursor);
       if (row.requirement_id !== requirementId)
         throw new DomainError("NOT_FOUND", "父目录不存在", 404);
       chain.unshift({ id: row.id, name: row.name });
       cursor = row.parent_id;
     }
     return [
-      { id: null, name: this.requirements.get(requirementId).name },
+      { id: null, name: (await this.requirements.get(requirementId)).name },
       ...chain,
     ];
   }
 
-  private searchNodes(
+  private async searchNodes(
     requirementId: number,
     keyword: string,
     limit?: number,
-  ): ArtifactDirectory {
-    this.requirements.get(requirementId);
+  ): Promise<Awaited<ArtifactDirectory>> {
+    await this.requirements.get(requirementId);
     // LIKE 通配符转义：按名称做全需求范围搜索（文档 2.5 第一版仅承诺名称搜索）
-    const escaped = keyword.replace(/[\\%_]/g, (char) => `\\${char}`);
+    const escaped = keyword.replace(/[!%_]/g, "!$&");
     const pattern = `%${escaped}%`;
     const rows = (
-      this.db
+      (await this.db
         .prepare(
-          "SELECT * FROM artifact_nodes WHERE requirement_id=? AND name LIKE ? ESCAPE '\\' ORDER BY relative_path",
+          "SELECT * FROM artifact_nodes WHERE requirement_id=? AND name LIKE ? ESCAPE '!' ORDER BY relative_path",
         )
-        .all(requirementId, pattern) as ArtifactNodeRow[]
+        .all(requirementId, pattern)) as ArtifactNodeRow[]
     ).map(toNode);
     const links = (
-      this.db
+      (await this.db
         .prepare(
-          "SELECT * FROM artifact_links WHERE requirement_id=? AND name LIKE ? ESCAPE '\\' ORDER BY name",
+          "SELECT * FROM artifact_links WHERE requirement_id=? AND name LIKE ? ESCAPE '!' ORDER BY name",
         )
-        .all(requirementId, pattern) as ArtifactLinkRow[]
+        .all(requirementId, pattern)) as ArtifactLinkRow[]
     ).map(toLink);
     return this.finalizeDirectory(
       {
@@ -2392,7 +2527,7 @@ export class ArtifactService {
         parentId: null,
         parentPath: "",
         breadcrumb: [
-          { id: null, name: this.requirements.get(requirementId).name },
+          { id: null, name: (await this.requirements.get(requirementId)).name },
         ],
         folders: rows.filter((node) => node.nodeType === "folder"),
         files: rows.filter((node) => node.nodeType === "file"),
@@ -2425,31 +2560,41 @@ export class ArtifactService {
     };
   }
 
-  private detailsOf(row: ArtifactNodeRow): ArtifactNodeDetails {
+  private async detailsOf(
+    row: ArtifactNodeRow,
+  ): Promise<Awaited<ArtifactNodeDetails>> {
     const node = toNode(row);
     const descendantCount =
       node.nodeType === "folder"
-        ? this.descendantsOf(node.requirementId, node.relativePath).length
+        ? (await this.descendantsOf(node.requirementId, node.relativePath))
+            .length
         : 0;
     return {
       node,
-      breadcrumb: this.breadcrumbFrom(node.requirementId, node.parentId),
+      breadcrumb: await this.breadcrumbFrom(node.requirementId, node.parentId),
       descendantCount,
     };
   }
 
-  private memoryNode(requirementId: number): ArtifactNode | null {
-    const row = this.db
+  private async memoryNode(
+    requirementId: number,
+  ): Promise<Awaited<ArtifactNode | null>> {
+    const row = (await this.db
       .prepare(
         "SELECT * FROM artifact_nodes WHERE requirement_id=? AND relative_path=?",
       )
-      .get(requirementId, artifactMemoryName) as ArtifactNodeRow | undefined;
+      .get(requirementId, artifactMemoryName)) as ArtifactNodeRow | undefined;
     return row ? toNode(row) : null;
   }
 
   // 需求记忆磁盘状态：只做存在性判断，不创建、不读取正文
-  private memoryStatus(requirementId: number): ArtifactMemoryStatus {
-    const rootAbs = this.directories.tryResolveReadOnly(requirementId, "");
+  private async memoryStatus(
+    requirementId: number,
+  ): Promise<Awaited<ArtifactMemoryStatus>> {
+    const rootAbs = await this.directories.tryResolveReadOnly(
+      requirementId,
+      "",
+    );
     if (!rootAbs) return "not_initialized";
     const fileAbs = join(rootAbs, artifactMemoryName);
     if (!existsSync(fileAbs)) return "missing";
@@ -2459,11 +2604,11 @@ export class ArtifactService {
   }
 
   // 只读路径解析：不补目录映射；目录未初始化时由调用方按缺失处理
-  private resolvePathReadOnly(
+  private async resolvePathReadOnly(
     requirementId: number,
     relativePath: string,
-  ): string {
-    return this.directories.resolveReadOnly(requirementId, relativePath);
+  ): Promise<Awaited<string>> {
+    return await this.directories.resolveReadOnly(requirementId, relativePath);
   }
 
   /**
@@ -2503,19 +2648,19 @@ export class ArtifactService {
   }
 
   // 进入目录时的轻量检查（单层，不递归）：缺失标记、外部修改提示、磁盘新条目拾取
-  private lightCheck(
+  private async lightCheck(
     requirementId: number,
     parent: ArtifactNode | null,
     parentPath: string,
   ) {
     // 浏览目录不得隐式建目录（文档 §12.1）：目录缺失时只把索引标记为缺失
-    const dirAbs = this.resolvePath(requirementId, parentPath, false);
+    const dirAbs = await this.resolvePath(requirementId, parentPath, false);
     const now = new Date().toISOString();
-    const rows = this.rowsOf(requirementId, parent?.id ?? null);
+    const rows = await this.rowsOf(requirementId, parent?.id ?? null);
     if (!existsSync(dirAbs)) {
       for (const row of rows)
         if (row.status !== "missing")
-          this.db
+          await this.db
             .prepare(
               "UPDATE artifact_nodes SET version=version+1, status='missing', updated_at=? WHERE id=?",
             )
@@ -2526,7 +2671,7 @@ export class ArtifactService {
       const abs = join(dirAbs, row.name);
       if (!existsSync(abs) || lstatSync(abs).isSymbolicLink()) {
         if (row.status !== "missing") {
-          this.db
+          await this.db
             .prepare(
               "UPDATE artifact_nodes SET version=version+1, status='missing', updated_at=? WHERE id=?",
             )
@@ -2537,7 +2682,7 @@ export class ArtifactService {
       if (row.status === "missing") {
         // 磁盘恢复：登记最新元数据并恢复正常状态
         const stat = statSync(abs);
-        this.db
+        await this.db
           .prepare(
             "UPDATE artifact_nodes SET size_bytes=?, modified_at=?, status='normal', version=version+1, updated_at=? WHERE id=?",
           )
@@ -2556,7 +2701,7 @@ export class ArtifactService {
         const modifiedAt = stat.mtime.toISOString();
         if (row.size_bytes !== stat.size || row.modified_at !== modifiedAt) {
           // 外部修改：刷新元数据并标记，提示编辑器重读；保存需 force 确认
-          this.db
+          await this.db
             .prepare(
               "UPDATE artifact_nodes SET version=version+1, size_bytes=?, modified_at=?, status='external_changed', updated_at=? WHERE id=?",
             )
@@ -2574,7 +2719,7 @@ export class ArtifactService {
       const stat = statSync(abs);
       const parentId = parent?.id ?? null;
       if (entry.isDirectory()) {
-        this.insertNodeRow(
+        await this.insertNodeRow(
           requirementId,
           parentId,
           "folder",
@@ -2584,7 +2729,7 @@ export class ArtifactService {
         );
       } else if (entry.isFile()) {
         const extension = extensionOf(entry.name);
-        this.insertNodeRow(
+        await this.insertNodeRow(
           requirementId,
           parentId,
           "file",
@@ -2605,13 +2750,14 @@ export class ArtifactService {
   }
 
   // 磁盘存在性检查：缺失时标记 missing（不删行），由刷新或用户决定恢复/清理
-  private assertOnDisk(node: ArtifactNode, path: string) {
+  private async assertOnDisk(node: ArtifactNode, path: string) {
     if (!existsSync(path) || lstatSync(path).isSymbolicLink()) {
       if (
         node.status !== "missing" &&
-        assertRequirementAccess(this.db, node.requirementId).project_id === null
+        (await assertRequirementAccess(this.db, node.requirementId))
+          .project_id === null
       ) {
-        this.db
+        await this.db
           .prepare(
             "UPDATE artifact_nodes SET version=version+1, status='missing', updated_at=? WHERE id=?",
           )
@@ -2622,13 +2768,13 @@ export class ArtifactService {
   }
 
   // 读写后同步元数据（size/mtime/哈希）；外部修改标记随落盘清为 normal；hash 传 null 保留原值
-  private syncMetadata(
+  private async syncMetadata(
     node: ArtifactNode,
     sizeBytes: number,
     modifiedAt: string,
     contentHash: string | null,
-  ): ArtifactNode {
-    this.db
+  ): Promise<Awaited<ArtifactNode>> {
+    await this.db
       .prepare(
         "UPDATE artifact_nodes SET size_bytes=?, modified_at=?, content_hash=COALESCE(?, content_hash), status='normal', version=version+1, updated_at=? WHERE id=?",
       )
@@ -2639,22 +2785,22 @@ export class ArtifactService {
         new Date().toISOString(),
         node.id,
       );
-    return toNode(this.nodeRow(node.id));
+    return toNode(await this.nodeRow(node.id));
   }
 
-  private repathDescendants(
+  private async repathDescendants(
     requirementId: number,
     oldPrefix: string,
     newPrefix: string,
   ) {
-    const rows = this.db
+    const rows = (await this.db
       .prepare("SELECT * FROM artifact_nodes WHERE requirement_id=?")
-      .all(requirementId) as ArtifactNodeRow[];
+      .all(requirementId)) as ArtifactNodeRow[];
     const now = new Date().toISOString();
     for (const row of this.filterDescendants(rows, oldPrefix)) {
       // 前缀改写：后代路径 = 新前缀 + "/" + 旧前缀之后的剩余段
       const nextPath = `${newPrefix}/${row.relative_path.slice(oldPrefix.length + 1)}`;
-      this.db
+      await this.db
         .prepare(
           "UPDATE artifact_nodes SET version=version+1, relative_path=?, updated_at=? WHERE id=?",
         )
@@ -2662,10 +2808,10 @@ export class ArtifactService {
     }
   }
 
-  private descendantsOf(requirementId: number, relativePath: string) {
-    const rows = this.db
+  private async descendantsOf(requirementId: number, relativePath: string) {
+    const rows = (await this.db
       .prepare("SELECT * FROM artifact_nodes WHERE requirement_id=?")
-      .all(requirementId) as ArtifactNodeRow[];
+      .all(requirementId)) as ArtifactNodeRow[];
     return this.filterDescendants(rows, relativePath);
   }
 
@@ -2675,12 +2821,12 @@ export class ArtifactService {
     return rows.filter((row) => row.relative_path.startsWith(prefix));
   }
 
-  private ancestorIds(node: ArtifactNode): Set<number> {
+  private async ancestorIds(node: ArtifactNode): Promise<Awaited<Set<number>>> {
     const chain = new Set<number>();
     let cursor = node.parentId;
     while (cursor !== null && chain.size < 64) {
       chain.add(cursor);
-      const parent = this.nodeRow(cursor);
+      const parent = await this.nodeRow(cursor);
       if (parent.requirement_id !== node.requirementId)
         throw new DomainError("NOT_FOUND", "父目录不存在", 404);
       cursor = parent.parent_id;

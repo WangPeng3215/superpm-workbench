@@ -5,6 +5,7 @@ import XlyLogin from "../components/ease-ui/login/index.vue";
 import { errorMessage } from "../api/client";
 import { fetchAuthConfig, login, register } from "../api/auth";
 import { setAuthUser } from "../stores/auth";
+import { productCapabilities } from "../product";
 
 // 登录页：复用 ease-ui 登录视图（浅色 ClassicTheme / 深色 DarkTheme）；
 // 注册与登录共用同一套视觉，切换时清空错误提示，避免串场的红色文案。
@@ -18,7 +19,9 @@ const allowRegister = ref(false);
 
 onMounted(async () => {
   try {
-    allowRegister.value = (await fetchAuthConfig()).registrationEnabled;
+    allowRegister.value =
+      productCapabilities.collaboration &&
+      (await fetchAuthConfig()).registrationEnabled;
   } catch {
     allowRegister.value = false;
   }
@@ -49,6 +52,7 @@ async function handleSubmit(form: { username: string; password: string }) {
 }
 
 function handleSwitchMode(next: "login" | "register") {
+  if (next === "register" && !allowRegister.value) return;
   mode.value = next;
   errorMsg.value = "";
 }

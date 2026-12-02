@@ -1,0 +1,337 @@
+.team-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.team-page-heading,
+.team-user-heading,
+.team-inline-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+}
+.team-page-heading h1 {
+  margin: 0;
+  font-size: 24px;
+  color: var(--text-heading);
+}
+.team-page-heading p {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+.team-page h2,
+.team-user-detail h2 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--text-heading);
+}
+.team-page h3,
+.team-user-detail h3 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--text-heading);
+}
+.team-text-link {
+  color: var(--brand);
+  font-size: 14px;
+  line-height: 1.6;
+  text-decoration: none;
+  padding: 8px 0;
+}
+.team-text-link:hover {
+  text-decoration: underline;
+}
+.team-section {
+  padding: 20px;
+  min-width: 0;
+}
+.team-section-nav,
+.team-subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px;
+}
+.team-subnav {
+  background: var(--bg-subtle);
+  border-radius: var(--radius-sm);
+}
+.team-section-nav button,
+.team-subnav button {
+  min-height: 40px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font: inherit;
+  padding: 8px 16px;
+}
+.team-section-nav button:hover,
+.team-subnav button:hover {
+  background: var(--bg-hover);
+  color: var(--text-heading);
+}
+.team-section-nav button.active,
+.team-subnav button.active {
+  background: var(--bg-brand-soft);
+  color: var(--brand);
+  font-weight: 600;
+}
+.team-section-nav button:focus-visible,
+.team-subnav button:focus-visible,
+.team-text-link:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+.team-help {
+  color: var(--text-secondary);
+  line-height: 1.7;
+  font-size: 13px;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+.team-success {
+  color: var(--el-color-success);
+  line-height: 1.6;
+  margin: 0;
+  padding: 10px 0;
+}
+.team-filter-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 18px 0;
+  align-items: center;
+}
+.team-filter-toolbar > .el-input {
+  max-width: 340px;
+  flex: 1;
+  min-width: 180px;
+}
+.team-filter-toolbar > .el-select {
+  width: 180px;
+}
+.team-filter-toolbar > .el-input-number {
+  width: 180px;
+}
+.team-filter-toolbar .el-button {
+  margin: 0;
+}
+.team-table-scroll {
+  min-width: 0;
+  width: 100%;
+  overflow: auto;
+}
+.team-list-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 16px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.team-list-footer .el-pagination {
+  max-width: 100%;
+}
+.team-user-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+.team-user-cell strong {
+  font-weight: 500;
+  color: var(--text-heading);
+}
+.team-user-cell .el-button {
+  white-space: normal;
+  text-align: left;
+  height: auto;
+  line-height: 1.6;
+}
+.team-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.team-info > .el-form {
+  max-width: 720px;
+  margin-top: 20px;
+}
+.team-form-alert {
+  margin-bottom: 16px;
+}
+.team-hidden-submit {
+  display: none;
+}
+.team-user-detail,
+.team-profile-content,
+.team-permissions,
+.team-permission-summary,
+.team-role-catalog,
+.team-impact {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.team-user-heading {
+  align-items: flex-start;
+}
+.team-user-heading h2 {
+  overflow-wrap: anywhere;
+}
+.team-user-heading .team-help {
+  margin-bottom: 0;
+}
+.team-profile-content .el-form {
+  max-width: 480px;
+}
+.team-profile-content .el-select,
+.team-action-summary + .el-form .el-select {
+  width: 100%;
+}
+.team-metadata {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 16px 0;
+  border-top: 1px solid var(--border-base);
+  border-bottom: 1px solid var(--border-base);
+}
+.team-metadata dt {
+  color: var(--text-secondary);
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.team-metadata dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.team-account-actions h3 {
+  margin: 0;
+}
+.team-action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+.team-action-buttons .el-button {
+  margin: 0;
+}
+.team-action-summary {
+  line-height: 1.7;
+  color: var(--text-body);
+  margin-bottom: 20px;
+  overflow-wrap: anywhere;
+}
+.team-action-summary p {
+  margin: 8px 0;
+}
+.team-action-summary ul,
+.team-impact-project ul,
+.team-role-card ul,
+.team-permission-list {
+  padding-left: 20px;
+  margin: 0;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.team-action-summary li + li,
+.team-role-card li + li {
+  margin-top: 4px;
+}
+.team-impact-project,
+.team-project-permission {
+  border: 1px solid var(--border-base);
+  border-radius: var(--radius-sm);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.team-project-permission p {
+  line-height: 1.7;
+  margin: 0;
+  color: var(--text-secondary);
+}
+.team-role-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.team-role-card {
+  min-width: 0;
+  border: 1px solid var(--border-base);
+  border-radius: var(--radius-sm);
+  padding: 16px;
+  background: var(--bg-subtle);
+}
+.team-role-card .team-inline-toolbar {
+  align-items: flex-start;
+  margin-bottom: 12px;
+  gap: 8px;
+}
+.team-role-card h3 {
+  line-height: 1.6;
+}
+.team-audit-reason {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .team-page-heading,
+  .team-user-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .team-section {
+    padding: 16px;
+  }
+  .team-section-nav button,
+  .team-subnav button {
+    padding-inline: 12px;
+    min-height: 44px;
+  }
+  .team-role-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .team-metadata {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .team-filter-toolbar {
+    gap: 8px;
+  }
+  .team-filter-toolbar > .el-input {
+    max-width: none;
+    min-width: 100%;
+  }
+  .team-filter-toolbar > .el-select,
+  .team-filter-toolbar > .el-input-number {
+    flex: 1;
+    min-width: 130px;
+  }
+  .team-inline-toolbar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .team-user-detail .team-action-buttons .el-button {
+    min-height: 40px;
+  }
+}

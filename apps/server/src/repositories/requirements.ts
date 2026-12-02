@@ -1,209 +1,215 @@
 import {
-  and,
-  asc,
-  desc,
-  eq,
-  isNull,
-  inArray,
-  gte,
-  lte,
-  sql,
-  type SQL,
-} from "drizzle-orm";
-import { dateFields } from "@superpm/shared";
-import {
-  drizzle,
-  type BetterSQLite3Database,
-} from "drizzle-orm/better-sqlite3";
-import type Database from "better-sqlite3";
-import type {
-  RequirementCreateParsed,
-  RequirementListParsed,
+  dateFields,
+  type RequirementCreateParsed,
+  type RequirementListParsed,
 } from "@superpm/shared";
-import { requirements, stageHistory, requirementAudit } from "../db/schema.js";
+import type Database from "../db/database.js";
+import type { requirements, stageHistory } from "../db/schema.js";
 import { currentUserScope } from "../db/scope.js";
-import { isUntrustedToolContext } from "../services/access-context.js";
+import { requirementVisibilitySql } from "../services/requirement-access.js";
 import { decodeDescription, encodeDescription } from "./description.js";
 
+type RequirementRow = typeof requirements.$inferSelect;
 type MutableFields = Partial<RequirementCreateParsed> & { pinned?: boolean };
-function decodeRequirement(row: typeof requirements.$inferSelect) {
+const columns: Record<keyof RequirementRow, string> = {
+  id: "id",
+  requirementNo: "requirement_no",
+  pinned: "pinned",
+  name: "name",
+  type: "type",
+  priority: "priority",
+  description: "description",
+  descriptionHtml: "description_html",
+  status: "status",
+  currentStage: "current_stage",
+  parentId: "parent_id",
+  proposedAt: "proposed_at",
+  expectedAt: "expected_at",
+  startedAt: "started_at",
+  completedAt: "completed_at",
+  plannedReleaseAt: "planned_release_at",
+  releasedAt: "released_at",
+  createdAt: "created_at",
+  updatedAt: "updated_at",
+  deletedAt: "deleted_at",
+  userId: "user_id",
+  projectId: "project_id",
+  assigneeUserId: "assignee_user_id",
+  developerUserId: "developer_user_id",
+  acceptanceCriteria: "acceptance_criteria",
+  version: "version",
+};
+const selectColumns = Object.entries(columns)
+  .map(([name, column]) => "r." + column + " AS " + name)
+  .join(",");
+function decode(row: RequirementRow): RequirementRow {
   return {
     ...row,
+    pinned: Boolean(row.pinned),
     description: decodeDescription(row.description),
     descriptionHtml: row.descriptionHtml ?? "",
   };
 }
+const ownerValue = () => currentUserScope()?.userId ?? 0;
 
-/**
- * 归属过滤条件：drizzle 生成的语句无法被数据库代理改写，
- * 因此仓储层必须自己带 user_id 条件（开发文档 §3「后端无论通过什么入口都无法越权」）。
- * 超管与系统身份（迁移、种子、MCP、测试）不加过滤。
- */
-function ownerFilter() {
-  const scope = currentUserScope();
-  if (!scope || isUntrustedToolContext()) return isNull(requirements.projectId);
-  if (scope.isAdmin) return undefined;
-  return sql`((${requirements.projectId} IS NULL AND ${requirements.userId} = ${scope.userId}) OR (${requirements.projectId} IS NOT NULL AND EXISTS (SELECT 1 FROM project_members pm JOIN users u ON u.id=pm.user_id WHERE pm.project_id=${requirements.projectId} AND pm.user_id=${scope.userId} AND pm.status='active' AND u.status='active')))`;
-}
-
-/** 新增行时的归属值；系统身份落 0，只有超管可见 */
-function ownerValue(): number {
-  return currentUserScope()?.userId ?? 0;
-}
+/** One SQL protocol for the runtime; SQLite is only used by the explicit importer. */
 export class RequirementsRepository {
-  private readonly orm: BetterSQLite3Database;
-  constructor(db: Database.Database) {
-    this.orm = drizzle(db);
+  constructor(private readonly db: Database.Database) {}
+  private async rows(where: string, params: unknown[] = [], suffix = "") {
+    return (
+      await this.db
+        .prepare(
+          "SELECT " +
+            selectColumns +
+            " FROM requirements r WHERE " +
+            where +
+            " AND (" +
+            requirementVisibilitySql("r") +
+            ") " +
+            suffix,
+        )
+        .all<RequirementRow>(...params)
+    ).map(decode);
   }
-  get(id: number) {
-    const row = this.orm
-      .select()
-      .from(requirements)
-      .where(
-        and(
-          eq(requirements.id, id),
-          isNull(requirements.deletedAt),
-          ownerFilter(),
-        ),
-      )
-      .get();
-    return row ? decodeRequirement(row) : undefined;
+  async get(id: number) {
+    return (await this.rows("r.id=? AND r.deleted_at IS NULL", [id]))[0];
   }
-  children(id: number) {
-    return this.orm
-      .select()
-      .from(requirements)
-      .where(
-        and(
-          eq(requirements.parentId, id),
-          isNull(requirements.deletedAt),
-          ownerFilter(),
-        ),
-      )
-      .orderBy(asc(requirements.id))
-      .all()
-      .map(decodeRequirement);
+  async children(id: number) {
+    return await this.rows(
+      "r.parent_id=? AND r.deleted_at IS NULL",
+      [id],
+      "ORDER BY r.id",
+    );
   }
-  references(ids: number[]) {
+  async references(ids: number[]) {
     if (!ids.length) return [];
-    return this.orm
-      .select({
-        id: requirements.id,
-        requirementNo: requirements.requirementNo,
-        name: requirements.name,
-        deletedAt: requirements.deletedAt,
-      })
-      .from(requirements)
-      .where(and(inArray(requirements.id, ids), ownerFilter()))
-      .all();
+    return (
+      await this.rows("r.id IN (" + ids.map(() => "?").join(",") + ")", ids)
+    ).map((r) => ({
+      id: r.id,
+      requirementNo: r.requirementNo,
+      name: r.name,
+      deletedAt: r.deletedAt,
+    }));
   }
-  insert(data: RequirementCreateParsed) {
-    const last = this.orm
-      .select({ id: requirements.id, number: requirements.requirementNo })
-      .from(requirements)
-      .orderBy(desc(requirements.id))
-      .limit(1)
-      .get();
-    const next = last ? Number(last.number.slice(4)) + 1 : 1;
-    const now = new Date().toISOString();
-    const row = this.orm
-      .insert(requirements)
-      .values({
+  async insert(data: RequirementCreateParsed) {
+    return await this.db.transaction(async () => {
+      await this.db
+        .prepare(
+          "INSERT INTO app_sequences(name,value) VALUES ('requirements',0) ON DUPLICATE KEY UPDATE name=name",
+        )
+        .run();
+      const seq = await this.db
+        .prepare(
+          "SELECT value FROM app_sequences WHERE name='requirements' FOR UPDATE",
+        )
+        .get<{ value: number }>();
+      const next = Number(seq!.value) + 1;
+      await this.db
+        .prepare("UPDATE app_sequences SET value=? WHERE name='requirements'")
+        .run(next);
+      const now = new Date().toISOString();
+      const values = {
         ...data,
         description: encodeDescription(data.description),
-        descriptionHtml: data.descriptionHtml,
-        requirementNo: `REQ-${String(next).padStart(4, "0")}`,
+        requirementNo: "REQ-" + String(next).padStart(4, "0"),
         createdAt: now,
         updatedAt: now,
         userId: ownerValue(),
-      })
-      .returning()
-      .get();
-    return decodeRequirement(row);
+      };
+      const keys = Object.keys(values) as (keyof typeof values)[];
+      const result = await this.db
+        .prepare(
+          "INSERT INTO requirements (" +
+            keys.map((k) => columns[k as keyof RequirementRow]).join(",") +
+            ") VALUES (" +
+            keys.map(() => "?").join(",") +
+            ")",
+        )
+        .run(
+          ...keys.map((k) =>
+            typeof values[k] === "boolean" ? Number(values[k]) : values[k],
+          ),
+        );
+      return (await this.get(Number(result.lastInsertRowid)))!;
+    })();
   }
-  update(id: number, patch: MutableFields, expectedVersion?: number) {
-    const contentChanged = Object.keys(patch).some((key) => key !== "pinned");
-    const storagePatch =
-      patch.description === undefined
-        ? patch
-        : { ...patch, description: encodeDescription(patch.description) };
-    const row = this.orm
-      .update(requirements)
-      .set(
-        contentChanged
-          ? {
-              ...storagePatch,
-              updatedAt: new Date().toISOString(),
-              version: sql`${requirements.version} + 1`,
-            }
-          : { ...storagePatch, version: sql`${requirements.version} + 1` },
+  async update(id: number, patch: MutableFields, expectedVersion?: number) {
+    const contentChanged = Object.keys(patch).some((k) => k !== "pinned");
+    const values: Record<string, unknown> = { ...patch };
+    if (patch.description !== undefined)
+      values.description = encodeDescription(patch.description);
+    if (contentChanged) values.updatedAt = new Date().toISOString();
+    const keys = Object.keys(values);
+    const result = await this.db
+      .prepare(
+        "UPDATE requirements r SET " +
+          keys
+            .map((k) => columns[k as keyof RequirementRow] + "=?")
+            .concat("version=version+1")
+            .join(",") +
+          " WHERE r.id=? AND (" +
+          requirementVisibilitySql("r") +
+          ")" +
+          (expectedVersion === undefined ? "" : " AND version=?"),
       )
-      .where(
-        and(
-          eq(requirements.id, id),
-          ownerFilter(),
-          expectedVersion === undefined
-            ? undefined
-            : eq(requirements.version, expectedVersion),
+      .run(
+        ...keys.map((k) =>
+          typeof values[k] === "boolean" ? Number(values[k]) : values[k],
         ),
-      )
-      .returning()
-      .get();
-    return row ? decodeRequirement(row) : undefined;
+        id,
+        ...(expectedVersion === undefined ? [] : [expectedVersion]),
+      );
+    return result.changes ? await this.get(id) : undefined;
   }
-  softDelete(id: number, expectedVersion?: number) {
+  async softDelete(id: number, expectedVersion?: number) {
     const now = new Date().toISOString();
-    this.orm
-      .update(requirements)
-      .set({
-        deletedAt: now,
-        updatedAt: now,
-        version: sql`${requirements.version} + 1`,
-      })
-      .where(
-        and(
-          eq(requirements.id, id),
-          ownerFilter(),
-          expectedVersion === undefined
-            ? undefined
-            : eq(requirements.version, expectedVersion),
-        ),
+    await this.db
+      .prepare(
+        "UPDATE requirements r SET deleted_at=?,updated_at=?,version=version+1 WHERE r.id=? AND (" +
+          requirementVisibilitySql("r") +
+          ")" +
+          (expectedVersion === undefined ? "" : " AND version=?"),
       )
-      .run();
+      .run(
+        now,
+        now,
+        id,
+        ...(expectedVersion === undefined ? [] : [expectedVersion]),
+      );
   }
-  list(query: RequirementListParsed) {
-    // Determine matching IDs first; grouping happens before pagination, so a
-    // matching child can bring its parent onto a page without being orphaned.
-    const filters: SQL[] = [isNull(requirements.deletedAt)];
-    const owner = ownerFilter();
-    if (owner) filters.push(owner);
-    if (query.projectId !== undefined)
-      filters.push(eq(requirements.projectId, query.projectId));
-    if (query.unassigned) filters.push(isNull(requirements.projectId));
-    for (const key of ["type", "priority", "status", "currentStage"] as const) {
-      if (query[key]) filters.push(eq(requirements[key], query[key]!));
+  async list(query: RequirementListParsed) {
+    const where = ["r.deleted_at IS NULL"];
+    const params: unknown[] = [];
+    if (query.projectId !== undefined) {
+      where.push("r.project_id=?");
+      params.push(query.projectId);
     }
-    for (const key of dateFields) {
-      const from = query[`${key}From`];
-      const to = query[`${key}To`];
-      if (from) filters.push(gte(requirements[key], from));
-      if (to) filters.push(lte(requirements[key], to));
-    }
-    const candidates = this.orm
-      .select()
-      .from(requirements)
-      .where(and(...filters))
-      .all();
-    const matched = candidates.filter(
-      (item) =>
+    if (query.unassigned) where.push("r.project_id IS NULL");
+    for (const key of ["type", "priority", "status", "currentStage"] as const)
+      if (query[key]) {
+        where.push("r." + columns[key] + "=?");
+        params.push(query[key]);
+      }
+    for (const key of dateFields)
+      for (const [bound, op] of [
+        ["From", ">="],
+        ["To", "<="],
+      ] as const) {
+        const value = query[(key + bound) as keyof typeof query];
+        if (value) {
+          where.push("r." + columns[key] + op + "?");
+          params.push(value);
+        }
+      }
+    const matched = (await this.rows(where.join(" AND "), params)).filter(
+      (r) =>
         !query.q ||
-        `${item.requirementNo} ${item.name}`
+        (r.requirementNo + " " + r.name)
           .toLocaleLowerCase()
           .includes(query.q.toLocaleLowerCase()),
     );
-    const rootIds = [
-      ...new Set(matched.map((item) => item.parentId ?? item.id)),
-    ];
+    const rootIds = [...new Set(matched.map((r) => r.parentId ?? r.id))];
     if (!rootIds.length)
       return {
         items: [],
@@ -212,93 +218,87 @@ export class RequirementsRepository {
         page: query.page,
         pageSize: query.pageSize,
       };
-    const order = query.sortOrder === "asc" ? asc : desc;
-    const sortColumn =
+    const sort =
       query.sortBy === "requirementNo"
-        ? sql`cast(substr(${requirements.requirementNo}, 5) as integer)`
-        : requirements[query.sortBy];
-    const orderBy = [
-      desc(requirements.pinned),
-      order(sortColumn),
-      asc(requirements.id),
-    ];
-    const roots = this.orm
-      .select()
-      .from(requirements)
-      .where(
-        and(
-          inArray(requirements.id, rootIds),
-          isNull(requirements.deletedAt),
-          ownerFilter(),
-        ),
-      )
-      .orderBy(...orderBy)
-      .limit(query.pageSize)
-      .offset((query.page - 1) * query.pageSize)
-      .all();
-    const matchedIds = new Set(matched.map((item) => item.id));
-    const pageIds = roots.map((item) => item.id);
+        ? "CAST(SUBSTRING(r.requirement_no,5) AS UNSIGNED)"
+        : "r." + columns[query.sortBy as keyof RequirementRow];
+    const order =
+      " ORDER BY r.pinned DESC," +
+      sort +
+      (query.sortOrder === "asc" ? " ASC" : " DESC") +
+      ",r.id ASC";
+    const roots = await this.rows(
+      "r.id IN (" +
+        rootIds.map(() => "?").join(",") +
+        ") AND r.deleted_at IS NULL",
+      rootIds,
+      order +
+        " LIMIT " +
+        query.pageSize +
+        " OFFSET " +
+        (query.page - 1) * query.pageSize,
+    );
+    const pageIds = roots.map((r) => r.id);
     const children = pageIds.length
-      ? this.orm
-          .select()
-          .from(requirements)
-          .where(
-            and(
-              inArray(requirements.parentId, pageIds),
-              isNull(requirements.deletedAt),
-              ownerFilter(),
-            ),
-          )
-          .orderBy(...orderBy)
-          .all()
+      ? await this.rows(
+          "r.parent_id IN (" +
+            pageIds.map(() => "?").join(",") +
+            ") AND r.deleted_at IS NULL",
+          pageIds,
+          order,
+        )
       : [];
-    const items = roots.map((root) => ({
-      ...decodeRequirement(root),
-      children: children
-        .filter(
+    const matchedIds = new Set(matched.map((r) => r.id));
+    return {
+      items: roots.map((root) => ({
+        ...root,
+        children: children.filter(
           (child) =>
             child.parentId === root.id &&
             (matchedIds.has(root.id) || matchedIds.has(child.id)),
-        )
-        .map(decodeRequirement),
-    }));
-    return {
-      items,
+        ),
+      })),
       total: rootIds.length,
       matchedCount: matched.length,
       page: query.page,
       pageSize: query.pageSize,
     };
   }
-  history(id: number) {
-    return this.orm
-      .select()
-      .from(stageHistory)
-      .where(and(eq(stageHistory.requirementId, id)))
-      .orderBy(asc(stageHistory.id))
-      .all();
+  async history(id: number) {
+    return await this.db
+      .prepare(
+        "SELECT id,requirement_id AS requirementId,from_stage AS fromStage,to_stage AS toStage,actor,actor_user_id AS actorUserId,note,created_at AS createdAt,user_id AS userId FROM requirement_history WHERE requirement_id=? ORDER BY id",
+      )
+      .all<typeof stageHistory.$inferSelect>(id);
   }
-  addHistory(record: typeof stageHistory.$inferInsert) {
-    this.orm
-      .insert(stageHistory)
-      .values({
-        ...record,
-        userId: record.userId ?? ownerValue(),
-        actorUserId: currentUserScope()?.userId ?? null,
-      })
-      .run();
+  async addHistory(record: typeof stageHistory.$inferInsert) {
+    await this.db
+      .prepare(
+        "INSERT INTO requirement_history(requirement_id,from_stage,to_stage,actor,actor_user_id,note,created_at,user_id) VALUES (?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        record.requirementId,
+        record.fromStage,
+        record.toStage,
+        record.actor,
+        currentUserScope()?.userId ?? null,
+        record.note,
+        record.createdAt,
+        record.userId ?? ownerValue(),
+      );
   }
-  audit(id: number, action: string, payload: unknown) {
-    this.orm
-      .insert(requirementAudit)
-      .values({
-        requirementId: id,
+  async audit(id: number, action: string, payload: unknown) {
+    await this.db
+      .prepare(
+        "INSERT INTO requirement_audit(requirement_id,action,actor_user_id,payload,created_at,user_id) VALUES (?,?,?,?,?,?)",
+      )
+      .run(
+        id,
         action,
-        actorUserId: currentUserScope()?.userId ?? null,
-        payload: JSON.stringify(payload),
-        createdAt: new Date().toISOString(),
-        userId: ownerValue(),
-      })
-      .run();
+        currentUserScope()?.userId ?? null,
+        JSON.stringify(payload),
+        new Date().toISOString(),
+        ownerValue(),
+      );
   }
 }

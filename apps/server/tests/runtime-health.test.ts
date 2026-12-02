@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, createApp } from "./mysql-legacy-helper.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { createApp } from "../src/app";
-import { SCHEMA_VERSION } from "../src/db/migrate";
+
+import { MYSQL_SCHEMA_VERSION as SCHEMA_VERSION } from "../src/db/mysql-migrate.js";
 
 describe("健康检查与优雅停止", () => {
   let directory: string;
@@ -33,6 +34,8 @@ describe("健康检查与优雅停止", () => {
       version: expect.any(String),
       schemaVersion: SCHEMA_VERSION,
       database: "ok",
+      edition: "full",
+      databaseEngine: "mysql",
       pid: process.pid,
     });
   });

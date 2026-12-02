@@ -3,6 +3,7 @@ import { ref, watch } from "vue";
 import type { ProjectDetail } from "@superpm/shared";
 import { projectApi } from "../../api/projects";
 import { errorMessage } from "../../api/client";
+import { productCapabilities } from "../../product";
 const open = defineModel<boolean>({ required: true });
 const emit = defineEmits<{ created: [detail: ProjectDetail] }>();
 const name = ref(""),
@@ -37,7 +38,11 @@ async function create() {
     :close-on-click-modal="false"
   >
     <p class="dialog-intro">
-      先为项目起个名称，目标、计划和成员可以在创建后逐步补充。
+      {{
+        productCapabilities.collaboration
+          ? "先为项目起个名称，目标、计划和成员可以在创建后逐步补充。"
+          : "先为项目起个名称，目标和计划可以在创建后逐步补充。"
+      }}
     </p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-form label-position="top" @submit.prevent="create">

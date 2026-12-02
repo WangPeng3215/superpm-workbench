@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { SettingOutlined } from "@ant-design/icons-vue";
+import { SettingOutlined, TeamOutlined } from "@ant-design/icons-vue";
 import type { Component } from "vue";
+import { authStore } from "../../stores/auth";
+import { appEdition, productCapabilities } from "../../product";
 
 defineProps<{
   items: { path: string; label: string; icon: Component }[];
@@ -11,7 +13,11 @@ defineProps<{
   <aside class="sidebar">
     <RouterLink to="/requirements" class="brand" aria-label="superPM 首页">
       <img class="brand-logo" src="/logo-mark.png" alt="" />
-      <span>superPM<small>workbench</small></span>
+      <span
+        >superPM<small>{{
+          appEdition === "lite" ? "workbench-lite" : "workbench"
+        }}</small></span
+      >
     </RouterLink>
     <nav class="navigation" aria-label="主导航">
       <RouterLink
@@ -26,6 +32,19 @@ defineProps<{
       </RouterLink>
     </nav>
     <div class="sidebar-bottom">
+      <RouterLink
+        v-if="
+          productCapabilities.collaboration &&
+          (authStore.user?.isAdmin || authStore.user?.teamRole === 'team_admin')
+        "
+        to="/team"
+        class="nav-item"
+        aria-label="团队管理"
+        title="团队管理"
+      >
+        <el-icon aria-hidden="true"><TeamOutlined /></el-icon>
+        <span>团队管理</span>
+      </RouterLink>
       <RouterLink
         to="/settings"
         class="nav-item"

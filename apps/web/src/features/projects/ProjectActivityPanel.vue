@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, watch } from "vue";
+import { productCapabilities } from "../../product";
 import type { ProjectEvent } from "../../api/projects";
 import { useProjectActivity } from "./useProjectActivity";
 import {
@@ -39,7 +40,13 @@ defineExpose({ refresh, loadMore });
     <header class="activity-heading">
       <div>
         <h2>项目动态</h2>
-        <p>按发生时间倒序记录项目协作操作。</p>
+        <p>
+          {{
+            productCapabilities.collaboration
+              ? "按发生时间倒序记录项目协作操作。"
+              : "按发生时间倒序记录项目操作。"
+          }}
+        </p>
       </div>
       <div class="activity-actions">
         <el-tag v-if="readonly" size="small" type="info">只读</el-tag>

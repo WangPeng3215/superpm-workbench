@@ -12,7 +12,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, parse, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
 import {
   activeOperationLock,
   acquireOperationLock,
@@ -647,7 +647,7 @@ export class DataRootService {
       // 探测失败不影响校验
     }
     if (target !== resolve(parent))
-      result.warnings.push(`将在所选目录下创建 superPM 子目录：${target}`);
+      result.warnings.push(`将在所选目录下创建 ${basename(target)} 子目录：${target}`);
     return result;
   }
 

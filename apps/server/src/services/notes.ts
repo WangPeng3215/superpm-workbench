@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "../db/database.js";
 import { ownerFilterSql } from "../db/scope.js";
 import {
   noteCreateSchema,
@@ -111,10 +111,10 @@ export class NoteService {
     this.now = options.now ?? (() => new Date());
   }
 
-  list(input: unknown): Note[] {
+  async list(input: unknown): Promise<Awaited<Note[]>> {
     const query = noteListSchema.parse(input);
     const owner = ownerFilterSql("n");
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `SELECT ${selectColumns} ${fromClause}
          WHERE n.is_archived = ?${owner.sql}
@@ -122,21 +122,21 @@ export class NoteService {
       )
       .all(
         ...([query.archived ? 1 : 0, ...owner.params] as number[]),
-      ) as NoteRow[];
+      )) as NoteRow[];
     return rows.map(toNote);
   }
 
   /** MCP 分页列表：关键词只匹配标题，默认排除归档，返回不含正文的摘要投影。 */
-  query(input: unknown): NoteQueryResult {
-    return this.paginate(noteQuerySchema.parse(input), false);
+  async query(input: unknown): Promise<Awaited<NoteQueryResult>> {
+    return await this.paginate(noteQuerySchema.parse(input), false);
   }
 
   /** MCP 全文检索：关键词同时匹配标题与正文，默认排除归档。 */
-  search(input: unknown): NoteQueryResult {
-    return this.paginate(noteSearchSchema.parse(input), true);
+  async search(input: unknown): Promise<Awaited<NoteQueryResult>> {
+    return await this.paginate(noteSearchSchema.parse(input), true);
   }
 
-  private paginate(
+  private async paginate(
     query: {
       q: string;
       type?: NoteType;
@@ -146,18 +146,18 @@ export class NoteService {
       pageSize: number;
     },
     searchContent: boolean,
-  ): NoteQueryResult {
+  ): Promise<Awaited<NoteQueryResult>> {
     const clauses: string[] = [];
     const params: (string | number)[] = [];
     if (query.q) {
-      const pattern = `%${query.q.replace(/[\\%_]/g, "\\$&")}%`;
+      const pattern = `%${query.q.replace(/[!%_]/g, "!$&")}%`;
       if (searchContent) {
         clauses.push(
-          "(n.title LIKE ? ESCAPE '\\' OR n.content LIKE ? ESCAPE '\\')",
+          "(n.title LIKE ? ESCAPE '!' OR n.content LIKE ? ESCAPE '!')",
         );
         params.push(pattern, pattern);
       } else {
-        clauses.push("n.title LIKE ? ESCAPE '\\'");
+        clauses.push("n.title LIKE ? ESCAPE '!'");
         params.push(pattern);
       }
     }
@@ -180,18 +180,18 @@ export class NoteService {
       : `WHERE 1=1${owner.sql}`;
     const scopedParams = [...params, ...owner.params];
     const total = (
-      this.db
+      (await this.db
         .prepare(`SELECT COUNT(*) AS count FROM notes n ${scopedWhere}`)
-        .get(...scopedParams) as { count: number }
+        .get(...scopedParams)) as { count: number }
     ).count;
     const offset = (query.page - 1) * query.pageSize;
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `SELECT ${selectColumns} ${fromClause} ${scopedWhere}
          ORDER BY n.is_pinned DESC, n.created_at DESC, n.id DESC
          LIMIT ? OFFSET ?`,
       )
-      .all(...scopedParams, query.pageSize, offset) as NoteRow[];
+      .all(...scopedParams, query.pageSize, offset)) as NoteRow[];
     return {
       items: rows.map(toNoteSummary),
       total,
@@ -201,14 +201,14 @@ export class NoteService {
     };
   }
 
-  get(id: number): Note {
-    return toNote(this.row(id));
+  async get(id: number): Promise<Awaited<Note>> {
+    return toNote(await this.row(id));
   }
 
-  create(input: unknown): Note {
+  async create(input: unknown): Promise<Awaited<Note>> {
     const parsed = noteCreateSchema.parse(input);
     const timestamp = this.now().toISOString();
-    const result = this.db
+    const result = await this.db
       .prepare(
         `INSERT INTO notes
           (title, content, type, color, is_pinned, is_archived, created_at, updated_at)
@@ -223,83 +223,87 @@ export class NoteService {
         timestamp,
         timestamp,
       );
-    return this.get(Number(result.lastInsertRowid));
+    return await this.get(Number(result.lastInsertRowid));
   }
 
-  update(id: number, input: unknown): Note {
+  async update(id: number, input: unknown): Promise<Awaited<Note>> {
     const parsed = noteUpdateSchema.parse(input);
-    return this.db.transaction(() => {
-      this.row(id);
-      const assignments: string[] = [];
-      const values: (string | number | null)[] = [];
-      const set = (column: string, value: string | number | null) => {
-        assignments.push(`${column} = ?`);
-        values.push(value);
-      };
-      if (parsed.title !== undefined) set("title", parsed.title);
-      if (parsed.content !== undefined) set("content", parsed.content);
-      if (parsed.type !== undefined) set("type", parsed.type);
-      if (parsed.color !== undefined) set("color", parsed.color);
-      if (parsed.isPinned !== undefined)
-        set("is_pinned", parsed.isPinned ? 1 : 0);
-      const timestamp = this.now().toISOString();
-      if (parsed.isArchived !== undefined) {
-        set("is_archived", parsed.isArchived ? 1 : 0);
-        set("archived_at", parsed.isArchived ? timestamp : null);
-      }
-      set("updated_at", timestamp);
-      this.db
-        .prepare(`UPDATE notes SET ${assignments.join(", ")} WHERE id = ?`)
-        .run(...values, id);
-      return this.get(id);
-    })();
+    return await this.db
+      .transaction(async () => {
+        await this.row(id);
+        const assignments: string[] = [];
+        const values: (string | number | null)[] = [];
+        const set = (column: string, value: string | number | null) => {
+          assignments.push(`${column} = ?`);
+          values.push(value);
+        };
+        if (parsed.title !== undefined) set("title", parsed.title);
+        if (parsed.content !== undefined) set("content", parsed.content);
+        if (parsed.type !== undefined) set("type", parsed.type);
+        if (parsed.color !== undefined) set("color", parsed.color);
+        if (parsed.isPinned !== undefined)
+          set("is_pinned", parsed.isPinned ? 1 : 0);
+        const timestamp = this.now().toISOString();
+        if (parsed.isArchived !== undefined) {
+          set("is_archived", parsed.isArchived ? 1 : 0);
+          set("archived_at", parsed.isArchived ? timestamp : null);
+        }
+        set("updated_at", timestamp);
+        await this.db
+          .prepare(`UPDATE notes SET ${assignments.join(", ")} WHERE id = ?`)
+          .run(...values, id);
+        return await this.get(id);
+      })
+      .immediate();
   }
 
-  remove(id: number): void {
-    this.row(id);
-    this.db.prepare("DELETE FROM notes WHERE id = ?").run(id);
+  async remove(id: number): Promise<Awaited<void>> {
+    await this.row(id);
+    await this.db.prepare("DELETE FROM notes WHERE id = ?").run(id);
   }
 
   /** 重复转换在目标仍存在时返回原任务，不重复创建；目标任务被删后可再次转换。 */
-  convert(id: number): NoteConvertResult {
-    return this.db.transaction(() => {
-      const note = this.get(id);
-      if (note.convertedTask?.exists)
+  async convert(id: number): Promise<Awaited<NoteConvertResult>> {
+    return await this.db
+      .transaction(async () => {
+        const note = await this.get(id);
+        if (note.convertedTask?.exists)
+          return {
+            note,
+            task: {
+              id: note.convertedTask.id,
+              title: note.convertedTask.title,
+              planDate: note.convertedTask.planDate,
+            },
+            created: false,
+          };
+        const task = await this.dailyTasks.create({
+          title: taskTitleFallback(note.title, note.content),
+          description: note.content.slice(0, 4000),
+          planDate: businessDate(this.now()),
+          estimatedMinutes: 30,
+        });
+        await this.db
+          .prepare(
+            "UPDATE notes SET converted_task_id = ?, updated_at = ? WHERE id = ?",
+          )
+          .run(task.id, this.now().toISOString(), id);
         return {
-          note,
-          task: {
-            id: note.convertedTask.id,
-            title: note.convertedTask.title,
-            planDate: note.convertedTask.planDate,
-          },
-          created: false,
+          note: await this.get(id),
+          task: { id: task.id, title: task.title, planDate: task.planDate },
+          created: true,
         };
-      const task = this.dailyTasks.create({
-        title: taskTitleFallback(note.title, note.content),
-        description: note.content.slice(0, 4000),
-        planDate: businessDate(this.now()),
-        estimatedMinutes: 30,
-      });
-      this.db
-        .prepare(
-          "UPDATE notes SET converted_task_id = ?, updated_at = ? WHERE id = ?",
-        )
-        .run(task.id, this.now().toISOString(), id);
-      return {
-        note: this.get(id),
-        task: { id: task.id, title: task.title, planDate: task.planDate },
-        created: true,
-      };
-    })();
+      })
+      .immediate();
   }
 
-  private row(id: number): NoteRow {
+  private async row(id: number): Promise<Awaited<NoteRow>> {
     const owner = ownerFilterSql("n");
-    const row = this.db
+    const row = (await this.db
       .prepare(
         `SELECT ${selectColumns} ${fromClause} WHERE n.id = ?${owner.sql}`,
       )
-      .get(...([id, ...owner.params] as number[])) as NoteRow | undefined;
+      .get(...([id, ...owner.params] as number[]))) as NoteRow | undefined;
     if (!row) throw new DomainError("NOT_FOUND", "便签不存在", 404);
     return row;
   }

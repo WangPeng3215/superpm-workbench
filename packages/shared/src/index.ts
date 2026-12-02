@@ -1,4 +1,5 @@
 import { z } from "zod";
+export * from "./team.js";
 import { dateSchema } from "./dates.js";
 export { dateSchema } from "./dates.js";
 import type { DataRootSystemInfo } from "./data-root-contract.js";
@@ -644,6 +645,8 @@ export interface StageHistory {
   createdAt: string;
 }
 export interface SystemInfo extends DataRootSystemInfo {
+  serverMode?: boolean;
+  databaseEngine?: "mysql";
   version: string;
   databasePath: string;
   workspacePath: string;
@@ -1099,6 +1102,7 @@ export interface ArtifactImageUploadResult {
 export * from "./mcp-contract.js";
 // 应用内更新契约：清单、检查结果、安装进度与运行时状态
 export * from "./update-contract.js";
+export * from "./product.js";
 // 每日任务与工时记录契约
 export * from "./daily-tasks.js";
 export * from "./online-tools.js";

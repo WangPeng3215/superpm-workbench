@@ -14,6 +14,7 @@ import { issueApi } from "../../api/issues";
 import { requirementApi } from "../../api/requirements";
 import { ApiError, errorMessage } from "../../api/client";
 import { authStore } from "../../stores/auth";
+import { productCapabilities } from "../../product";
 import { buildScopeChangeDrafts, isAcceptanceResultSetComplete, type ScopeChangeDraft } from "./project-delivery-acceptance";
 
 const props = defineProps<{
@@ -83,7 +84,7 @@ watch(removedRequirements, (items) => {
       type: "",
       reason: "",
       followUpDeliveryId: null,
-      followUpOwnerUserId: null,
+      followUpOwnerUserId: productCapabilities.collaboration ? null : authStore.user?.id ?? null,
       followUpDate: null,
     };
   }
@@ -170,7 +171,7 @@ async function createDelivery() {
   if (busy.value || !canPrepare.value || !(await props.beforeAction())) return;
   busy.value = true; error.value = "";
   try {
-    const delivery = await deliveryApi.create(props.projectId, { ...createForm.value, acceptanceOwnerUserId: createForm.value.acceptanceOwnerUserId ?? props.detail.project.productOwnerUserId });
+    const delivery = await deliveryApi.create(props.projectId, { ...createForm.value, acceptanceOwnerUserId: productCapabilities.collaboration ? createForm.value.acceptanceOwnerUserId ?? props.detail.project.productOwnerUserId : authStore.user!.id });
     deliveries.value.push(delivery);
     selectedId.value = delivery.id;
     createOpen.value = false;
@@ -404,7 +405,7 @@ defineExpose({
       </section>
     </template>
     <el-dialog v-model="createOpen" title="新增交付批次" width="min(520px, 94vw)">
-      <el-form label-position="top"><el-form-item label="批次名称" required><el-input v-model="createForm.name" maxlength="200" /></el-form-item><el-form-item label="计划交付日"><el-date-picker v-model="createForm.plannedDeliveryDate" value-format="YYYY-MM-DD" type="date" /></el-form-item><el-form-item label="验收负责人"><el-select v-model="createForm.acceptanceOwnerUserId" clearable placeholder="默认产品负责人"><el-option v-for="member in activeMembers" :key="member.userId" :value="member.userId" :label="member.displayName" /></el-select></el-form-item><el-form-item label="交付说明"><el-input v-model="createForm.description" type="textarea" :rows="2" maxlength="5000" /></el-form-item></el-form>
+      <el-form label-position="top"><el-form-item label="批次名称" required><el-input v-model="createForm.name" maxlength="200" /></el-form-item><el-form-item label="计划交付日"><el-date-picker v-model="createForm.plannedDeliveryDate" value-format="YYYY-MM-DD" type="date" /></el-form-item><el-form-item v-if="productCapabilities.collaboration" label="验收负责人"><el-select v-model="createForm.acceptanceOwnerUserId" clearable placeholder="默认产品负责人"><el-option v-for="member in activeMembers" :key="member.userId" :value="member.userId" :label="member.displayName" /></el-select></el-form-item><el-form-item label="交付说明"><el-input v-model="createForm.description" type="textarea" :rows="2" maxlength="5000" /></el-form-item></el-form>
       <template #footer><el-button @click="createOpen = false">取消</el-button><el-button type="primary" :loading="busy" :disabled="!createForm.name.trim()" @click="createDelivery">创建批次</el-button></template>
     </el-dialog>
     <el-dialog v-model="scopeOpen" :title="selected?.scopeVersion ? '修订交付范围' : '确认交付范围'" width="min(800px, 94vw)">
@@ -417,7 +418,7 @@ defineExpose({
         <el-select v-model="scopeChangeDrafts[item.requirementId].type" placeholder="选择延期或豁免"><el-option label="延期" value="postpone" /><el-option label="豁免" value="waive" /></el-select>
         <el-input v-model="scopeChangeDrafts[item.requirementId].reason" maxlength="2000" placeholder="填写处置原因" />
         <el-select v-model="scopeChangeDrafts[item.requirementId].followUpDeliveryId" clearable placeholder="后续交付批次"><el-option v-for="delivery in followUpDeliveries" :key="delivery.id" :value="delivery.id" :label="delivery.name" /></el-select>
-        <template v-if="!scopeChangeDrafts[item.requirementId].followUpDeliveryId"><el-select v-model="scopeChangeDrafts[item.requirementId].followUpOwnerUserId" clearable placeholder="跟进责任人"><el-option v-for="member in activeMembers" :key="member.userId" :value="member.userId" :label="member.displayName" /></el-select><el-date-picker v-model="scopeChangeDrafts[item.requirementId].followUpDate" value-format="YYYY-MM-DD" type="date" placeholder="跟进日期" /></template>
+        <template v-if="!scopeChangeDrafts[item.requirementId].followUpDeliveryId"><el-select v-if="productCapabilities.collaboration" v-model="scopeChangeDrafts[item.requirementId].followUpOwnerUserId" clearable placeholder="跟进责任人"><el-option v-for="member in activeMembers" :key="member.userId" :value="member.userId" :label="member.displayName" /></el-select><el-date-picker v-model="scopeChangeDrafts[item.requirementId].followUpDate" value-format="YYYY-MM-DD" type="date" placeholder="跟进日期" /></template>
       </div>
       <template #footer><el-button @click="scopeOpen = false">取消</el-button><el-button type="primary" :loading="busy" :disabled="scopeIds.length === 0 || (!!selected?.scopeVersion && !scopeReason.trim())" @click="confirmScope">{{ selected?.scopeVersion ? '保存范围修订' : '确认范围' }}</el-button></template>
     </el-dialog>

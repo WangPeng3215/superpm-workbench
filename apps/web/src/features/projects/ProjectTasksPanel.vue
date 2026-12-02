@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import type { ProjectMember } from "@superpm/shared";
 import { authStore } from "../../stores/auth";
+import { productCapabilities } from "../../product";
 import { dailyTaskApi } from "../../api/daily-tasks";
 import { errorMessage } from "../../api/client";
 import { artifactApi } from "../../api/artifacts";
@@ -494,10 +495,12 @@ function filteredHistory(task: ProjectTaskDetail) {
 }
 function historyChanges(entry: ProjectTaskDetail["actions"][number]) {
   if (entry.action !== "edit" || !entry.changes) return [];
-  return ([
-    ["assigneeUserId", "执行人"],
-    ["confirmerUserId", "确认人"],
-  ] as const).flatMap(([field, label]) => {
+  return (
+    [
+      ["assigneeUserId", "执行人"],
+      ["confirmerUserId", "确认人"],
+    ] as const
+  ).flatMap(([field, label]) => {
     const change = entry.changes?.[field];
     if (
       typeof change?.before !== "number" ||
@@ -505,7 +508,13 @@ function historyChanges(entry: ProjectTaskDetail["actions"][number]) {
       change.before === change.after
     )
       return [];
-    return [label + "：" + memberName(change.before) + " → " + memberName(change.after)];
+    return [
+      label +
+        "：" +
+        memberName(change.before) +
+        " → " +
+        memberName(change.after),
+    ];
   });
 }
 watch(() => [props.projectId, props.requirementId], filtersChanged);
@@ -527,6 +536,7 @@ defineExpose({ openTaskById });
           全部任务
         </button>
         <button
+          v-if="productCapabilities.collaboration"
           type="button"
           role="tab"
           :aria-selected="scope === 'mine'"
@@ -606,12 +616,18 @@ defineExpose({ openTaskById });
           }}</el-tag></template
         ></el-table-column
       >
-      <el-table-column label="执行人" width="128"
+      <el-table-column
+        v-if="productCapabilities.collaboration"
+        label="执行人"
+        width="128"
         ><template #default="{ row }">{{
           memberName(row.assigneeUserId)
         }}</template></el-table-column
       >
-      <el-table-column label="确认人" width="128"
+      <el-table-column
+        v-if="productCapabilities.collaboration"
+        label="确认人"
+        width="128"
         ><template #default="{ row }">{{
           memberName(row.confirmerUserId)
         }}</template></el-table-column
@@ -722,11 +738,11 @@ defineExpose({ openTaskById });
             <dt>任务类型</dt>
             <dd>{{ typeLabels[selected.type] }}</dd>
           </div>
-          <div>
+          <div v-if="productCapabilities.collaboration">
             <dt>执行人</dt>
             <dd>{{ memberName(selected.assigneeUserId) }}</dd>
           </div>
-          <div>
+          <div v-if="productCapabilities.collaboration">
             <dt>确认人</dt>
             <dd>{{ memberName(selected.confirmerUserId) }}</dd>
           </div>

@@ -20,7 +20,7 @@ export function registerProjectTaskRequirementRoutes(
     async (request: FastifyRequest) => {
       const projectId = idSchema.parse((request.params as { id: string }).id);
       const query = querySchema.parse(request.query ?? {});
-      return service.listRequirements(projectId, query);
+      return await service.listRequirements(projectId, query);
     },
   );
 }

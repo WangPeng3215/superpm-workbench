@@ -62,12 +62,12 @@ describe("配置目录与默认数据根", () => {
         { APPDATA: "C:\\Users\\demo\\AppData\\Roaming" },
         "win32",
       ),
-    ).toBe(join("C:\\Users\\demo\\AppData\\Roaming", "superPM"));
+    ).toBe(join("C:\\Users\\demo\\AppData\\Roaming", "superPM-workbench"));
     expect(
       resolveConfigDir({ XDG_CONFIG_HOME: "/home/demo/.config" }, "linux"),
-    ).toBe(join("/home/demo/.config", "superpm"));
+    ).toBe(join("/home/demo/.config", "superpm-workbench"));
     expect(resolveConfigDir({}, "darwin")).toBe(
-      join(homedir(), "Library", "Application Support", "superPM"),
+      join(homedir(), "Library", "Application Support", "superPM-workbench"),
     );
     const override = tempDir();
     expect(resolveConfigDir({ SUPERPM_CONFIG_DIR: override }, "linux")).toBe(
@@ -81,12 +81,12 @@ describe("配置目录与默认数据根", () => {
         { LOCALAPPDATA: "C:\\Users\\demo\\AppData\\Local" },
         "win32",
       ),
-    ).toBe(join("C:\\Users\\demo\\AppData\\Local", "superPM"));
+    ).toBe(join("C:\\Users\\demo\\AppData\\Local", "superPM-workbench"));
     expect(defaultDataHome({ XDG_DATA_HOME: "/data/demo" }, "linux")).toBe(
-      join("/data/demo", "superpm"),
+      join("/data/demo", "superpm-workbench"),
     );
     expect(defaultDataHome({}, "darwin")).toBe(
-      join(homedir(), "Library", "Application Support", "superPM"),
+      join(homedir(), "Library", "Application Support", "superPM-workbench"),
     );
   });
 });
@@ -175,7 +175,7 @@ describe("数据根解析优先级", () => {
       developmentRoot: tempDir("superpm-dev-"),
       platform: "win32",
     });
-    expect(resolution.home).toBe(join(localAppData, "superPM"));
+    expect(resolution.home).toBe(join(localAppData, "superPM-workbench"));
     expect(resolution.source).toBe("default");
   });
 

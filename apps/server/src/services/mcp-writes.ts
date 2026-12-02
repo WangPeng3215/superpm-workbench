@@ -1,4 +1,5 @@
-import type Database from "better-sqlite3";
+import type Database from "../db/database.js";
+import { withSerializedWrite } from "../db/write-lock.js";
 import { createHash, randomBytes } from "node:crypto";
 import type {
   McpConfirmedWriteToolName,
@@ -82,6 +83,7 @@ function paramsHash(
 function isUniqueConstraint(error: unknown) {
   const code = (error as { code?: string } | null)?.code;
   return (
+    code === "ER_DUP_ENTRY" ||
     code === "SQLITE_CONSTRAINT_UNIQUE" ||
     (error instanceof Error && /UNIQUE constraint failed/i.test(error.message))
   );
@@ -113,10 +115,12 @@ export class McpWriteService {
     return this.enabled;
   }
 
-  prepare(request: McpConfirmedWriteRequest): McpWritePrepareData {
+  async prepare(
+    request: McpConfirmedWriteRequest,
+  ): Promise<Awaited<McpWritePrepareData>> {
     this.ensureEnabled();
     if (
-      this.db
+      await this.db
         .prepare("SELECT 1 FROM mcp_audit WHERE idempotency_key=?")
         .get(request.idempotencyKey)
     )
@@ -138,8 +142,8 @@ export class McpWriteService {
       request.idempotencyKey,
     );
     try {
-      this.db.transaction(() => {
-        const inserted = this.db
+      await this.db.transaction(async () => {
+        const inserted = await this.db
           .prepare(
             `INSERT INTO mcp_write_confirmations
               (token_hash, tool, requirement_id, target_type, target_id, params_hash, idempotency_key, expires_at, used_at, created_at)
@@ -157,7 +161,7 @@ export class McpWriteService {
             expiresAt,
             nowIso,
           );
-        this.writeAudit({
+        await this.writeAudit({
           ...request,
           paramsHash: hash,
           idempotencyKey: null,
@@ -183,7 +187,19 @@ export class McpWriteService {
     };
   }
 
-  execute<T>(request: McpWriteRequest, run: () => T): T {
+  async execute<T>(
+    request: McpWriteRequest,
+    run: () => T | Promise<T>,
+  ): Promise<Awaited<T>> {
+    return await withSerializedWrite(this.db, () =>
+      this.executeConfirmed(request, run),
+    );
+  }
+
+  private async executeConfirmed<T>(
+    request: McpWriteRequest,
+    run: () => T | Promise<T>,
+  ): Promise<Awaited<T>> {
     this.ensureEnabled();
     const token = request.confirmationToken?.trim();
     if (!token)
@@ -194,12 +210,12 @@ export class McpWriteService {
       );
 
     const nowIso = this.now().toISOString();
-    const row = this.db
+    const row = (await this.db
       .prepare(
         `SELECT id, tool, requirement_id, target_type, target_id, params_hash, expires_at, used_at
            FROM mcp_write_confirmations WHERE token_hash=?`,
       )
-      .get(sha256(token)) as ConfirmationRow | undefined;
+      .get(sha256(token))) as ConfirmationRow | undefined;
     if (!row)
       throw new DomainError(
         "FORBIDDEN",
@@ -237,7 +253,7 @@ export class McpWriteService {
         403,
       );
 
-    const duplicate = this.db
+    const duplicate = await this.db
       .prepare("SELECT 1 FROM mcp_audit WHERE idempotency_key=?")
       .get(request.idempotencyKey);
     if (duplicate)
@@ -247,7 +263,7 @@ export class McpWriteService {
         409,
       );
 
-    const marked = this.db
+    const marked = await this.db
       .prepare(
         "UPDATE mcp_write_confirmations SET used_at=? WHERE id=? AND used_at IS NULL",
       )
@@ -260,9 +276,9 @@ export class McpWriteService {
       );
 
     try {
-      return this.db.transaction(() => {
-        const result = run();
-        this.writeAudit({
+      return await this.db.transaction(async () => {
+        const result = await run();
+        await this.writeAudit({
           ...request,
           paramsHash: hash,
           idempotencyKey: request.idempotencyKey,
@@ -273,7 +289,7 @@ export class McpWriteService {
         return result;
       })();
     } catch (error) {
-      this.writeAudit({
+      await this.writeAudit({
         ...request,
         paramsHash: hash,
         idempotencyKey: null,
@@ -290,13 +306,22 @@ export class McpWriteService {
    * 低风险自动写入：不需要确认令牌，但仍强制写开关、幂等键、业务服务与审计。
    * 仅用于需求记忆与普通文本产出物；删除、跨项目与权限变更不得走此通道。
    */
-  executeAuto<T>(
+  async executeAuto<T>(
     request: Omit<McpWriteRequest, "confirmationToken">,
-    run: () => T,
-  ): T {
+    run: () => T | Promise<T>,
+  ): Promise<Awaited<T>> {
+    return await withSerializedWrite(this.db, () =>
+      this.executeAutomatic(request, run),
+    );
+  }
+
+  private async executeAutomatic<T>(
+    request: Omit<McpWriteRequest, "confirmationToken">,
+    run: () => T | Promise<T>,
+  ): Promise<Awaited<T>> {
     this.ensureEnabled();
     const nowIso = this.now().toISOString();
-    const duplicate = this.db
+    const duplicate = await this.db
       .prepare("SELECT 1 FROM mcp_audit WHERE idempotency_key=?")
       .get(request.idempotencyKey);
     if (duplicate)
@@ -312,9 +337,9 @@ export class McpWriteService {
       request.idempotencyKey,
     );
     try {
-      return this.db.transaction(() => {
-        const result = run();
-        this.writeAudit({
+      return await this.db.transaction(async () => {
+        const result = await run();
+        await this.writeAudit({
           ...request,
           paramsHash: hash,
           idempotencyKey: request.idempotencyKey,
@@ -325,7 +350,7 @@ export class McpWriteService {
         return result;
       })();
     } catch (error) {
-      this.writeAudit({
+      await this.writeAudit({
         ...request,
         paramsHash: hash,
         idempotencyKey: null,
@@ -347,7 +372,7 @@ export class McpWriteService {
       );
   }
 
-  private writeAudit(input: {
+  private async writeAudit(input: {
     tool: McpWriteToolName;
     target: McpWriteTarget;
     paramsHash: string;
@@ -359,7 +384,7 @@ export class McpWriteService {
     summary: string;
     createdAt: string;
   }) {
-    this.db
+    await this.db
       .prepare(
         `INSERT INTO mcp_audit
           (tool, requirement_id, target_type, target_id, params_hash, idempotency_key, confirmation_id, actor_name, outcome, error_code, result_summary, created_at)

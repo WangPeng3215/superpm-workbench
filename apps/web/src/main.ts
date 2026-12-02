@@ -6,5 +6,8 @@ import "element-plus/theme-chalk/dark/css-vars.css";
 import "./styles.css";
 import App from "./App.vue";
 import { router } from "./router";
+import { appProduct } from "./product";
+
+document.title = `${appProduct.name} · ${appProduct.label}`;
 
 createApp(App).use(router).use(ElementPlus, { locale: zhCn }).mount("#app");

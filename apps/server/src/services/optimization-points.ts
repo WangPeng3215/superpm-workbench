@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type Database from "../db/database.js";
 import { requirementVisibilitySql } from "./requirement-access.js";
 import { ownerFilterSql } from "../db/scope.js";
 import {
@@ -50,7 +50,7 @@ const mutableFields = [
 ] as const;
 
 function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, "\\$&");
+  return value.replace(/[!%_]/g, "!$&");
 }
 
 // 列表摘要：正文是编辑器输出的纯文本投影，压缩空白后截断
@@ -79,12 +79,12 @@ export class OptimizationPointService {
   ) {}
 
   /** 列表：关键词只匹配名称，按更新时间倒序（列表页与状态筛选共用） */
-  list(input: unknown): OptimizationPointSummary[] {
+  async list(input: unknown): Promise<Awaited<OptimizationPointSummary[]>> {
     const query = optimizationPointListSchema.parse(input);
     const clauses: string[] = [];
     const params: string[] = [];
     if (query.q) {
-      clauses.push("p.name LIKE ? ESCAPE '\\'");
+      clauses.push("p.name LIKE ? ESCAPE '!'");
       params.push(`%${escapeLike(query.q)}%`);
     }
     if (query.status) {
@@ -95,18 +95,18 @@ export class OptimizationPointService {
     const where = clauses.length
       ? `WHERE ${clauses.join(" AND ")}${owner.sql}`
       : `WHERE 1=1${owner.sql}`;
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `SELECT ${selectColumns} ${fromClause()}
          ${where}
          ORDER BY p.updated_at DESC, p.id DESC`,
       )
-      .all(...[...params, ...owner.params]) as OptimizationPointRow[];
+      .all(...[...params, ...owner.params])) as OptimizationPointRow[];
     return rows.map((row) => this.summary(row));
   }
 
-  get(id: number): OptimizationPoint {
-    const row = this.row(id);
+  async get(id: number): Promise<Awaited<OptimizationPoint>> {
+    const row = await this.row(id);
     return {
       ...this.summary(row),
       description: row.description,
@@ -115,10 +115,10 @@ export class OptimizationPointService {
     };
   }
 
-  create(input: unknown): OptimizationPoint {
+  async create(input: unknown): Promise<Awaited<OptimizationPoint>> {
     const parsed = optimizationPointCreateSchema.parse(input);
     const timestamp = new Date().toISOString();
-    const result = this.db
+    const result = await this.db
       .prepare(
         `INSERT INTO optimization_points
           (name, module, description, description_html, remark, status, created_at, updated_at)
@@ -133,13 +133,16 @@ export class OptimizationPointService {
         timestamp,
         timestamp,
       );
-    return this.get(Number(result.lastInsertRowid));
+    return await this.get(Number(result.lastInsertRowid));
   }
 
-  update(id: number, input: unknown): OptimizationPoint {
+  async update(
+    id: number,
+    input: unknown,
+  ): Promise<Awaited<OptimizationPoint>> {
     const parsed = optimizationPointUpdateSchema.parse(input);
-    return this.transaction(() => {
-      const existing = this.row(id);
+    return await this.transaction(async () => {
+      const existing = await this.row(id);
       if (parsed.status !== undefined)
         this.assertStatusChange(existing, parsed.status);
       const assignments: string[] = [];
@@ -152,18 +155,20 @@ export class OptimizationPointService {
       }
       assignments.push("updated_at = ?");
       values.push(new Date().toISOString());
-      this.db
+      await this.db
         .prepare(
           `UPDATE optimization_points SET ${assignments.join(", ")} WHERE id = ?`,
         )
         .run(...values, id);
-      return this.get(id);
+      return await this.get(id);
     });
   }
 
-  remove(id: number): void {
-    this.row(id);
-    this.db.prepare("DELETE FROM optimization_points WHERE id = ?").run(id);
+  async remove(id: number): Promise<Awaited<void>> {
+    await this.row(id);
+    await this.db
+      .prepare("DELETE FROM optimization_points WHERE id = ?")
+      .run(id);
   }
 
   /**
@@ -175,18 +180,21 @@ export class OptimizationPointService {
    * requirement_directories 记为 failed 并记录阶段，不抛出、不回滚已建需求，
    * 用户可在需求详情「修复默认结构」重试；此时结果里的 workspaceReady 为 false。
    */
-  convert(id: number, input: unknown): OptimizationPointConversion {
+  async convert(
+    id: number,
+    input: unknown,
+  ): Promise<Awaited<OptimizationPointConversion>> {
     const parsed = optimizationPointConvertSchema.parse(input ?? {});
-    const point = this.get(id);
-    // 关联有效时阻止重复转换；关联已失效（需求被删除）时允许重新转换
-    if (point.requirement?.exists)
-      throw new DomainError(
-        "CONFLICT",
-        `该优化点已转为正式需求 ${point.requirement.requirementNo}，不能重复转换`,
-        409,
-      );
-    const created = this.transaction(() => {
-      const result = this.requirements.createWithWorkspace({
+    const created = await this.transaction(async () => {
+      const point = await this.get(id);
+      // 在写事务内重读关联，阻止并发重复转换；关联失效时仍允许重新转换。
+      if (point.requirement?.exists)
+        throw new DomainError(
+          "CONFLICT",
+          `该优化点已转为正式需求 ${point.requirement.requirementNo}，不能重复转换`,
+          409,
+        );
+      const result = await this.requirements.createWithWorkspace({
         name: parsed.name ?? point.name,
         type: "improvement",
         priority: "P2",
@@ -197,7 +205,7 @@ export class OptimizationPointService {
         descriptionHtml: parsed.descriptionHtml ?? point.descriptionHtml,
         proposedAt: today(),
       });
-      this.db
+      await this.db
         .prepare(
           "UPDATE optimization_points SET requirement_id = ?, status = 'converted', updated_at = ? WHERE id = ?",
         )
@@ -205,7 +213,7 @@ export class OptimizationPointService {
       return result;
     });
     return {
-      point: this.get(id),
+      point: await this.get(id),
       requirement: {
         id: created.requirement.id,
         requirementNo: created.requirement.requirementNo,
@@ -216,24 +224,26 @@ export class OptimizationPointService {
   }
 
   /** 正式需求详情反查：该需求来自哪些优化点（一对一关联，正常为一个） */
-  byRequirement(requirementId: number): RequirementOptimizationPointRef[] {
+  async byRequirement(
+    requirementId: number,
+  ): Promise<Awaited<RequirementOptimizationPointRef[]>> {
     // 先按归属校验需求本身：否则别人的需求 ID 会拿到「空列表」而不是 404
-    this.requirements.get(requirementId);
-    return this.db
+    await this.requirements.get(requirementId);
+    return (await this.db
       .prepare(
         `SELECT id, name, module, status FROM optimization_points
          WHERE requirement_id = ? ORDER BY id ASC`,
       )
-      .all(requirementId) as RequirementOptimizationPointRef[];
+      .all(requirementId)) as RequirementOptimizationPointRef[];
   }
 
-  private row(id: number): OptimizationPointRow {
+  private async row(id: number): Promise<Awaited<OptimizationPointRow>> {
     const owner = ownerFilterSql("p");
-    const row = this.db
+    const row = (await this.db
       .prepare(
         `SELECT ${selectColumns} ${fromClause()} WHERE p.id = ?${owner.sql}`,
       )
-      .get(...([id, ...owner.params] as number[])) as
+      .get(...([id, ...owner.params] as number[]))) as
       OptimizationPointRow | undefined;
     if (!row) throw new DomainError("NOT_FOUND", "优化点不存在", 404);
     return row;
@@ -289,7 +299,7 @@ export class OptimizationPointService {
       );
   }
 
-  private transaction<T>(fn: () => T) {
-    return this.db.transaction(fn).immediate();
+  private async transaction<T>(fn: () => T | Promise<T>) {
+    return await this.db.transaction(fn).immediate();
   }
 }

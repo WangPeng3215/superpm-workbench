@@ -59,6 +59,7 @@ import {
 } from "../features/requirements/requirement-draft";
 import { optimizationStatusTone } from "../features/optimization-points/format";
 import { requirementResponsibilityMembers } from "../features/requirements/project-members";
+import { productCapabilities } from "../product";
 import { stageTransitionNeedsNote } from "../features/requirements/stage-transition";
 import ProjectTasksPanel from "../features/projects/ProjectTasksPanel.vue";
 import { clearResourceDrafts } from "../features/requirements/resource-draft";
@@ -909,7 +910,10 @@ function openSourcePoint(pointId: number) {
                         重新读取成员
                       </el-button>
                     </el-alert>
-                    <div class="field-row">
+                    <div
+                      v-if="productCapabilities.collaboration"
+                      class="field-row"
+                    >
                       <label class="field">
                         <span>需求负责人</span>
                         <el-select

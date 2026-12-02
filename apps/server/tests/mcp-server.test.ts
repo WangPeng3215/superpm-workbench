@@ -1,7 +1,12 @@
+import {
+  describe,
+  createServiceContainer,
+  testDatabaseUrl,
+} from "./mysql-legacy-helper.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,17 +19,14 @@ import type {
 } from "@superpm/shared";
 import { mcpToolContracts } from "@superpm/shared";
 import { appVersion } from "../src/config/index.js";
-import { SCHEMA_VERSION } from "../src/db/migrate.js";
+import { MYSQL_SCHEMA_VERSION as SCHEMA_VERSION } from "../src/db/mysql-migrate.js";
 import {
   createMcpServer,
   MCP_SERVER_NAME,
   type CreateMcpServerOptions,
   type SystemInfo,
 } from "../src/mcp/server.js";
-import {
-  createServiceContainer,
-  type ServiceContainer,
-} from "../src/services/container.js";
+import { type ServiceContainer } from "../src/services/container.js";
 import { buildMcpTools, type McpGateway } from "../src/services/mcp-gateway.js";
 import { McpWriteService } from "../src/services/mcp-writes.js";
 
@@ -64,7 +66,7 @@ function containerGateway(
 const unavailableGateway: McpGateway = {
   tools: new Map(),
   writeEnabled: false,
-  call: () => ({
+  call: async () => ({
     ok: false,
     error: { code: "INTERNAL_ERROR", message: "工具执行失败" },
   }),
@@ -76,13 +78,13 @@ async function connectedServer(
   let container: ServiceContainer | undefined;
   const gateway =
     overrides.gateway ??
-    (() => {
-      container = createServiceContainer({
+    (await (async () => {
+      container = await createServiceContainer({
         databasePath: ":memory:",
         workspacePath: join(tempDir(), "workspace"),
       });
       return containerGateway(container);
-    })();
+    })());
   const server = createMcpServer({
     version: "0.1.0",
     getSystemInfo: systemInfo,
@@ -151,15 +153,15 @@ describe("MCP server（M2 只读）", () => {
   });
 
   it("业务工具返回结构化数据与不可信内容提示", async () => {
-    const container = createServiceContainer({
+    const container = await createServiceContainer({
       databasePath: ":memory:",
       workspacePath: join(tempDir(), "workspace"),
     });
-    const requirement = container.requirements.create({
+    const requirement = (await container.requirements.create({
       name: "MCP 往返需求",
       proposedAt: "2026-10-15",
-    }) as Requirement;
-    container.directories.initialize(requirement.id);
+    })) as Requirement;
+    await container.directories.initialize(requirement.id);
     const { client, close } = await connectedServer({
       gateway: containerGateway(container),
     });
@@ -180,21 +182,21 @@ describe("MCP server（M2 只读）", () => {
       expect(JSON.stringify(result)).not.toContain(container.workspacePath);
     } finally {
       await close();
-      container.close();
+      await container.close();
     }
   });
 
   it("写入启用时注册写工具，write.prepare 确认后落库并记录 AI 来源", async () => {
-    const container = createServiceContainer({
+    const container = await createServiceContainer({
       databasePath: ":memory:",
       workspacePath: join(tempDir(), "workspace"),
     });
-    const requirement = container.requirements.create({
+    const requirement = (await container.requirements.create({
       name: "MCP 写入需求",
       proposedAt: "2026-10-15",
-    }) as Requirement;
-    container.directories.initialize(requirement.id);
-    const issue = container.issues.create(requirement.id, {
+    })) as Requirement;
+    await container.directories.initialize(requirement.id);
+    const issue = await container.issues.create(requirement.id, {
       title: "待评论问题",
     });
     const { client, close } = await connectedServer({
@@ -236,7 +238,7 @@ describe("MCP server（M2 只读）", () => {
         },
       });
       expect(result.isError).toBeFalsy();
-      const detail = container.issues.detail(requirement.id, issue.id);
+      const detail = await container.issues.detail(requirement.id, issue.id);
       expect(detail.activities.at(-1)).toMatchObject({
         activityType: "comment",
         content: "来自 MCP 的评论",
@@ -252,7 +254,7 @@ describe("MCP server（M2 只读）", () => {
       });
     } finally {
       await close();
-      container.close();
+      await container.close();
     }
   });
 
@@ -316,16 +318,16 @@ describe("MCP server（M2 只读）", () => {
     const dir = tempDir();
     const dataDir = join(dir, "data");
     const workspaceDir = join(dir, "workspace");
-    const seed = createServiceContainer({
+    const seed = await createServiceContainer({
       databasePath: join(dataDir, "superpm.sqlite"),
       workspacePath: workspaceDir,
     });
-    const requirement = seed.requirements.create({
+    const requirement = (await seed.requirements.create({
       name: "stdio 需求",
       proposedAt: "2026-10-15",
-    }) as Requirement;
-    seed.directories.initialize(requirement.id);
-    seed.close();
+    })) as Requirement;
+    await seed.directories.initialize(requirement.id);
+    await seed.close();
 
     const env = Object.fromEntries(
       Object.entries(process.env).filter(
@@ -335,6 +337,10 @@ describe("MCP server（M2 只读）", () => {
     env.SUPERPM_DATA_DIR = dataDir;
     env.SUPERPM_WORKSPACE_DIR = workspaceDir;
     env.SUPERPM_MCP_WRITE = "0";
+    env.SUPERPM_DATABASE_URL = await testDatabaseUrl(
+      join(dataDir, "superpm.sqlite"),
+    );
+    env.SUPERPM_ADMIN_PASSWORD = "admin123";
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [
@@ -381,9 +387,9 @@ describe("MCP server（M2 只读）", () => {
 });
 
 describe("service container", () => {
-  it("builds the shared services and closes the database idempotently", () => {
+  it("builds the shared services and closes the database idempotently", async () => {
     const dir = tempDir();
-    const container = createServiceContainer({
+    const container = await createServiceContainer({
       databasePath: ":memory:",
       workspacePath: join(dir, "workspace"),
     });
@@ -391,9 +397,13 @@ describe("service container", () => {
     expect(container.requirements).toBeDefined();
     expect(container.artifacts).toBeDefined();
     expect(container.progress).toBeDefined();
-    expect(container.db.open).toBe(true);
-    container.close();
-    container.close();
-    expect(container.db.open).toBe(false);
+    expect(await container.db.prepare("SELECT 1 AS ready").get()).toEqual({
+      ready: 1,
+    });
+    await container.close();
+    await container.close();
+    await expect(async () =>
+      container.db.prepare("SELECT 1").get(),
+    ).rejects.toThrow();
   });
 });

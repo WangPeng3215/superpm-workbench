@@ -79,9 +79,17 @@ test("客户确认作为外部信息保存，并与系统提交人与验收记�
     .locator("label.el-radio-button")
     .filter({ hasText: /^通过$/ })
     .click();
+  const resultsSaved = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      response.url().includes("/api/acceptance-rounds/") &&
+      new URL(response.url()).pathname.endsWith("/results"),
+  );
   await panel
     .getByRole("button", { name: "提交验收结果", exact: true })
     .click();
+  const resultsResponse = await resultsSaved;
+  expect(resultsResponse.status(), await resultsResponse.text()).toBe(200);
   const roundsResponse = await request.get(
     `/api/deliveries/${delivery.id}/acceptance-rounds`,
   );
@@ -241,9 +249,17 @@ test("待验收时可修订范围并让旧轮次失效", async ({ page, request 
   await page
     .getByRole("option", { name: followUpDelivery.name, exact: true })
     .click();
+  const scopeSaved = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname ===
+        `/api/deliveries/${delivery.id}/scope-confirmations`,
+  );
   await scopeDialog
     .getByRole("button", { name: "保存范围修订", exact: true })
     .click();
+  const scopeResponse = await scopeSaved;
+  expect(scopeResponse.status(), await scopeResponse.text()).toBe(200);
 
   const deliveryResponse = await request.get(`/api/deliveries/${delivery.id}`);
   expect(deliveryResponse.ok()).toBeTruthy();

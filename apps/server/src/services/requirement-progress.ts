@@ -16,14 +16,14 @@ export class RequirementProgressService {
     private directories: RequirementDirectoryResolver,
   ) {}
 
-  get(requirementId: number): RequirementProgress {
-    const requirement = this.requirements.get(requirementId);
+  async get(requirementId: number): Promise<Awaited<RequirementProgress>> {
+    const requirement = await this.requirements.get(requirementId);
     return {
       requirement,
-      workspace: this.directories.stateReadOnly(requirementId),
-      stageHistory: this.requirements.history(requirementId),
-      issues: this.issues.stats(requirementId),
-      artifacts: this.artifacts.stats(requirementId),
+      workspace: await this.directories.stateReadOnly(requirementId),
+      stageHistory: await this.requirements.history(requirementId),
+      issues: await this.issues.stats(requirementId),
+      artifacts: await this.artifacts.stats(requirementId),
     };
   }
 }

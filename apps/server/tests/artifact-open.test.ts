@@ -1,18 +1,13 @@
-import {
-  afterAll,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { describe, useSuiteFixtures } from "./mysql-legacy-helper.js";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { authedInject } from "./auth-helper";
 import { requirementRootPath } from "./workspace-helper";
+
+useSuiteFixtures();
 
 // 真实 spawn 会弹出资源管理器，测试里拦截并断言命令拼装
 const { spawnMock, fakeChild } = vi.hoisted(() => {
@@ -51,7 +46,7 @@ describe("artifact open endpoint with default system open policy", () => {
 
   beforeAll(async () => {
     vi.stubEnv("SUPERPM_ALLOW_SYSTEM_OPEN", "");
-    const { createApp } = await import("../src/app");
+    const { createApp } = await import("./mysql-legacy-helper.js");
     directory = mkdtempSync(join(tmpdir(), "superpm-open-enabled-"));
     app = await createApp({
       databasePath: join(directory, "test.sqlite"),

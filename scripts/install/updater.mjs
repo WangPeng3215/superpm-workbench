@@ -29,6 +29,7 @@ import {
   resolve,
 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getProduct } from "../../packages/shared/src/product.ts";
 import {
   activeOperationLock,
   assertDataRootAvailable,
@@ -38,18 +39,20 @@ import yauzl from "yauzl";
 import { parse as parseEnv } from "dotenv";
 import { processIdentity, stopMcpProcesses } from "@superpm/shared/mcp-runtime";
 
-const UPDATER_VERSION = "1.1.3";
+const UPDATER_VERSION = "1.4.0";
 const MANIFEST_MAX_BYTES = 1024 * 1024;
 const ARCHIVE_MAX_BYTES = 1024 * 1024 * 1024;
 const ARCHIVE_MAX_ENTRIES = 200000;
 const ALLOWED_HOSTS = new Set([
   "github.com",
+  "api.github.com",
   "objects.githubusercontent.com",
   "release-assets.githubusercontent.com",
   "github-releases.githubusercontent.com",
   "raw.githubusercontent.com",
 ]);
 const PLATFORM = `${process.platform}-${process.arch}`;
+let installedProduct = null;
 
 function parseArgs(argv) {
   const options = {
@@ -130,6 +133,7 @@ function resolvePort(context, serverState) {
   return (
     envFilePort(join(context.home, ".env")) ??
     envFilePort(join(context.installRoot, ".env")) ??
+    installedProduct?.defaultPort ??
     3001
   );
 }
@@ -478,7 +482,45 @@ function downloadFile(url, target, expected, redirects = 0, onProgress = null) {
 async function loadManifest(source) {
   if (/^https:\/\//.test(source)) {
     const buffer = await httpGetBuffer(source);
-    return { manifest: JSON.parse(buffer.toString("utf8")), base: source };
+    const value = JSON.parse(buffer.toString("utf8"));
+    if (
+      Array.isArray(value) &&
+      new URL(source).hostname === "api.github.com" &&
+      installedProduct
+    ) {
+      const releases = value
+        .filter(
+          (release) =>
+            release &&
+            typeof release.tag_name === "string" &&
+            !release.draft &&
+            !release.prerelease &&
+            release.tag_name.startsWith(installedProduct.tagPrefix) &&
+            /^\d+\.\d+\.\d+$/.test(
+              release.tag_name.slice(installedProduct.tagPrefix.length),
+            ),
+        )
+        .sort((a, b) =>
+          compareVersions(
+            b.tag_name.slice(installedProduct.tagPrefix.length),
+            a.tag_name.slice(installedProduct.tagPrefix.length),
+          ),
+        );
+      const latest = releases[0];
+      const asset = latest?.assets?.find(
+        (item) => item.name === "update-manifest.json",
+      );
+      if (!asset || typeof asset.browser_download_url !== "string")
+        throw new Error("尚未找到对应产品的正式更新清单");
+      const loaded = await loadManifest(asset.browser_download_url);
+      if (
+        loaded.manifest.version !==
+        latest.tag_name.slice(installedProduct.tagPrefix.length)
+      )
+        throw new Error("Release 标签与清单版本不一致");
+      return loaded;
+    }
+    return { manifest: value, base: source };
   }
   const path = resolve(
     /^file:\/\//.test(source) ? fileURLToPath(source) : source,
@@ -512,7 +554,15 @@ function resolveArtifact(raw, base) {
 function validateManifest(manifest, currentVersion, currentSchema) {
   if (!manifest || typeof manifest !== "object")
     throw new Error("更新清单格式无效");
-  if (manifest.name !== "superpm-workbench")
+  if (
+    installedProduct
+      ? manifest.name !== installedProduct.name ||
+        manifest.edition !== installedProduct.edition ||
+        manifest.databaseEngine !== installedProduct.databaseEngine
+      : manifest.name !== "superpm-workbench" ||
+        manifest.edition ||
+        manifest.databaseEngine
+  )
     throw new Error(`更新清单产品不匹配：${manifest.name}`);
   if (manifest.platform !== PLATFORM)
     throw new Error(
@@ -621,6 +671,12 @@ function verifyStagedApp(stagingDir, manifest) {
   const appRoot = join(stagingDir, "app");
   const appManifest = readJson(join(appRoot, "package.json"));
   if (!appManifest) throw new Error("更新包缺少 app/package.json");
+  if (
+    appManifest.name !== manifest.name ||
+    appManifest.edition !== manifest.edition ||
+    appManifest.databaseEngine !== manifest.databaseEngine
+  )
+    throw new Error("更新包与清单产品身份不一致");
   if (appManifest.version !== manifest.version)
     throw new Error(
       `更新包版本不一致：清单 v${manifest.version}，包内 v${appManifest.version}`,
@@ -987,6 +1043,28 @@ async function main() {
     throw new Error(
       `未找到有效的安装目录（${installRoot}），请通过 --install-root 指定`,
     );
+  const installedApp = readJson(join(installRoot, "app", "package.json"));
+  if (installedApp?.edition) {
+    installedProduct = getProduct({ SUPERPM_EDITION: installedApp.edition });
+    if (
+      installedApp.name !== installedProduct.name ||
+      installedApp.databaseEngine !== installedProduct.databaseEngine
+    )
+      throw new Error("当前安装产品身份不一致");
+    const installation = readJson(join(installRoot, "install.json"));
+    if (
+      !installation ||
+      installation.name !== installedProduct.name ||
+      installation.edition !== installedProduct.edition ||
+      installation.databaseEngine !== installedProduct.databaseEngine
+    )
+      throw new Error("安装目录与程序产品身份不一致，不能混装更新");
+    if (installedProduct.edition === "full")
+      throw new Error(
+        "MySQL 完整版不支持 SQLite 文件式自动更新；请先服务端备份，再停机替换部署包。",
+      );
+    process.env.SUPERPM_EDITION = installedProduct.edition;
+  }
   let resolution;
   try {
     const base = resolveDataRoot({
@@ -1152,7 +1230,9 @@ async function main() {
     const loaded = await loadManifest(options.manifest);
     manifest = loaded.manifest;
     if (
-      manifest?.name === "superpm-workbench" &&
+      manifest?.name === (installedProduct?.name ?? "superpm-workbench") &&
+      manifest?.edition === installedProduct?.edition &&
+      manifest?.databaseEngine === installedProduct?.databaseEngine &&
       manifest.platform === PLATFORM &&
       manifest.version === oldVersion
     ) {

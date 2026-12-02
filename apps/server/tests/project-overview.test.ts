@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, createApp } from "./mysql-legacy-helper.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { createApp } from "../src/app.js";
 
 describe("project overview aggregation", () => {
   let app: FastifyInstance;
@@ -19,12 +19,19 @@ describe("project overview aggregation", () => {
       payload: { username, password: "secret123" },
     });
     expect(response.statusCode, response.body).toBe(201);
-    const cookie = response.cookies.map((item) => `${item.name}=${item.value}`).join("; ");
+    const cookie = response.cookies
+      .map((item) => `${item.name}=${item.value}`)
+      .join("; ");
     const me = await app.inject({ url: "/api/auth/me", headers: { cookie } });
     return { id: me.json().id as number, cookie };
   }
 
-  function inject(user: typeof owner, method: string, url: string, payload?: unknown) {
+  function inject(
+    user: typeof owner,
+    method: string,
+    url: string,
+    payload?: unknown,
+  ) {
     return app.inject({
       method: method as "GET",
       url,
@@ -43,7 +50,9 @@ describe("project overview aggregation", () => {
     });
     owner = await register("overviewowner");
     outsider = await register("overviewoutsider");
-    const created = await inject(owner, "POST", "/api/projects", { name: "真实聚合项目" });
+    const created = await inject(owner, "POST", "/api/projects", {
+      name: "真实聚合项目",
+    });
     expect(created.statusCode, created.body).toBe(201);
     projectId = created.json().project.id;
   });
@@ -61,14 +70,23 @@ describe("project overview aggregation", () => {
       proposedAt: "2026-11-20",
     });
     expect(requirement.statusCode, requirement.body).toBe(201);
-    const task = await inject(owner, "POST", `/api/projects/${projectId}/tasks`, {
-      title: "待确认任务",
-      type: "testing",
-      assigneeUserId: owner.id,
-      confirmerUserId: owner.id,
-    });
+    const task = await inject(
+      owner,
+      "POST",
+      `/api/projects/${projectId}/tasks`,
+      {
+        title: "待确认任务",
+        type: "testing",
+        assigneeUserId: owner.id,
+        confirmerUserId: owner.id,
+      },
+    );
     expect(task.statusCode, task.body).toBe(201);
-    const response = await inject(owner, "GET", `/api/projects/${projectId}/overview`);
+    const response = await inject(
+      owner,
+      "GET",
+      `/api/projects/${projectId}/overview`,
+    );
     expect(response.statusCode, response.body).toBe(200);
     expect(response.json()).toMatchObject({
       project: { id: projectId, name: "真实聚合项目" },
@@ -82,7 +100,11 @@ describe("project overview aggregation", () => {
   });
 
   it("hides overview from accounts without active project membership", async () => {
-    const response = await inject(outsider, "GET", `/api/projects/${projectId}/overview`);
+    const response = await inject(
+      outsider,
+      "GET",
+      `/api/projects/${projectId}/overview`,
+    );
     expect(response.statusCode).toBe(404);
   });
 });

@@ -1,9 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { createApp } from "./app.js";
-import { appHome, appVersion, homePath, resolveListenHost } from "./config/index.js";
+import {
+  appHome,
+  appVersion,
+  homePath,
+  resolveListenHost,
+} from "./config/index.js";
 import { prepareHomeIfConfigured } from "./config/home-migration.js";
 import { createServerLogger } from "./config/logging.js";
-import { SCHEMA_VERSION } from "./db/migrate.js";
+import { MYSQL_SCHEMA_VERSION as SCHEMA_VERSION } from "./db/mysql-migrate.js";
 import { removeServerState, writeServerState } from "./runtime/state.js";
 
 try {
@@ -22,7 +27,7 @@ const app = await createApp({
   serveWeb: true,
   logger: createServerLogger(appHome) ?? true,
   shutdownToken,
-  onShutdownRequested: () => void shutdown(0),
+  onShutdownRequested: async () => void (await shutdown(0)),
 });
 const port = Number(process.env.PORT || 3001);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -47,7 +52,7 @@ async function shutdown(code: number) {
 }
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.once(signal, () => void shutdown(0));
+  process.once(signal, async () => void (await shutdown(0)));
 }
 try {
   await app.listen({ host, port });
@@ -59,7 +64,9 @@ try {
     schemaVersion: SCHEMA_VERSION,
     shutdownToken,
   });
-  console.info(`[superpm] 服务已启动：http://${host}:${port}（数据根 ${homePath}）`);
+  console.info(
+    `[superpm] 服务已启动：http://${host}:${port}（数据根 ${homePath}）`,
+  );
 } catch (error) {
   await app.close();
   throw error;

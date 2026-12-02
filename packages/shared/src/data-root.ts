@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
+import { getProduct } from "./product.js";
 import {
   basename,
   dirname,
@@ -48,7 +49,10 @@ export type {
 } from "./data-root-contract.js";
 
 export type DataRootErrorCode =
-  "CONFIG_INVALID" | "CONFIG_HOME_MISSING" | "CONFIG_HOME_EMPTY";
+  | "CONFIG_INVALID"
+  | "CONFIG_HOME_MISSING"
+  | "CONFIG_HOME_EMPTY"
+  | "PRODUCT_HOME_MISMATCH";
 
 export class DataRootConfigError extends Error {
   constructor(
@@ -101,7 +105,9 @@ export function isPackagedRoot(directory: string): boolean {
   const manifest = readManifest(directory);
   return (
     manifest !== null &&
-    manifest.name === "superpm-workbench" &&
+    ["superpm-workbench", "superpm-workbench-lite"].includes(
+      String(manifest.name),
+    ) &&
     !("workspaces" in manifest)
   );
 }
@@ -113,13 +119,18 @@ export function defaultDataHome(
   if (platform === "win32")
     return join(
       env.LOCALAPPDATA?.trim() || join(homedir(), "AppData", "Local"),
-      "superPM",
+      getProduct(env).displayName,
     );
   if (platform === "darwin")
-    return join(homedir(), "Library", "Application Support", "superPM");
+    return join(
+      homedir(),
+      "Library",
+      "Application Support",
+      getProduct(env).displayName,
+    );
   return join(
     env.XDG_DATA_HOME?.trim() || join(homedir(), ".local", "share"),
-    "superpm",
+    getProduct(env).name,
   );
 }
 
@@ -132,13 +143,18 @@ export function resolveConfigDir(
   if (platform === "win32")
     return join(
       env.APPDATA?.trim() || join(homedir(), "AppData", "Roaming"),
-      "superPM",
+      getProduct(env).displayName,
     );
   if (platform === "darwin")
-    return join(homedir(), "Library", "Application Support", "superPM");
+    return join(
+      homedir(),
+      "Library",
+      "Application Support",
+      getProduct(env).displayName,
+    );
   return join(
     env.XDG_CONFIG_HOME?.trim() || join(homedir(), ".config"),
-    "superpm",
+    getProduct(env).name,
   );
 }
 
@@ -324,6 +340,7 @@ export function assertDataRootAvailable(
   resolution: DataRootResolution,
   env: NodeJS.ProcessEnv = process.env,
 ): void {
+  assertProductDataRoot(resolution.home, env);
   if (resolution.source !== "config") return;
   let isDirectory = false;
   try {
@@ -338,13 +355,75 @@ export function assertDataRootAvailable(
     );
   if (
     existsSync(expectedDatabasePath(resolution.home, env)) ||
-    existsSync(resolution.markerPath)
+    existsSync(resolution.markerPath) ||
+    existsSync(join(resolution.home, ".superpm-product.json"))
   )
     return;
   throw new DataRootConfigError(
     `数据根为空且未发现数据库或数据根标记：${resolution.home}（配置：${resolution.configPath}）。为避免在空挂载目录中新建空库，已拒绝启动。`,
     "CONFIG_HOME_EMPTY",
   );
+}
+
+/** 即使通过 SUPERPM_HOME 显式覆盖，也不能复用另一新产品的数据根。 */
+export function assertProductDataRoot(
+  home: string,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const product = getProduct(env);
+  const path = join(home, ".superpm-product.json");
+  if (existsSync(path)) {
+    let marker: Record<string, unknown>;
+    try {
+      marker = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      throw new DataRootConfigError(
+        `数据根产品标记损坏：${path}，请核实后恢复，不能自动覆盖。`,
+        "PRODUCT_HOME_MISMATCH",
+      );
+    }
+    if (
+      !marker ||
+      marker.name !== product.name ||
+      marker.edition !== product.edition ||
+      marker.databaseEngine !== product.databaseEngine
+    )
+      throw new DataRootConfigError(
+        `数据根产品不匹配：${home}，不能在 SQLite 个人版与 MySQL 完整版之间共用。`,
+        "PRODUCT_HOME_MISMATCH",
+      );
+  }
+  // 无 edition 的旧 SQLite 工具继续兼容；新 Full 入口会显式固定 edition。
+  if (
+    env.SUPERPM_EDITION === "full" &&
+    existsSync(expectedDatabasePath(home, env))
+  )
+    throw new DataRootConfigError(
+      `MySQL 完整版不能复用已有 SQLite 数据根：${home}。请使用独立目录，并通过显式导入迁移数据。`,
+      "PRODUCT_HOME_MISMATCH",
+    );
+}
+
+/** 数据库/工作区创建前原子声明产品归属；不迁移或覆盖任何业务数据。 */
+export function ensureProductDataRoot(
+  home: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  assertProductDataRoot(home, env);
+  const product = getProduct(env);
+  const path = join(home, ".superpm-product.json");
+  mkdirSync(home, { recursive: true });
+  try {
+    writeFileSync(
+      path,
+      `${JSON.stringify({ name: product.name, edition: product.edition, databaseEngine: product.databaseEngine }, null, 2)}\n`,
+      { flag: "wx", mode: 0o600 },
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    assertProductDataRoot(home, env);
+  }
+  return path;
 }
 
 function readMarker<T>(
@@ -511,12 +590,13 @@ export function releaseOperationLock(
   return true;
 }
 
-/** 用户选择的父目录名称已是 superPM 时直接使用，否则创建 superPM 子目录。 */
+/** 数据根移动后仍保留对应产品的目录名。 */
 export function targetHomeForParent(parent: string): string {
   const resolved = resolve(parent);
-  return basename(resolved).toLowerCase() === "superpm"
+  const name = getProduct().displayName;
+  return basename(resolved).toLowerCase() === name.toLowerCase()
     ? resolved
-    : join(resolved, "superPM");
+    : join(resolved, name);
 }
 
 export function isPathInside(

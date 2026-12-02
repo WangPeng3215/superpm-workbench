@@ -44,7 +44,7 @@ beforeAll(async () => {
       banner: bundleBanner,
     }),
     build({
-      entryPoints: [join(projectRoot, "apps/server/src/backup-cli.ts")],
+      entryPoints: [join(projectRoot, "apps/server-lite/src/backup-cli.ts")],
       outfile: join(bundleDirectory, "backup-cli.js"),
       bundle: true,
       platform: "node",
@@ -59,7 +59,7 @@ beforeAll(async () => {
           import { DatabaseSync } from "node:sqlite";
           import { appendFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
           import { join } from "node:path";
-          import { defaultPaths, homePath } from "./apps/server/src/config/index.ts";
+          import { defaultPaths, homePath } from "./apps/server-lite/src/config/index.ts";
           const { databasePath, workspacePath } = defaultPaths();
           mkdirSync(join(homePath, "runtime"), { recursive: true });
           writeFileSync(join(homePath, "runtime/path-settings.json"), JSON.stringify({
@@ -101,7 +101,7 @@ beforeAll(async () => {
     build({
       stdin: {
         contents: `
-          import { defaultPaths } from "./apps/server/src/config/index.ts";
+          import { defaultPaths } from "./apps/server-lite/src/config/index.ts";
           console.info(JSON.stringify(defaultPaths()));
         `,
         resolveDir: projectRoot,

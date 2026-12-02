@@ -1,4 +1,6 @@
-# 在 Ubuntu 服务器上部署 superPM
+# 历史 SQLite 版本的 Ubuntu 部署参考
+
+> 本文仅适用于已发布的 SQLite 历史版本，不适用于当前 MySQL 团队服务器源码。当前部署、数据库配置、升级与成套恢复请使用 [内部团队服务器版部署](deploy-server.md)。仓库内 `scripts/linux/install-superpm.sh` 已在任何系统变更前拒绝执行，后续实现仅保留供参考；不要拉取 `main` 后重跑旧安装脚本，也不要用它升级已有 SQLite 服务。
 
 适用于自有 VPS / 内网服务器。项目是单端口 Node 服务（Fastify 同时提供 API 与前端产物），
 由 systemd 守护，Nginx 或 Caddy 反向代理对外。
@@ -15,7 +17,7 @@
 **为什么只能源码部署**：Release 里的安装包只提供 `win32-x64`（`SuperPM.cmd` 启动器 + 内置更新器），
 没有 Linux 包。Linux 上从源码构建即可，功能完整，但**没有内置更新器**（见 §9）。
 
-## 2. 一键安装（推荐）
+## 2. 历史一键安装流程（当前入口已停用）
 
 ```bash
 # Node.js 22
