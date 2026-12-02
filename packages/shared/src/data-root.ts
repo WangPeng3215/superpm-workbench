@@ -17,6 +17,7 @@ import {
   join,
   relative,
   resolve,
+  win32,
 } from "node:path";
 import {
   DATA_ROOT_SCHEMA_VERSION,
@@ -263,6 +264,7 @@ export function resolveDataRoot(
 ): DataRootResolution {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
+  const resolveHome = platform === "win32" ? win32.resolve : resolve;
   const configDir = resolveConfigDir(env, platform);
   const configPath = join(configDir, "config.json");
   const explicitHome = options.overrideHome?.trim() || env.SUPERPM_HOME?.trim();
@@ -271,10 +273,10 @@ export function resolveDataRoot(
   let warning: string | undefined;
 
   if (options.overrideHome?.trim()) {
-    home = resolve(options.overrideHome.trim());
+    home = resolveHome(options.overrideHome.trim());
     source = "env";
   } else if (explicitHome) {
-    home = resolve(explicitHome);
+    home = resolveHome(explicitHome);
     const claimed = env.SUPERPM_HOME_SOURCE?.trim();
     const known = dataRootSources.includes(claimed as DataRootSource);
     source = known ? (claimed as DataRootSource) : "env";
@@ -286,7 +288,7 @@ export function resolveDataRoot(
           `启动来源标记为配置文件，但未找到配置指针：${configPath}`,
           "CONFIG_INVALID",
         );
-      if (!samePath(resolve(pointer.config.home), home, platform))
+      if (!samePath(resolveHome(pointer.config.home), home, platform))
         throw new DataRootConfigError(
           `启动参数与配置指针不一致：${home} ≠ ${pointer.config.home}（${configPath}）`,
           "CONFIG_INVALID",
@@ -294,12 +296,12 @@ export function resolveDataRoot(
       warning = pointer.warning;
     }
   } else if (!options.packaged) {
-    home = resolve(options.developmentRoot);
+    home = resolveHome(options.developmentRoot);
     source = "development";
   } else {
     const pointer = readDataRootConfig({ env, platform, configDir });
     if (pointer) {
-      home = resolve(pointer.config.home);
+      home = resolveHome(pointer.config.home);
       source = "config";
       warning = pointer.warning;
     } else {

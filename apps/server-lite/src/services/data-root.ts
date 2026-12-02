@@ -148,13 +148,15 @@ function canWriteTo(path: string): boolean {
     nearestExisting(path),
     `.superpm-write-probe-${process.pid}-${Date.now()}`,
   );
+  let created = false;
   try {
     writeFileSync(probe, "", { flag: "wx" });
+    created = true;
     return true;
   } catch {
     return false;
   } finally {
-    rmSync(probe, { force: true });
+    if (created) rmSync(probe, { force: true });
   }
 }
 
@@ -520,12 +522,12 @@ export class DataRootService {
         result.blockedReasons.push(reason);
     };
 
-    if (!parent || !isAbsolute(parent)) {
-      block("请输入绝对路径");
-      return result;
-    }
     if (parent.startsWith("\\\\") || parent.startsWith("//")) {
       block("不支持 UNC 网络路径，请选择已映射的本地盘符");
+      return result;
+    }
+    if (!parent || !isAbsolute(parent)) {
+      block("请输入绝对路径");
       return result;
     }
     const target = targetHomeForParent(parent);

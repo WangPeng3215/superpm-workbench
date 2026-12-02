@@ -1,6 +1,6 @@
 // HTTP 服务和独立更新器共用 MCP 登记与进程身份规则，兼容旧版本登记文件。
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, readlinkSync } from "node:fs";
 import { join, basename } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -116,11 +116,16 @@ export function processIdentity(pid: number): ProcessIdentity | null {
       ["-p", String(pid), "-o", "lstart="],
       options,
     ).trim();
-    const executable = execFileSync(
-      "ps",
-      ["-p", String(pid), "-o", "comm="],
-      options,
-    ).trim();
+    // Linux 的 ps comm 只返回进程简称，不能用于与安装版 Node 路径核对。
+    // /proc 不可读时由外层保守返回 null，不能用名称代替实际可执行身份。
+    const executable =
+      process.platform === "linux"
+        ? readlinkSync(`/proc/${pid}/exe`)
+        : execFileSync(
+            "ps",
+            ["-p", String(pid), "-o", "comm="],
+            options,
+          ).trim();
     const commandLine = execFileSync(
       "ps",
       ["-p", String(pid), "-o", "args="],

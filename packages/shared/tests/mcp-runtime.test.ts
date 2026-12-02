@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as childProcess from "node:child_process";
+import * as fileSystem from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   existsSync,
@@ -13,6 +14,7 @@ import { join } from "node:path";
 import {
   listMcpProcesses,
   matchesMcpProcess,
+  processIdentity,
   stopMcpProcesses,
   type McpProcessRecord,
 } from "../src/mcp-runtime";
@@ -20,6 +22,9 @@ import {
 // OS 命令边界需模拟权限错误与 PID 复用竞态，其余用例运行真实子进程。
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
+}));
+vi.mock("node:fs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs")>()),
 }));
 
 const directories: string[] = [];
@@ -90,6 +95,48 @@ describe("MCP 进程身份核验", { timeout: 45000 }, () => {
     commandLine:
       '"C:\\superPM\\runtime\\node.exe" "C:\\superPM\\app\\apps\\server\\dist\\mcp\\stdio.js"',
   };
+
+  it("Linux 身份使用实际可执行路径，不使用 ps 的进程简称", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "linux" });
+    try {
+      vi.spyOn(childProcess, "execFileSync").mockImplementation(
+        (_command, args) => {
+          if (args?.includes("lstart=")) return old;
+          if (args?.includes("comm=")) return "node";
+          if (args?.includes("args="))
+            return "/opt/node/bin/node /tmp/install/app/apps/server/dist/index.js";
+          throw new Error("Unexpected process query");
+        },
+      );
+      const executable = vi
+        .spyOn(fileSystem, "readlinkSync")
+        .mockReturnValue("/opt/node/bin/node");
+      expect(processIdentity(4321)).toEqual({
+        startedAt: old,
+        executable: "/opt/node/bin/node",
+        commandLine:
+          "/opt/node/bin/node /tmp/install/app/apps/server/dist/index.js",
+      });
+      expect(executable).toHaveBeenCalledWith("/proc/4321/exe");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+
+  it("Linux 无权读取实际可执行路径时保守拒绝身份核验", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "linux" });
+    try {
+      vi.spyOn(childProcess, "execFileSync").mockReturnValue("node");
+      vi.spyOn(fileSystem, "readlinkSync").mockImplementation(() => {
+        throw new Error("access denied");
+      });
+      expect(processIdentity(4321)).toBeNull();
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
 
   it("旧版本登记仍可匹配原 MCP 进程", () => {
     expect(matchesMcpProcess(record(123), identity)).toBe(true);

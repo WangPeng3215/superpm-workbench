@@ -329,10 +329,19 @@ try {
   $commandLine = ''
   if ($processInfo) { $commandLine = [string]$processInfo.CommandLine }
   $expectedEntry = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'app\apps\server\dist\index.js'))
-  $entryPattern = [regex]::Escape($expectedEntry)
-  $commandPattern = '^\s*(?:"[^"]*"|\S+)\s+(?:"' + $entryPattern + '"|' + $entryPattern + ')(?:\s|$)'
-  if ($commandLine.Replace('/', '\') -match $commandPattern) {
-    $looksLikeServer = $true
+  $commandPattern = '^\s*(?:"[^"]*"|\S+)\s+(?:"(?<quotedEntry>[^"]+)"|(?<plainEntry>\S+))(?:\s|$)'
+  if ($commandLine -match $commandPattern) {
+    $entryArgument = $Matches['quotedEntry']
+    if (-not $entryArgument) { $entryArgument = $Matches['plainEntry'] }
+    if ([IO.Path]::IsPathRooted($entryArgument)) {
+      # 现有文件的 FullName 展开 8.3 别名；仍只比较首个入口参数与本安装的精确路径。
+      $actualFile = Get-Item -LiteralPath $entryArgument -Force -ErrorAction Stop
+      $expectedFile = Get-Item -LiteralPath $expectedEntry -Force -ErrorAction Stop
+      if (-not $actualFile.PSIsContainer -and -not $expectedFile.PSIsContainer -and
+          [string]::Equals($actualFile.FullName, $expectedFile.FullName, [StringComparison]::OrdinalIgnoreCase)) {
+        $looksLikeServer = $true
+      }
+    }
   }
 } catch {
   $looksLikeServer = $false

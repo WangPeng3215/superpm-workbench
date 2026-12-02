@@ -150,7 +150,12 @@ function processIdentityDiagnostic(
 
 async function startServer(
   fixture: ReturnType<typeof createFixture>,
-  options: { health?: Record<string, unknown>; anotherInstall?: boolean } = {},
+  options: {
+    health?: Record<string, unknown>;
+    anotherInstall?: boolean;
+    shortEntry?: boolean;
+    extraArgs?: string[];
+  } = {},
 ) {
   const entry = options.anotherInstall
     ? join(fixture.root, "other-install/app/apps/server/dist/index.js")
@@ -187,10 +192,34 @@ if (!health) {
 }
 `,
   );
-  const child = spawn(process.execPath, [entry], {
-    stdio: "ignore",
-    windowsHide: true,
-  });
+  let launchEntry = entry;
+  if (options.shortEntry) {
+    const shortPath = spawnSync(
+      powershell,
+      [
+        "-NoProfile",
+        "-Command",
+        "$ErrorActionPreference = 'Stop'; (New-Object -ComObject Scripting.FileSystemObject).GetFile($env:SUPERPM_STOP_TEST_ENTRY).ShortPath",
+      ],
+      {
+        env: { ...fixture.env, SUPERPM_STOP_TEST_ENTRY: entry },
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 10000,
+      },
+    );
+    if (shortPath.status !== 0)
+      throw new Error(shortPath.stdout + shortPath.stderr);
+    launchEntry = shortPath.stdout.trim();
+  }
+  const child = spawn(
+    process.execPath,
+    [launchEntry, ...(options.extraArgs || [])],
+    {
+      stdio: "ignore",
+      windowsHide: true,
+    },
+  );
   children.push(child);
   const deadline = Date.now() + 5000;
   while (!existsSync(ready)) {
@@ -207,7 +236,7 @@ if (!health) {
       shutdownToken: "fixture-stop-token",
     }),
   );
-  return { child, shutdown, state };
+  return { child, shutdown, state, entry, launchEntry };
 }
 
 describe.skipIf(process.platform !== "win32")(
@@ -223,6 +252,26 @@ describe.skipIf(process.platform !== "win32")(
     it("PATH 不含 taskkill 时仍能强制停止本安装的测试进程", async () => {
       const fixture = createFixture();
       const { child, state } = await startServer(fixture);
+      const result = runStop(fixture, {
+        restrictedPath: true,
+        args: ["-Force"],
+      });
+      const diagnostic =
+        result.status === 0
+          ? ""
+          : processIdentityDiagnostic(fixture, child.pid!);
+      expect(result.status, result.stdout + result.stderr + diagnostic).toBe(0);
+      expect(result.stdout).toContain("服务已强制停止");
+      expect(existsSync(state)).toBe(false);
+    }, 30000);
+
+    it("Force 支持同一入口文件的 Windows 8.3 短路径", async ({ skip }) => {
+      const fixture = createFixture();
+      const { child, state, entry, launchEntry } = await startServer(fixture, {
+        shortEntry: true,
+      });
+      if (launchEntry.toLowerCase() === entry.toLowerCase())
+        skip("当前文件系统未提供 8.3 短路径别名");
       const result = runStop(fixture, {
         restrictedPath: true,
         args: ["-Force"],
@@ -318,8 +367,14 @@ describe.skipIf(process.platform !== "win32")(
 
     it("Force 不结束另一安装目录中的服务进程", async () => {
       const fixture = createFixture();
+      const expectedEntry = join(
+        fixture.install,
+        "app/apps/server/dist/index.js",
+      );
+      writeFileSync(expectedEntry, "// expected installation entry");
       const { child, state } = await startServer(fixture, {
         anotherInstall: true,
+        extraArgs: [expectedEntry],
       });
       const result = runStop(fixture, { args: ["-Force"] });
       expect(result.status, result.stdout + result.stderr).toBe(1);
