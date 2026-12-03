@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -44,8 +45,10 @@ function runPowerShell(command: string) {
   });
 }
 
-function createFixture(edition = "lite") {
-  const root = mkdtempSync(join(tmpdir(), "superpm desktop & shortcut's "));
+function createFixture(edition = "lite", tempRoot = tmpdir()) {
+  const root = realpathSync.native(
+    mkdtempSync(join(tempRoot, "superpm desktop & shortcut's ")),
+  );
   roots.push(root);
   const install = join(root, "install with spaces");
   const desktop = join(root, "test desktop");
@@ -150,6 +153,30 @@ describe.skipIf(!windows)("Windows Lite desktop shortcuts", () => {
     expect(link.workingDirectory).toBe(fixture.install);
     expect(existsSync(fixture.startup)).toBe(false);
     expect(readFileSync(fixture.commands, "utf8").trim()).toBe('["info"]');
+  });
+
+  it("keeps exact shortcut paths when the temporary root uses a Windows 8.3 alias", ({
+    skip,
+  }) => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "superpm short temp root "));
+    roots.push(tempRoot);
+    const shortPath = runPowerShell(
+      `(New-Object -ComObject Scripting.FileSystemObject).GetFolder(${quote(tempRoot)}).ShortPath`,
+    );
+    expect(shortPath.status, shortPath.stdout + shortPath.stderr).toBe(0);
+    const shortRoot = shortPath.stdout.trim();
+    if (shortRoot.toLowerCase() === tempRoot.toLowerCase())
+      skip("当前文件系统未提供 8.3 短路径别名");
+    const fixture = createFixture("lite", shortRoot);
+    const result = runDesktop(fixture, ["-CreateShortcut"]);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const link = readShortcut(
+      join(fixture.desktop, "superPM-workbench-lite.lnk"),
+    );
+    expect(link.arguments).toBe(
+      `-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "${fixture.entry}" -InstallRoot "${fixture.install}"`,
+    );
+    expect(link.workingDirectory).toBe(fixture.install);
   });
 
   it("enables a quiet login shortcut only when explicitly requested and disables it", () => {
