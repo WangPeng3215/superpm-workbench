@@ -2,6 +2,14 @@
 
 面向使用发布包部署的 Windows x64 环境。开发环境运行方式见根目录 `README.md`。
 
+## 1.3.1 静默自启与在线升级
+
+`1.3.1` 基于原 v1.3.0 SQLite 本地部署版，schema 保持 27，沿用更新器 1.1.3。正式发布为 GitHub Latest 后，v1.3.0 设备直接在「系统设置 → 版本与更新」检查并安装，无须修改更新源或重新安装。
+
+首次双击 `Enable-Autostart.cmd`，当前用户登录 Windows 后即自动在后台启动后端，不显示控制台、不自动打开浏览器。以后直接打开原本的本机网页地址即可。关闭自启使用 `Disable-Autostart.cmd`，停止当前服务仍用 `Stop.cmd`。首次设置入口会显示一次设置结果，日后的登录自启全程无窗口。
+
+增量更新只替换 `app/`，因此旧安装更新后在 `app/autostart/` 内运行同名的启用/关闭入口。自启登记只作用于当前 Windows 用户，不需要管理员权限；安装目录改动前先关闭原登记，到新目录重新启用。日志、离线升级与适用范围见 [1.3.1 说明](releases/1.3.1.md)。
+
 **1.3.0 升级要求：更新器至少为 1.1.3。** 旧安装的 1.1.2 及更早更新器会被清单阻止，不能直接执行此次数据库迁移。请先按下文“1.2.0 → 1.3.0”使用完整包更新程序，或使用本版本的更新器修复包后通过命令行更新。
 
 ## 1. 安装包结构
@@ -9,6 +17,8 @@
 ```text
 superpm-workbench-<version>-win-x64/
   SuperPM.cmd              启动入口
+  Enable-Autostart.cmd      首次启用当前用户登录自启
+  Disable-Autostart.cmd     关闭登录自启
   Stop.cmd                 停止入口（调用 Stop.ps1）
   Stop.ps1                 停止脚本
   Update.cmd               更新入口
@@ -18,7 +28,8 @@ superpm-workbench-<version>-win-x64/
   runtime/node.exe         自带 Node 22 运行时
   runtime/LICENSE          Node 许可证
   app/                     可替换程序目录（不保存用户数据）
-  install.json             安装版本、schema 与更新器版本（当前应用 1.3.0，更新器 1.1.3）
+  app/autostart/            静默启动器与启用/关闭入口（增量包同样包含）
+  install.json             安装版本、schema 与更新器版本（当前应用 1.3.1，更新器 1.1.3）
   README.txt
 ```
 

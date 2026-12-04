@@ -46,6 +46,20 @@ jobs:
             --version "$version" \
             --tag "$GITHUB_REF_NAME" \
             "${notes_args[@]}"
+      - name: 验证最终安装包的静默自启
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $destination = Join-Path $env:RUNNER_TEMP "superpm-autostart-check"
+          Expand-Archive -LiteralPath "release/superpm-workbench-$version-win-x64.zip" -DestinationPath $destination
+          node scripts/release/test-autostart.mjs --install (Join-Path $destination "superpm-workbench-$version-win-x64") --report release/autostart-validation.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 生成发布包校验文件
+        shell: pwsh
+        run: |
+          Get-ChildItem -LiteralPath release -Filter *.zip | Sort-Object Name | Get-FileHash -Algorithm SHA256 | ForEach-Object {
+            "{0}  {1}" -f $_.Hash.ToLowerInvariant(), (Split-Path $_.Path -Leaf)
+          } | Set-Content -LiteralPath release/SHA256SUMS.txt -Encoding ascii
       - name: 创建 GitHub Release
         shell: bash
         env:
@@ -62,5 +76,8 @@ jobs:
             "release/superpm-skill-${version}.zip" \
             "release/superpm-mcp-updater-repair-${version}.zip" \
             "release/update-manifest.json" \
+            "release/update-manifest.offline.json" \
+            "release/SHA256SUMS.txt" \
             --title "superPM Workbench $GITHUB_REF_NAME" \
+            --latest \
             "${notes_args[@]}"
