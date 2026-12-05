@@ -32,6 +32,7 @@ import { registerProjectWorklogRoutes } from "./routes/project-worklog.js";
 import { registerDeliveryRoutes } from "./routes/deliveries.js";
 import { registerProjectDocumentRoutes } from "./routes/project-documents.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
+import { registerHomeRoutes } from "./routes/home.js";
 import {
   createServiceContainer,
   type ServiceContainerOptions,
@@ -382,7 +383,7 @@ export async function createApp(
           .map(([key, name]) => ({
             key,
             name,
-            status: "planned",
+            status: key === "mcp" ? "available" : "planned",
           })),
       ],
     };
@@ -483,6 +484,7 @@ export async function createApp(
   registerDeliveryRoutes(app, container.deliveries);
   registerProjectDocumentRoutes(app, container.projectDocuments);
   registerNotificationRoutes(app, notifications);
+  registerHomeRoutes(app, container.home);
   app.post("/api/requirements", async (request, reply) => {
     // 建需与目录初始化走同一入口（优化点转换也调用它），
     // 初始化失败不阻断建需：状态落库为 failed 并记录阶段，前端可见并可重试。

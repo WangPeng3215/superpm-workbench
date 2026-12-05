@@ -332,8 +332,11 @@ async function waitForPanelRef<T>(read: () => T | undefined) {
   }
   return read();
 }
-async function handleProjectNavigate(target: ProjectNavigationTarget) {
-  if (!(await flush())) return;
+async function handleProjectNavigate(
+  target: ProjectNavigationTarget,
+  isCurrent: () => boolean = () => true,
+) {
+  if (!(await flush()) || !isCurrent()) return;
   if (target.type === "requirement") {
     await router.push(`/requirements/${target.id}`);
     return;
@@ -358,6 +361,60 @@ async function handleProjectNavigate(target: ProjectNavigationTarget) {
       await waitForPanelRef(() => documentsPanel.value)
     )?.openDocumentById(target.id);
 }
+let navigatingFromQuery = false;
+async function consumeNavigationQuery() {
+  if (
+    navigatingFromQuery ||
+    route.path !== path ||
+    loading.value ||
+    !detail.value
+  )
+    return;
+  const tab = route.query.tab;
+  if (tab !== "overview" && tab !== "tasks" && tab !== "deliveries") return;
+  const task = route.query.task;
+  const deliveryId = route.query.delivery;
+  const targetId = Number(tab === "tasks" ? task : deliveryId);
+  const isCurrent = () =>
+    route.path === path &&
+    route.query.tab === tab &&
+    route.query.task === task &&
+    route.query.delivery === deliveryId;
+  navigatingFromQuery = true;
+  try {
+    if (
+      tab !== "overview" &&
+      typeof (tab === "tasks" ? task : deliveryId) === "string" &&
+      Number.isSafeInteger(targetId) &&
+      targetId > 0
+    )
+      await handleProjectNavigate(
+        { type: tab === "tasks" ? "task" : "delivery", id: targetId },
+        isCurrent,
+      );
+    else if ((await flush()) && isCurrent())
+      activeTab.value = tab === "deliveries" ? "delivery" : tab;
+  } finally {
+    if (isCurrent()) {
+      const query = { ...route.query };
+      delete query.tab;
+      delete query.task;
+      delete query.delivery;
+      await router.replace({ path, query });
+    }
+    navigatingFromQuery = false;
+    void consumeNavigationQuery();
+  }
+}
+watch(
+  [
+    () => route.query.tab,
+    () => route.query.task,
+    () => route.query.delivery,
+    loading,
+  ],
+  () => void consumeNavigationQuery(),
+);
 async function mutate(action: () => Promise<ProjectDetail>) {
   if (acting.value) return;
   acting.value = true;

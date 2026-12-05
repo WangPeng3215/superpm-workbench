@@ -1,6 +1,6 @@
 # superPM workbench
 
-本地优先的需求与项目管理工作台，可在 Windows 本机运行。1.4.0 新增 AI 需求工作流路由、MCP 独立需求创建与跨 Harness 偏好、五种优化点处理状态和站内版本通知，保留项目协作与 Windows 静默自启。版本变化见 [1.4.0 发布说明](docs/releases/1.4.0.md)，安装与升级步骤见 [安装、更新与回滚](docs/install-update.md)。
+本地优先的需求与项目管理工作台，可在 Windows 本机运行。1.4.1 新增个人首页，将每日任务、即将到期的需求和进行中的需求集中展示，提供快捷新建与详情跳转；支持彩色明暗主题、轻动效与手机布局，并修正系统设置中的 MCP 功能模块状态。首页不展示项目名称或项目汇总，保留原有项目协作、AI 工作流、版本通知与 Windows 静默自启。版本变化见 [1.4.1 发布说明](docs/releases/1.4.1.md)，安装与升级步骤见 [安装、更新与回滚](docs/install-update.md)。
 
 ## 运行
 
@@ -37,6 +37,7 @@ npm start
 
 ## 当前能力
 
+- 个人首页：每日任务与完成进度、未来 7 天及已逾期的需求、进行中的需求列表；可新建任务、需求与便签，直接打开对应任务或需求详情。首页不展示项目名称或项目汇总；明暗主题具有分区配色，支持减少动态效果及手机适配。
 - 项目管理：名称建项、自动编号、成员与角色、全局需求的项目筛选；概览展示目标、范围、执行与验收进度、逾期／阻塞、待办、工时及最近动态。
 - 项目任务：跨日指派、需求关联、完成说明与确认／退回，可安排到自己的每日任务；个人安排完成不自动完成项目任务，任务完成也不自动替代需求上线或交付验收。
 - 交付验收：默认交付与多批次、按叶子需求确认和修订范围、验收轮次与证据、延期／豁免、阻断问题及风险接受、结项检查与重新开启，保留操作者和历史快照。
@@ -164,7 +165,9 @@ CI 流水线位于 `.github/workflows/ci.yml`（与模板 `docs/ci/ci.yml` 一�
 
 ## 部署与更新
 
-**升级至 1.4.0 前，旧安装必须先获得更新器 1.1.4；数据库由 schema 27 升至 29。** 本次清单要求 `minUpdaterVersion: "1.1.4"`，普通增量包只替换 `app/`，不会替换 `bin/updater.mjs`。推荐停止 HTTP 和所有 MCP 后，用完整包更新程序目录并保留原数据根与配置；也可按修复包说明替换更新器后通过 `Update.cmd` 命令行更新。手工替换更新器不会刷新 `install.json` 的更新器版本，应用内可能继续提示版本不足。两种路线与数据保护步骤见 [安装、更新与回滚](docs/install-update.md)。
+**1.4.0 安装可在「系统设置 → 版本与更新」直接增量升级至 1.4.1。** 数据库仍为 schema 29，更新器仍为 1.1.4，本版没有新增数据库迁移。
+
+**1.3.x 安装须先取得更新器 1.1.4。** 当前清单要求 `minUpdaterVersion: "1.1.4"`，普通增量包只替换 `app/`，不会替换 `bin/updater.mjs`。推荐保存编辑、断开 MCP 并停止 HTTP 后，按 [1.4.1 发布说明](docs/releases/1.4.1.md) 使用完整包更新程序；也可先替换修复包内的更新器，再通过 `Update.cmd` 命令行升级。保留原数据根、`SUPERPM_HOME`、配置指针和 `.env`，备份旧程序与实际数据根；不得覆盖、删除或迁移数据库、`workspace/` 与个人原型。1.3.x 首次启动时仍须应用此前的 schema 27 → 29 迁移。手工替换更新器不会刷新 `install.json` 的更新器版本，应用内可能继续提示版本不足。完整步骤见 [安装、更新与回滚](docs/install-update.md)。
 
 发布包自带 Node 22 运行时，解压后双击 `SuperPM.cmd` 即可使用，双击 `Stop.cmd` 停止服务（更新后静默启动的服务没有前台窗口，也用它停止；无响应时用 `Stop.cmd -Force`）。更新可在应用内「系统设置 → 版本与更新」完成检查、查看说明、下载校验并交给独立更新器安装；`Update.cmd` 保留为命令行与离线更新入口。安装布局、数据根、停止与更新命令、手动回滚与发布流程见 [`docs/install-update.md`](docs/install-update.md)，设计基线见 [`docs/deployment-update-strategy.md`](docs/deployment-update-strategy.md)。
 
@@ -207,8 +210,8 @@ npm run backup -- restore <备份ID>
 发布构建、安装包冒烟测试、真实版本升级演练与数据根迁移演练：
 
 ```powershell
-node scripts/release/build-release.mjs --version 1.4.0 --out release/1.4.0 --notes-file docs/releases/1.4.0.md
-node scripts/release/rehearse-update.mjs --from release/1.3.1/superpm-workbench-1.3.1-win-x64.zip --manifest release/1.4.0/update-manifest.json --updater-repair release/1.4.0/superpm-mcp-updater-repair-1.4.0.zip
+node scripts/release/build-release.mjs --version 1.4.1 --out release/1.4.1 --notes-file docs/releases/1.4.1.md
+node scripts/release/rehearse-update.mjs --from release/1.4.0/superpm-workbench-1.4.0-win-x64.zip --manifest release/1.4.1/update-manifest.json
 node scripts/release/rehearse-move-home.mjs
 ```
 

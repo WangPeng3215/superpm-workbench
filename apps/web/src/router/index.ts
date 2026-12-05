@@ -4,7 +4,12 @@ import { ensureAuth } from "../stores/auth";
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: "/", redirect: "/requirements" },
+    { path: "/", redirect: "/home" },
+    {
+      path: "/home",
+      component: () => import("../pages/HomePage.vue"),
+      meta: { title: "首页" },
+    },
     {
       path: "/projects",
       component: () => import("../pages/ProjectsPage.vue"),
@@ -86,7 +91,7 @@ export const router = createRouter({
       component: () => import("../pages/SettingsPage.vue"),
       meta: { title: "系统设置" },
     },
-    { path: "/:pathMatch(.*)*", redirect: "/requirements" },
+    { path: "/:pathMatch(.*)*", redirect: "/home" },
   ],
 });
 
@@ -94,7 +99,7 @@ export const router = createRouter({
 router.beforeEach(async (to) => {
   const user = await ensureAuth();
   if (to.meta.public) {
-    if (user) return { path: "/requirements" };
+    if (user) return { path: "/home" };
     return true;
   }
   if (!user) return { path: "/login", query: { redirect: to.fullPath } };

@@ -63,9 +63,9 @@ test("错误密码登录失败并提示", async ({ page }) => {
   await expect(page).toHaveURL(/\/login/);
 });
 
-test("正确密码登录后进入需求工作台并显示用户名", async ({ page }) => {
+test("正确密码登录后进入个人首页并显示用户名", async ({ page }) => {
   await loginViaUi(page, "admin", "admin123");
-  await expect(page).toHaveURL(/\/requirements/);
+  await expect(page).toHaveURL(/\/home/);
   // 右上角用户区显示种子账号显示名
   await expect(page.locator(".user-trigger strong")).toHaveText("管理员");
   // 侧栏底部保留系统设置入口
@@ -76,7 +76,7 @@ test("正确密码登录后进入需求工作台并显示用户名", async ({ pa
 
 test("退出登录后访问受保护页面回到登录页", async ({ page }) => {
   await loginViaUi(page, "admin", "admin123");
-  await expect(page).toHaveURL(/\/requirements/);
+  await expect(page).toHaveURL(/\/home/);
   await openUserMenu(page, "退出登录");
   await page.getByRole("button", { name: "退出", exact: true }).click();
   await expect(page).toHaveURL(/\/login/);
@@ -87,7 +87,7 @@ test("退出登录后访问受保护页面回到登录页", async ({ page }) => 
 
 test("修改密码后旧密码失效、新密码可登录", async ({ page, request }) => {
   await loginViaUi(page, "admin", "admin123");
-  await expect(page).toHaveURL(/\/requirements/);
+  await expect(page).toHaveURL(/\/home/);
   await openUserMenu(page, "修改密码");
   const dialog = page.locator(".el-dialog");
   await dialog.getByPlaceholder("请输入原密码").fill("admin123");
@@ -126,7 +126,7 @@ test("注册新账号后进入独立工作台，看不到任何他人数据", as
   await passwords.nth(0).fill("secret123");
   await passwords.nth(1).fill("secret123");
   await page.getByRole("button", { name: "注册并登录" }).click();
-  await expect(page).toHaveURL(/\/requirements/);
+  await expect(page).toHaveURL(/\/home/);
   // 右上角显示新账号显示名，且不带超管标识
   await expect(page.locator(".user-trigger strong")).toHaveText(username);
   await expect(page.locator(".user-badge")).toHaveCount(0);

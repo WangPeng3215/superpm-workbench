@@ -2,7 +2,7 @@ import { reactive } from "vue";
 import { authStore } from "./auth";
 
 // 功能页签 store：沿用 auth.ts 的 reactive 单例先例（项目未引入 pinia，禁新增依赖）。
-// 页签 key 取路由 path；页签不预置——左侧菜单/路由进入某功能后对应页签才出现，
+// 页签 key 取路由 path；首页是常驻入口，不创建页签；进入业务功能后对应页签才出现，
 // 全部页签均可关闭；需求详情按访问动态开签，加载完成后由详情页回填「编号 · 名称」文案。
 export interface WorkTab {
   key: string; // 页签唯一键（= 路由 path）
@@ -208,13 +208,13 @@ export function siblingTabPath(key: string): string | null {
 }
 
 // 关闭页签。若关的是激活页签，返回应跳转的路径
-//（相邻页签 → 兜底「需求列表」路由，路由联动会重新开出首页页签）；
+//（相邻页签 → 兜底首页，首页不创建工作页签）；
 // 关非激活页签返回 null（路由不变）
 export function closeTab(key: string): string | null {
   const index = tabsStore.tabs.findIndex((tab) => tab.key === key);
   if (index < 0) return null;
   const wasActive = tabsStore.activePath === key;
-  const target = wasActive ? (siblingTabPath(key) ?? "/requirements") : null;
+  const target = wasActive ? (siblingTabPath(key) ?? "/home") : null;
   tabsStore.tabs.splice(index, 1);
   persistLayout();
   if (!wasActive || !target) return null;

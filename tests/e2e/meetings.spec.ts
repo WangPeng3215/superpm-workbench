@@ -172,7 +172,8 @@ test("closing an unsaved new-meeting tab waits for leave confirmation", async ({
   await close.click();
   await expect(confirm).toContainText("离开新建会议");
   await confirm.getByRole("button", { name: "离开", exact: true }).click();
-  await expect(page).toHaveURL(/\/requirements$/);
+  await expect(page).toHaveURL(/\/home$/);
+  await expect(page.locator(".topbar-tab")).toHaveCount(0);
   await expect(
     page.locator(".topbar-tab").filter({ hasText: "新建会议" }),
   ).toHaveCount(0);

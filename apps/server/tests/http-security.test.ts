@@ -68,10 +68,12 @@ describe("HTTP 敏感端点鉴权", () => {
       system
         .json()
         .modules.filter(
-          (module: { key: string }) => module.key === "notifications",
+          (module: { key: string }) =>
+            module.key === "notifications" || module.key === "mcp",
         ),
     ).toEqual([
       { key: "notifications", name: "系统通知", status: "available" },
+      { key: "mcp", name: "MCP 适配层", status: "available" },
     ]);
   });
 });

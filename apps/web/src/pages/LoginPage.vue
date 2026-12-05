@@ -39,7 +39,7 @@ async function handleSubmit(form: { username: string; password: string }) {
       route.query.redirect.startsWith("/") &&
       !route.query.redirect.startsWith("//")
         ? route.query.redirect
-        : "/requirements";
+        : "/home";
     await router.push(redirect);
   } catch (error) {
     errorMsg.value = errorMessage(error);

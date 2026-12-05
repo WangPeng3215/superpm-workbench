@@ -185,7 +185,7 @@ async function submitChangePassword() {
             <component
               :is="Component"
               v-if="viewRoute.meta.keepAlive && viewRoute.path === tab.path"
-              :key="viewRoute.fullPath"
+              :key="viewRoute.path"
             />
           </KeepAlive>
           <component :is="Component" v-if="!viewRoute.meta.keepAlive" />

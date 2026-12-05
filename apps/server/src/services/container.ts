@@ -23,6 +23,7 @@ import { DeliveryService } from "./deliveries.js";
 import { ProjectDocumentService } from "./project-documents.js";
 import { UserPreferencesService } from "./user-preferences.js";
 import { NotificationService } from "./notifications.js";
+import { HomeService } from "./home.js";
 
 export interface ServiceContainerOptions {
   /** Deterministic business clock for integration tests; omitted in production. */
@@ -55,6 +56,7 @@ export interface ServiceContainer {
   optimizationPoints: OptimizationPointService;
   preferences: UserPreferencesService;
   notifications: NotificationService;
+  home: HomeService;
   close(): void;
 }
 
@@ -157,6 +159,7 @@ export function createServiceContainer(
     optimizationPoints,
     preferences,
     notifications: new NotificationService(rawDb),
+    home: new HomeService(rawDb, options.dailyTaskNow),
     close() {
       if (closed) return;
       closed = true;

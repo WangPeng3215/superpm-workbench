@@ -1,6 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
-import { onBeforeRouteLeave, useRouter } from "vue-router";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
+import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import {
   ArrowLeftOutlined,
@@ -32,6 +39,7 @@ type CardNote = Note & { clientKey: string; unavailable?: boolean };
 type FilterValue = "all" | NoteType | "pinned";
 
 const router = useRouter();
+const route = useRoute();
 const notes = ref<CardNote[]>([]);
 const loading = ref(false);
 const loadError = ref("");
@@ -250,7 +258,43 @@ function openTask(taskId: number, planDate: string) {
   });
 }
 
-onMounted(load);
+let routeReady = false;
+let creatingFromQuery = false;
+let disposed = false;
+onBeforeUnmount(() => {
+  disposed = true;
+});
+async function consumeCreateQuery() {
+  if (
+    disposed ||
+    !routeReady ||
+    creatingFromQuery ||
+    route.path !== "/notes" ||
+    route.query?.create !== "1" ||
+    loading.value ||
+    loadError.value
+  )
+    return;
+  creatingFromQuery = true;
+  try {
+    // Recovered cards must mount before their existing save guards are called.
+    await nextTick();
+    if (!disposed && route.path === "/notes") await createNote();
+  } finally {
+    if (route.path === "/notes" && route.query?.create === "1") {
+      const query = { ...route.query };
+      delete query.create;
+      await router.replace({ path: route.path, query });
+    }
+    creatingFromQuery = false;
+  }
+}
+watch([() => route.query?.create, loading], () => void consumeCreateQuery());
+onMounted(async () => {
+  await load();
+  routeReady = true;
+  await consumeCreateQuery();
+});
 </script>
 
 <template>

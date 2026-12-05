@@ -205,7 +205,17 @@ async function openTaskById(taskId: number) {
   detailOpen.value = true;
   selected.value = undefined;
   try {
-    selected.value = await projectTaskApi.get(taskId);
+    const task = await projectTaskApi.get(taskId);
+    if (
+      task.projectId !== props.projectId ||
+      (props.requirementId != null &&
+        task.requirementId !== props.requirementId)
+    ) {
+      detailOpen.value = false;
+      ElMessage.warning("目标任务不属于当前项目或需求");
+      return false;
+    }
+    selected.value = task;
     return true;
   } catch (cause) {
     detailOpen.value = false;

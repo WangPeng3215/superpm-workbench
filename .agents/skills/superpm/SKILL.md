@@ -5,7 +5,7 @@ description: superPM Workbench 使用入口。用于了解 superPM 的产品能�
 
 # superPM Workbench 使用入口
 
-本 Skill 面向已部署的 Release 安装版，覆盖 superPM 能力、MCP 工具、需求工作流路由与服务启停。本版为 1.4.0，数据库 schema 29，更新器 1.1.4。
+本 Skill 面向已部署的 Release 安装版，覆盖 superPM 能力、MCP 工具、需求工作流路由与服务启停。本版为 1.4.1，数据库 schema 29，更新器 1.1.4。
 
 ## 何时使用
 

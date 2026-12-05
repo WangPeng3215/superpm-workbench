@@ -2,10 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { authStore } from "../src/stores/auth";
 import {
   clearTabs,
+  closeTab,
+  closeOtherTabsWithPolicy,
   restoreTabs,
   setTabLabel,
   syncRoute,
   tabsStore,
+  togglePinned,
 } from "../src/stores/tabs";
 
 class MemoryStorage implements Storage {
@@ -91,5 +94,49 @@ describe("页签布局持久化", () => {
     restoreTabs();
     expect(tabsStore.tabs).toHaveLength(1);
     expect(tabsStore.tabs[0].label).toBe("REQ-0042 · Alice 的需求");
+  });
+});
+
+describe("首页与工作页签", () => {
+  it("访问首页只激活入口，不创建工作页签", () => {
+    syncRoute("/home");
+    expect(tabsStore.activePath).toBe("/home");
+    expect(tabsStore.tabs).toEqual([]);
+
+    syncRoute("/tasks");
+    syncRoute("/home");
+    expect(tabsStore.tabs.map((tab) => tab.path)).toEqual(["/tasks"]);
+    expect(tabsStore.activePath).toBe("/home");
+  });
+
+  it("关闭最后一个激活的工作页签后回首页", () => {
+    syncRoute("/requirements");
+    expect(closeTab("/requirements")).toBe("/home");
+    expect(tabsStore.activePath).toBe("/home");
+    expect(tabsStore.tabs).toEqual([]);
+    syncRoute("/home");
+    expect(tabsStore.tabs).toEqual([]);
+  });
+
+  it("仍优先选择相邻工作页签，关闭后台页签不离开首页", () => {
+    syncRoute("/requirements");
+    syncRoute("/tasks");
+    expect(closeTab("/tasks")).toBe("/requirements");
+    syncRoute("/home");
+    expect(closeTab("/requirements")).toBeNull();
+    expect(tabsStore.activePath).toBe("/home");
+  });
+
+  it("首页关闭其他工作页签时沿用固定页签保留策略", () => {
+    syncRoute("/tasks");
+    togglePinned("/tasks");
+    syncRoute("/requirements");
+    syncRoute("/home");
+    closeOtherTabsWithPolicy("/home", true);
+    expect(tabsStore.tabs.map((tab) => tab.path)).toEqual(["/tasks"]);
+    expect(tabsStore.activePath).toBe("/home");
+    closeOtherTabsWithPolicy("/home", false);
+    expect(tabsStore.tabs).toEqual([]);
+    expect(tabsStore.activePath).toBe("/home");
   });
 });

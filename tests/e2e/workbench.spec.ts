@@ -696,11 +696,11 @@ test("workbench tabs open from menu and close with route fallback", async ({
     .click();
   await expect(page).toHaveURL(/\/requirements$/);
   await expect(page.locator(".topbar-tab")).toHaveCount(1);
-  // 关闭最后一个页签：路由兜底回需求列表，页签随路由联动重新开出
+  // 关闭最后一个工作页签：回到首页，工作页签保持为空
   await page.locator(".topbar-tab .tab-close").click();
-  await expect(page).toHaveURL(/\/requirements$/);
-  await expect(page.locator(".topbar-tab")).toHaveCount(1);
-  await expect(page.locator(".topbar-tab").first()).toContainText("需求列表");
+  await expect(page).toHaveURL(/\/home$/);
+  await expect(page.locator(".topbar-tab")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "个人工作台" })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -742,9 +742,8 @@ test("topbar tabs scroll when crowded and can close other or all tabs", async ({
   await expect(left).toBeHidden();
   await menu.click();
   await page.getByRole("menuitem", { name: "关闭所有标签页" }).click();
-  await expect(page).toHaveURL(/\/requirements$/);
-  await expect(page.locator(".topbar-tab")).toHaveCount(1);
-  await expect(page.locator(".topbar-tab.active")).toHaveText("需求列表");
+  await expect(page).toHaveURL(/\/home$/);
+  await expect(page.locator(".topbar-tab")).toHaveCount(0);
 });
 
 test("closing all tabs keeps the current tab if saving is blocked", async ({
@@ -767,8 +766,12 @@ test("closing all tabs keeps the current tab if saving is blocked", async ({
   await name.fill("批量关闭后已保存");
   await menu.click();
   await page.getByRole("menuitem", { name: "关闭所有标签页" }).click();
-  await expect(page).toHaveURL(/\/requirements$/);
-  await expect(page.locator(".topbar-tab")).toHaveCount(1);
+  await expect(page).toHaveURL(/\/home$/);
+  await expect(page.locator(".topbar-tab")).toHaveCount(0);
+  await page
+    .locator(".sidebar")
+    .getByRole("link", { name: "需求列表", exact: true })
+    .click();
   await expect(
     page.getByRole("button", { name: "批量关闭后已保存", exact: true }),
   ).toBeVisible();
@@ -910,6 +913,7 @@ test("workbench shell uses compact native theme and collapsed navigation", async
 }) => {
   await page.goto("/requirements");
   await expect(page.locator('nav[aria-label="主导航"] > a')).toHaveText([
+    "首页",
     "项目管理",
     "需求列表",
     "优化点",
@@ -963,6 +967,12 @@ test("settings shows version and update entry without contacting release source"
   await expect(panel.getByText(/当前版本 \d+\.\d+\.\d+/)).toBeVisible();
   await expect(panel.getByRole("button", { name: "检查更新" })).toBeVisible();
   await expect(panel.getByText(/未检测到发布安装布局/)).toBeVisible();
+  await page.getByRole("button", { name: "功能模块", exact: true }).click();
+  const mcpModule = page
+    .locator(".module-row")
+    .filter({ hasText: "MCP 适配层" });
+  await expect(mcpModule).toHaveCount(1);
+  await expect(mcpModule.locator(".el-tag")).toHaveText("已接入");
   expect(errors).toEqual([]);
 });
 

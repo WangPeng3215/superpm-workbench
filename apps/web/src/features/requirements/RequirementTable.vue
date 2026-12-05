@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import type { TableInstance } from "element-plus";
 import {
   DownOutlined,
@@ -50,6 +50,7 @@ function selectProject(value: number | "unassigned" | undefined) {
   filters.unassigned = value === "unassigned" ? true : undefined;
 }
 const router = useRouter();
+const route = useRoute();
 const {
   list,
   loading,
@@ -91,6 +92,37 @@ const {
 } = useEditableTable({
   projectId: props.projectId,
   readOnly: () => props.readOnly,
+});
+let routeReady = false;
+let creatingFromQuery = false;
+async function consumeCreateQuery() {
+  if (
+    !routeReady ||
+    creatingFromQuery ||
+    props.projectId ||
+    route.path !== "/requirements" ||
+    route.query?.create !== "1" ||
+    loading.value ||
+    loadError.value
+  )
+    return;
+  creatingFromQuery = true;
+  try {
+    await nextTick();
+    await create();
+  } finally {
+    if (route.path === "/requirements" && route.query?.create === "1") {
+      const query = { ...route.query };
+      delete query.create;
+      await router.replace({ path: route.path, query });
+    }
+    creatingFromQuery = false;
+  }
+}
+watch([() => route.query?.create, loading], () => void consumeCreateQuery());
+onMounted(() => {
+  routeReady = true;
+  void consumeCreateQuery();
 });
 watch(
   [() => filters.projectId, () => filters.unassigned],

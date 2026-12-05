@@ -137,7 +137,7 @@ function onDrop(event: DragEvent, tab: WorkTab) {
 }
 
 async function closeAllTabs() {
-  const target = "/requirements";
+  const target = "/home";
   const paths = tabsStore.tabs.map((tab) => tab.path);
   if (
     !(await closeEditingSessions(paths, async () => {
@@ -163,7 +163,7 @@ async function onCloseTab(tab: WorkTab) {
   const active = tabsStore.activePath === tab.key || route.path === tab.key;
   await closeEditingSessions([tab.path], async () => {
     if (active) {
-      const target = siblingTabPath(tab.key) ?? "/requirements";
+      const target = siblingTabPath(tab.key) ?? "/home";
       if (route.path !== target && (await router.push(target))) return false;
     }
     const fallback = closeTab(tab.key);

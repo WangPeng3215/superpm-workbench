@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { SettingOutlined } from "@ant-design/icons-vue";
+import { HomeOutlined, SettingOutlined } from "@ant-design/icons-vue";
 import type { Component } from "vue";
 
 defineProps<{
@@ -9,11 +9,15 @@ defineProps<{
 
 <template>
   <aside class="sidebar">
-    <RouterLink to="/requirements" class="brand" aria-label="superPM 首页">
+    <RouterLink to="/home" class="brand" aria-label="superPM 首页">
       <img class="brand-logo" src="/logo-mark.png" alt="" />
       <span>superPM<small>workbench</small></span>
     </RouterLink>
     <nav class="navigation" aria-label="主导航">
+      <RouterLink to="/home" class="nav-item" title="首页">
+        <el-icon aria-hidden="true"><HomeOutlined /></el-icon>
+        <span>首页</span>
+      </RouterLink>
       <RouterLink
         v-for="item in items"
         :key="item.path"

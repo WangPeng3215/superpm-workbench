@@ -2,13 +2,27 @@
 
 面向使用发布包部署的 Windows x64 环境。开发环境运行方式见根目录 `README.md`。
 
-## 1.4.0 升级入口
+## 1.4.1 升级入口
 
-当前应用为 **1.4.0，数据库 schema 29，更新器 1.1.4**。本版新增 AI 需求工作流路由、MCP 独立需求创建与跨 Harness 偏好、优化点五种处理状态和账号独立已读的版本通知，并保留 1.3.1 的 Windows 静默自启。详见 [1.4.0 发布说明](releases/1.4.0.md)。
+当前应用为 **1.4.1，数据库 schema 29，更新器 1.1.4**。本版新增个人首页，集中展示每日任务、即将到期的需求与进行中的需求，提供快捷新建、详情跳转、彩色明暗主题和轻动效；修复卡片等高与长标题对齐，并将 MCP 功能模块状态修正为已接入。首页不展示项目名称或项目汇总。详见 [1.4.1 发布说明](releases/1.4.1.md)。
+
+**1.4.0 安装（更新器 1.1.4）可在「系统设置 → 版本与更新」检查并增量安装 1.4.1。** 无须更换更新源或重新安装；schema 保持 29，没有新增数据库迁移。命令行可使用固定版本清单：
+
+```powershell
+Update.cmd --manifest https://github.com/WangPeng3215/superpm-workbench/releases/download/v1.4.1/update-manifest.json
+```
+
+**1.3.x 安装须先取得更新器 1.1.4。** 当前清单继续要求 `minUpdaterVersion: "1.1.4"`，旧的 1.1.3 更新器不能直接安装。请按 [1.4.1 发布说明中的旧版升级步骤](releases/1.4.1.md#从-13x-升级) 使用完整包，或先安装本版本修复包内的更新器，再通过命令行执行增量更新；首次启动仍会执行此前 schema 27 → 29 的迁移。
+
+增量包只替换 `app/`，不覆盖用户数据库、`workspace/` 或个人原型。使用完整包时也只更新程序文件：先保存内容、断开 MCP、停止服务并备份旧程序和实际数据根；保留原 `SUPERPM_HOME`、配置指针和 `.env`，不要在升级时覆盖、删除或迁移用户数据。若数据根包含个人原型，先单独备份原型目录。
+
+## 1.4.0 升级入口（历史）
+
+1.4.0 发布时的应用版本为 **1.4.0，数据库 schema 29，更新器 1.1.4**。该版新增 AI 需求工作流路由、MCP 独立需求创建与跨 Harness 偏好、优化点五种处理状态和账号独立已读的版本通知，并保留 1.3.1 的 Windows 静默自启。详见 [1.4.0 发布说明](releases/1.4.0.md)。
 
 **1.3.x 安装必须先取得更新器 1.1.4。** 本次清单要求 `minUpdaterVersion: "1.1.4"`；原 1.3.0/1.3.1 安装内的 1.1.3 更新器不能直接安装。可选择完整包更新程序，或使用 1.4.0 更新器修复包后通过命令行执行增量更新，详细步骤见下文“1.3.x → 1.4.0”。增量包只替换 `app/`，不会同步安装目录的 `bin/` 或 `install.json` 中的更新器版本。
 
-以下 1.3.1 与其他历史版本章节说明当时的升级条件；升级至当前版本以 1.4.0 的门槛与步骤为准。
+以下 1.3.1 与其他历史版本章节说明当时的升级条件；升级至当前版本以上方 1.4.1 入口为准。
 
 ## 1.3.1 静默自启与在线升级
 
@@ -37,7 +51,7 @@ superpm-workbench-<version>-win-x64/
   runtime/LICENSE          Node 许可证
   app/                     可替换程序目录（不保存用户数据）
   app/autostart/            静默启动器与启用/关闭入口（增量包同样包含）
-  install.json             安装版本、schema 与更新器版本（当前应用 1.4.0，schema 29，更新器 1.1.4）
+  install.json             安装版本、schema 与更新器版本（当前应用 1.4.1，schema 29，更新器 1.1.4）
   README.txt
 ```
 
@@ -495,7 +509,7 @@ release/SHA256SUMS.txt
 离线或本地发布可手动执行：
 
 ```powershell
-node scripts/release/build-release.mjs --version 1.4.0 --out release/1.4.0 --notes-file docs/releases/1.4.0.md
+node scripts/release/build-release.mjs --version 1.4.1 --out release/1.4.1 --notes-file docs/releases/1.4.1.md
 ```
 
 冒烟测试会解压完整包、使用自带运行时启动服务、检查健康状态与运行时状态、运行 MCP、验证更新锁拒绝、创建并校验备份、通过安装包内 `Stop.cmd` 停止服务并确认 `server.json` 清理。任一环节失败时构建失败，产物不应发布。
@@ -506,9 +520,8 @@ node scripts/release/build-release.mjs --version 1.4.0 --out release/1.4.0 --not
 
 ```powershell
 node scripts/release/rehearse-update.mjs `
-  --from release/1.3.1/superpm-workbench-1.3.1-win-x64.zip `
-  --manifest release/1.4.0/update-manifest.json `
-  --updater-repair release/1.4.0/superpm-mcp-updater-repair-1.4.0.zip
+  --from release/1.4.0/superpm-workbench-1.4.0-win-x64.zip `
+  --manifest release/1.4.1/update-manifest.json
 ```
 
 默认覆盖 `happy,digest,download,verify,backup,swap,migrate,health`。每个场景都会验证业务数据与工作区文件在升级或回滚后保持完整，失败场景还要求旧版本自动恢复运行、更新锁释放。脚本同时校验 `updates/update-progress.json` 与 `/api/update/status` 的阶段进度；如果源安装包自带的更新器不支持进度文件，则跳过进度断言，只验证兼容升级、`last-update.json` 与回滚结果。
