@@ -78,6 +78,7 @@ async function main() {
       progress: container.progress,
       meetings: container.meetings,
       notes: container.notes,
+      preferences: container.preferences,
       writes,
     }),
     logError: log,

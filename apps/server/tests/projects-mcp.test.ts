@@ -109,4 +109,47 @@ describe("无可信账号的MCP默认拒绝项目域", () => {
       ).n,
     ).toBe(0);
   });
+
+  it("即使调用栈存在 HTTP 用户作用域，MCP 新需求仍归系统账号", () => {
+    const { user } = c.auth.register({
+      username: "mcp_creator",
+      displayName: "MCP creator",
+      password: "secret123",
+    });
+    const scope = { userId: user.id, isAdmin: false };
+    const payload = { name: "MCP 独立需求", proposedAt: "2026-11-20" };
+    const gateway = buildMcpTools({
+      ...c,
+      writes: new McpWriteService(c.db, { enabled: true }),
+    });
+    const prepared = runAsUser(scope, () =>
+      gateway.call("write.prepare", {
+        tool: "requirement.create",
+        input: payload,
+        idempotencyKey: "idem-system-requirement-01",
+      }),
+    );
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    const confirmationToken = (prepared.data.data as {
+      confirmationToken: string;
+    }).confirmationToken;
+    const created = runAsUser(scope, () =>
+      gateway.call("requirement.create", {
+        ...payload,
+        confirmationToken,
+        idempotencyKey: "idem-system-requirement-01",
+      }),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const requirementId = (created.data.data as {
+      requirement: { id: number };
+    }).requirement.id;
+    expect(
+      (c.db.prepare("SELECT user_id FROM requirements WHERE id=?").get(requirementId) as {
+        user_id: number;
+      }).user_id,
+    ).toBe(0);
+  });
 });

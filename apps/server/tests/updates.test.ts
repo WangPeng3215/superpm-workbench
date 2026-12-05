@@ -604,5 +604,19 @@ describe("更新接口", () => {
       installable: false,
       blockedReason: expect.stringContaining("未检测到发布安装布局"),
     });
+    await app.inject({ method: "POST", url: "/api/update/check" });
+    const notifications = await app.inject("/api/notifications");
+    expect(notifications.statusCode).toBe(200);
+    expect(notifications.json()).toMatchObject({
+      unreadCount: 1,
+      items: [
+        {
+          channel: "stable",
+          version: "99.0.0",
+          notes: "本次更新说明",
+          readAt: null,
+        },
+      ],
+    });
   });
 });

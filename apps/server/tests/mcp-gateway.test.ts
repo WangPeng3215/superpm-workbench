@@ -49,6 +49,7 @@ import { NoteService } from "../src/services/notes";
 import { RequirementDirectoryResolver } from "../src/services/requirement-directory";
 import { RequirementProgressService } from "../src/services/requirement-progress";
 import { RequirementService } from "../src/services/requirements";
+import { UserPreferencesService } from "../src/services/user-preferences";
 
 interface StructuredError {
   error: { code: string; message: string };
@@ -92,6 +93,7 @@ describe("MCP 只读契约（M2）", () => {
       progress,
       meetings,
       notes,
+      preferences: new UserPreferencesService(db),
       writes: new McpWriteService(db),
     });
   });
@@ -152,11 +154,11 @@ describe("MCP 只读契约（M2）", () => {
       }
     ).total;
 
-  it("契约完整性：15 个只读 + 15 个写工具，写工具要求幂等键，错误码在白名单内", () => {
-    expect(mcpToolContracts).toHaveLength(30);
-    expect(mcpReadonlyToolNames).toHaveLength(15);
-    expect(mcpMutatingToolNames).toHaveLength(15);
-    expect(mcpConfirmedWriteToolNames).toHaveLength(12);
+  it("契约完整性：16 个只读 + 17 个写工具，写工具要求幂等键，错误码在白名单内", () => {
+    expect(mcpToolContracts).toHaveLength(33);
+    expect(mcpReadonlyToolNames).toHaveLength(16);
+    expect(mcpMutatingToolNames).toHaveLength(17);
+    expect(mcpConfirmedWriteToolNames).toHaveLength(14);
     expect(mcpAutoWriteToolNames).toHaveLength(3);
     expect(mcpToolContracts.map((contract) => contract.name).sort()).toEqual(
       [...mcpReadonlyToolNames, ...mcpMutatingToolNames].sort(),
@@ -180,7 +182,7 @@ describe("MCP 只读契约（M2）", () => {
   });
 
   it("默认网关只注册只读工具，不暴露 asset.* 或写工具", () => {
-    expect(gateway.tools.size).toBe(15);
+    expect(gateway.tools.size).toBe(16);
     for (const contract of mcpToolContracts.filter(
       (item) => item.kind === "readonly",
     )) {
@@ -191,6 +193,8 @@ describe("MCP 只读契约（M2）", () => {
     const names = [...gateway.tools.keys()];
     expect(names.some((name) => name.startsWith("asset."))).toBe(false);
     expect(names).not.toContain("issue.update");
+    expect(names).not.toContain("requirement.create");
+    expect(names).not.toContain("userPreferences.update");
     expect(names).not.toContain("issue.create");
     expect(names).not.toContain("issue.comment");
     expect(names).not.toContain("requirement.memory.update");
@@ -198,6 +202,7 @@ describe("MCP 只读契约（M2）", () => {
     expect(names).not.toContain("artifact.updateText");
     expect(gateway.writeEnabled).toBe(false);
     expect(errorOf("issue.update", {}).error.code).toBe("FORBIDDEN");
+    expect(errorOf("requirement.create", {}).error.code).toBe("FORBIDDEN");
     expect(errorOf("write.prepare", {}).error.code).toBe("FORBIDDEN");
     expect(
       errorOf("requirement.memory.update", {
@@ -207,6 +212,22 @@ describe("MCP 只读契约（M2）", () => {
         idempotencyKey: "idem-disabled-0001",
       }).error.code,
     ).toBe("FORBIDDEN");
+  });
+
+  it("userPreferences.get 返回安装实例级偏好的默认值", () => {
+    const result = gateway.call("userPreferences.get", {});
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.data).toMatchObject({
+        requirementAnalysisSkill: null,
+        prototypeDesignSkill: null,
+        referencePrototypeSkill: null,
+        prdSkill: null,
+        mindMapTool: null,
+        flowchartTool: null,
+        prdTemplate: null,
+      });
+    }
   });
 
   it("requirement.list / requirement.get：摘要与树形关系，不返回完整正文", () => {
@@ -603,11 +624,14 @@ describe("MCP 只读契约（M2）", () => {
       "note.list",
       "note.search",
       "note.update",
+      "requirement.create",
       "requirement.get",
       "requirement.list",
       "requirement.memory.get",
       "requirement.memory.update",
       "requirement.progress.get",
+      "userPreferences.get",
+      "userPreferences.update",
     ]);
     for (const name of names) {
       expect(name.toLowerCase()).not.toMatch(
@@ -628,6 +652,7 @@ describe("MCP 只读契约（M2）", () => {
       "meeting.delete",
       "note.create",
       "note.delete",
+      "requirement.create",
     ]);
   });
 

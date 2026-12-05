@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import yauzl from "yauzl";
 import yazl from "yazl";
+import { UPDATER_VERSION } from "../install/updater-version.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const FIXED_MTIME = new Date("2020-01-01T00:00:00Z");
@@ -382,7 +383,7 @@ async function stageInstall(work, options, appStage, runtime) {
         platform: "win32-x64",
         schemaVersion: appStage.schema,
         builtAt: new Date().toISOString(),
-        updaterVersion: "1.1.3",
+        updaterVersion: UPDATER_VERSION,
       },
       null,
       2,
@@ -471,7 +472,7 @@ function writeManifest(out, options, manifest, full, update) {
     platform: "win32-x64",
     releasedAt: new Date().toISOString(),
     schemaVersion: manifest.schemaVersion,
-    minUpdaterVersion: "1.1.3",
+    minUpdaterVersion: UPDATER_VERSION,
     notes: options.notes || `superPM Workbench v${options.version}`,
     full: {
       file: full.file,
@@ -566,7 +567,7 @@ async function main() {
   );
   writeFileSync(
     join(repairStage, "使用说明.txt"),
-    `superPM 更新器修复包 v${options.version}（更新器 1.1.3）
+    `superPM 更新器修复包 v${options.version}（更新器 ${UPDATER_VERSION}）
 
 1. 在所有 AI 客户端中断开 superPM MCP 连接，停止 HTTP 服务，确认没有更新正在运行。
 2. 备份安装目录中的 bin/updater.mjs，将本包 updater.mjs 复制到该位置。
@@ -574,7 +575,7 @@ async function main() {
    Update.cmd --manifest https://github.com/${options.repo}/releases/download/${options.tag}/update-manifest.json --force
 
 --force 允许结束经过身份核验的 MCP 进程，默认先等待 15 秒。
-此修复包含 HTTP/MCP 进程身份核验、实际数据目录备份与校验回滚、命令输出完整读取。
+此修复包含 HTTP/MCP 进程身份核验、过期 MCP 登记安全清理、实际数据目录备份与校验回滚、命令输出完整读取。
 增量更新只替换 app，不会替换旧 updater.mjs；完整安装包已包含此修复。
 手动替换 updater.mjs 不刷新 install.json 的更新器版本，请使用上面的命令行更新。完整包会同步安装元数据。
 若仍失败，请查看实际数据根 logs/update.log 和 updates/last-update.json。

@@ -27,6 +27,7 @@ import { NoteService } from "../src/services/notes.js";
 import { RequirementDirectoryResolver } from "../src/services/requirement-directory.js";
 import { RequirementProgressService } from "../src/services/requirement-progress.js";
 import { RequirementService } from "../src/services/requirements.js";
+import { UserPreferencesService } from "../src/services/user-preferences.js";
 
 interface AuditRow {
   id: number;
@@ -94,6 +95,7 @@ describe("MCP 受控写入（M3）", () => {
       progress,
       meetings,
       notes,
+      preferences: new UserPreferencesService(db),
       writes,
     });
   });
@@ -233,6 +235,190 @@ describe("MCP 受控写入（M3）", () => {
     expect(serialized).not.toContain(prepared.confirmationToken);
     expect(serialized).not.toContain("AI 修正标题");
     expect(serialized).not.toContain(workspace);
+  });
+
+  it("requirement.create：确认后创建系统归属的独立需求并记录脱敏审计", () => {
+    const multilineName = "MCP 需求\n（伪造的摘要行）";
+    const multilinePrepared = prepare(
+      "requirement.create",
+      {
+        name: multilineName,
+        type: "improvement",
+        priority: "P1",
+        proposedAt: "2026-10-20",
+      },
+      "idem-requirement-create-newline-01",
+    );
+    expect(multilinePrepared.summary).toContain(JSON.stringify(multilineName));
+    expect(multilinePrepared.summary).not.toContain("\n");
+
+    const payload = {
+      name: "MCP 新需求",
+      type: "improvement",
+      priority: "P1",
+      description: "需求正文不应进入审计",
+      proposedAt: "2026-10-20",
+    };
+    const prepared = prepare(
+      "requirement.create",
+      payload,
+      "idem-requirement-create-01",
+    );
+    expect(prepared.summary).toContain(payload.name);
+    expect(prepared.summary).toContain(payload.type);
+    expect(prepared.summary).toContain(payload.priority);
+    expect(prepared.summary).not.toContain(payload.description);
+    const result = dataOf<{
+      requirement: { id: number; requirementNo: string; name: string };
+      workspaceReady: boolean;
+    }>(
+      "requirement.create",
+      {
+        ...payload,
+        confirmationToken: prepared.confirmationToken,
+        idempotencyKey: "idem-requirement-create-01",
+      },
+      ACTOR,
+    ).data;
+
+    expect(result.requirement).toMatchObject({ name: "MCP 新需求" });
+    expect(result.requirement.requirementNo).toMatch(/^REQ-/);
+    expect(result.workspaceReady).toBe(true);
+    expect(
+      (db.prepare("SELECT user_id FROM requirements WHERE id=?").get(
+        result.requirement.id,
+      ) as { user_id: number }).user_id,
+    ).toBe(0);
+    const audit = auditRows().at(-1)!;
+    expect(audit).toMatchObject({
+      tool: "requirement.create",
+      requirement_id: null,
+      target_type: "requirement",
+      target_id: String(result.requirement.id),
+      outcome: "success",
+    });
+    expect(JSON.stringify(auditRows())).not.toContain(payload.description);
+  });
+
+  it("requirement.create：write.prepare 拒绝项目需求和子需求归属", () => {
+    for (const [field, value] of [
+      ["projectId", 1],
+      ["parentId", 1],
+    ] as const) {
+      const error = errorOf("write.prepare", {
+        tool: "requirement.create",
+        input: {
+          name: "不应创建",
+          proposedAt: "2026-10-20",
+          [field]: value,
+        },
+        idempotencyKey: `reject-${field}-01`,
+      });
+
+      expect(error.code).toBe("VALIDATION_ERROR");
+    }
+
+    expect(
+      (db.prepare("SELECT COUNT(*) AS total FROM mcp_write_confirmations").get() as {
+        total: number;
+      }).total,
+    ).toBe(0);
+  });
+
+  it("userPreferences.update：确认后跨调用保存偏好且局部更新保留其他值", () => {
+    const first = {
+      requirementAnalysisSkill: "Grill-Me",
+      prdTemplate: "# 用户指定的 PRD 模板",
+    };
+    const firstPrepared = prepare(
+      "userPreferences.update",
+      first,
+      "idem-pref-update-0001",
+    );
+    dataOf(
+      "userPreferences.update",
+      {
+        ...first,
+        confirmationToken: firstPrepared.confirmationToken,
+        idempotencyKey: "idem-pref-update-0001",
+      },
+      ACTOR,
+    );
+
+    const second = { prdSkill: "write-a-prd" };
+    const secondPrepared = prepare(
+      "userPreferences.update",
+      second,
+      "idem-pref-update-0002",
+    );
+    dataOf(
+      "userPreferences.update",
+      {
+        ...second,
+        confirmationToken: secondPrepared.confirmationToken,
+        idempotencyKey: "idem-pref-update-0002",
+      },
+      ACTOR,
+    );
+
+    const result = dataOf<{
+      requirementAnalysisSkill: string | null;
+      prdSkill: string | null;
+      prdTemplate: string | null;
+    }>("userPreferences.get", {}).data;
+    expect(result).toMatchObject({
+      requirementAnalysisSkill: "Grill-Me",
+      prdSkill: "write-a-prd",
+      prdTemplate: first.prdTemplate,
+    });
+    expect(new UserPreferencesService(db).get()).toEqual(result);
+    expect(JSON.stringify(auditRows())).not.toContain(first.prdTemplate);
+  });
+
+  it("requirement.create 与 userPreferences.update：缺少确认令牌时拒绝且不写入", () => {
+    const requirementCountBefore = (
+      db.prepare("SELECT COUNT(*) AS total FROM requirements").get() as {
+        total: number;
+      }
+    ).total;
+    const preferencesBefore = new UserPreferencesService(db).get();
+
+    const requirementError = errorOf(
+      "requirement.create",
+      {
+        name: "未确认需求",
+        type: "improvement",
+        priority: "P1",
+        proposedAt: "2026-10-20",
+        idempotencyKey: "idem-requirement-create-missing-01",
+      },
+      ACTOR,
+    );
+    expect(requirementError.code).toBe("FORBIDDEN");
+    expect(requirementError.message).toContain("write.prepare");
+    expect(
+      (db.prepare("SELECT COUNT(*) AS total FROM requirements").get() as {
+        total: number;
+      }).total,
+    ).toBe(requirementCountBefore);
+
+    const preferencesError = errorOf(
+      "userPreferences.update",
+      {
+        prdSkill: "write-a-prd",
+        idempotencyKey: "idem-preferences-update-missing-01",
+      },
+      ACTOR,
+    );
+    expect(preferencesError.code).toBe("FORBIDDEN");
+    expect(preferencesError.message).toContain("write.prepare");
+    expect(new UserPreferencesService(db).get()).toEqual(preferencesBefore);
+    expect(auditRows()).toHaveLength(0);
+    expect(
+      (db
+        .prepare("SELECT COUNT(*) AS total FROM mcp_write_confirmations")
+        .get() as { total: number }).total,
+    ).toBe(0);
   });
 
   it("issue.comment：追加评论并返回新增活动 ID", () => {

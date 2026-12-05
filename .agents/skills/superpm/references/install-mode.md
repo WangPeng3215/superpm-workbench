@@ -55,7 +55,7 @@ MCP 由客户端以 stdio 拉起，与 HTTP 服务共用数据根：
 ```
 
 - 自定义数据根时在 `env` 增加 `SUPERPM_HOME`。
-- 默认只注册 16 个只读工具；写入默认关闭，只有 `SUPERPM_MCP_WRITE=1` 时才注册 32 个（12 个受确认写 + 3 个低风险自动写）。
+- 默认注册 17 个工具（`system.info` + 16 个业务只读工具）；写入默认关闭，只有 `SUPERPM_MCP_WRITE=1` 时才注册 35 个（`system.info` + 16 个只读业务工具 + 17 个写入业务工具 + `write.prepare`）。17 个写入业务工具由 14 个受确认写和 3 个低风险自动写组成。
 - 工具能力与安全边界见 `references/mcp-guide.md`，完整契约见 `docs/mcp.md`。
 
 ## 安全边界

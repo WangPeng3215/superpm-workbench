@@ -12,6 +12,7 @@ import {
   noteSearchSchema,
   noteUpdateFields,
 } from "./notes.js";
+import { userPreferencesSchema } from "./user-preferences.js";
 import type {
   ArtifactDirectory,
   ArtifactMemoryReadResult,
@@ -39,10 +40,10 @@ import type {
  * apps/server 的 mcp-gateway（网关把工具调用转发给真实业务服务，不做第二套业务逻辑）。
  *
  * 关键设计约束：
- * 1. 只读工具 15 个；写入分两级：
- *    - 受确认写入 12 个：问题更新/评论/关联，会议与便签的创建、更新、归档、删除与转任务；
+ * 1. 只读工具 16 个；写入分两级：
+ *    - 受确认写入 14 个：需求创建、安装实例偏好更新、问题更新/评论/关联，会议与便签的创建、更新、归档、删除与转任务；
  *    - 低风险自动写入 3 个：需求记忆更新、普通文本创建与更新（受路径/格式白名单约束）。
- *    需求创建/更新、文件删除/移动/重命名、问题创建/删除仍不开放。
+ *    需求更新、文件删除/移动/重命名、问题创建/删除仍不开放。
  * 2. 写工具默认不注册；必须显式设置 SUPERPM_MCP_WRITE=1 才可见。受确认写入必须先调用
  *    write.prepare 申请一次性确认令牌，令牌绑定工具、解析后的参数与幂等键，5 分钟过期。
  *    低风险自动写入不需要确认令牌，但仍强制写开关、幂等键、业务授权、参数校验、
@@ -58,7 +59,7 @@ import type {
  *    列表返回摘要投影，详情才返回完整正文。
  */
 
-/** 只读工具名（15 个）：只查询，不产生任何副作用 */
+/** 只读工具名（16 个）：只查询，不产生任何副作用 */
 export const mcpReadonlyToolNames = [
   "requirement.list",
   "requirement.get",
@@ -75,9 +76,11 @@ export const mcpReadonlyToolNames = [
   "note.list",
   "note.get",
   "note.search",
+  "userPreferences.get",
 ] as const;
-/** 受确认写入（12 个）：必须先经 write.prepare 获取一次性确认令牌 */
+/** 受确认写入（14 个）：必须先经 write.prepare 获取一次性确认令牌 */
 export const mcpConfirmedWriteToolNames = [
+  "requirement.create",
   "issue.update",
   "issue.comment",
   "issue.linkAsset",
@@ -90,6 +93,7 @@ export const mcpConfirmedWriteToolNames = [
   "note.archive",
   "note.delete",
   "note.convertToTask",
+  "userPreferences.update",
 ] as const;
 /** 低风险自动写入（3 个）：受写开关、幂等键、路径/格式白名单与审计约束，无需逐次确认 */
 export const mcpAutoWriteToolNames = [
@@ -204,6 +208,11 @@ export interface McpRequirementDetailData {
   maxChars: number;
   truncated: boolean;
   truncatedFields: string[];
+}
+
+export interface McpRequirementCreateData {
+  requirement: McpRequirementSummary;
+  workspaceReady: boolean;
 }
 
 export interface McpProgressData {
@@ -326,6 +335,7 @@ export interface McpNoteDeleteData {
 }
 
 export type McpNoteConvertData = NoteConvertResult;
+export type McpUserPreferencesData = z.infer<typeof userPreferencesSchema>;
 
 // ---------------------------------------------------------------------------
 // 入参 schema（与业务服务签名一一镜像）
@@ -397,6 +407,28 @@ export type McpRequirementListInput = z.output<typeof mcpRequirementListInput>;
 /** 镜像 RequirementService.get + relations；maxChars 约束描述等大字段 */
 export const mcpRequirementGetInput = z.object({ id, maxChars }).strict();
 export type McpRequirementGetInput = z.output<typeof mcpRequirementGetInput>;
+
+/** MCP 建立独立需求；MCP 没有可信项目成员身份，因此不暴露项目/父需求归属字段。 */
+const requirementCreateFields = {
+  name: z.string().trim().min(1, "请输入需求名称").max(200),
+  type: z.enum(["feature", "improvement", "bug", "refactor", "other"]).default("feature"),
+  priority: z.enum(["P0", "P1", "P2", "P3"]).default("P2"),
+  description: z.string().max(50000).default(""),
+  acceptanceCriteria: z.string().max(50000).default(""),
+  proposedAt: mcpDate,
+  expectedAt: mcpDate.nullable().default(null),
+};
+export const mcpRequirementCreatePayload = z
+  .object(requirementCreateFields)
+  .strict();
+export type McpRequirementCreatePayload = z.output<
+  typeof mcpRequirementCreatePayload
+>;
+
+export const mcpUserPreferencesGetInput = z.object({}).strict();
+export type McpUserPreferencesGetInput = z.output<
+  typeof mcpUserPreferencesGetInput
+>;
 
 /** 只读需求记忆：不触发初始化，不创建目录或模板文件 */
 export const mcpRequirementMemoryGetInput = z
@@ -488,6 +520,38 @@ const writeEnvelope = {
   confirmationToken: z.string().min(20).max(200).optional(),
   idempotencyKey,
 };
+export const mcpRequirementCreateInput = z
+  .object({ ...requirementCreateFields, ...writeEnvelope })
+  .strict();
+export type McpRequirementCreateInput = z.output<
+  typeof mcpRequirementCreateInput
+>;
+
+const userPreferencesUpdateFields = userPreferencesSchema.shape;
+const userPreferencesUpdateObject = z
+  .object(userPreferencesUpdateFields)
+  .partial()
+  .strict();
+export const mcpUserPreferencesUpdatePayload = userPreferencesUpdateObject.refine(
+  (value) => Object.keys(value).length > 0,
+  "请提交需要更新的偏好",
+);
+export type McpUserPreferencesUpdatePayload = z.output<
+  typeof mcpUserPreferencesUpdatePayload
+>;
+export const mcpUserPreferencesUpdateInput = z
+  .object({ ...userPreferencesUpdateObject.shape, ...writeEnvelope })
+  .strict()
+  .refine(
+    (value) =>
+      Object.keys(value).some(
+        (key) => key !== "confirmationToken" && key !== "idempotencyKey",
+      ),
+    "请提交需要更新的偏好",
+  );
+export type McpUserPreferencesUpdateInput = z.output<
+  typeof mcpUserPreferencesUpdateInput
+>;
 
 const issueUpdateFields = {
   requirementId: id,
@@ -724,6 +788,7 @@ export type McpArtifactUpdateTextInput = z.output<
 
 /** 按工具名选择 prepare 阶段使用的 payload schema（仅受确认写入） */
 export const mcpWritePayloadSchemas = {
+  "requirement.create": mcpRequirementCreatePayload,
   "issue.update": mcpIssueUpdatePayload,
   "issue.comment": mcpIssueCommentPayload,
   "issue.linkAsset": mcpIssueLinkAssetPayload,
@@ -736,6 +801,7 @@ export const mcpWritePayloadSchemas = {
   "note.archive": mcpNoteArchivePayload,
   "note.delete": mcpNoteDeletePayload,
   "note.convertToTask": mcpNoteConvertPayload,
+  "userPreferences.update": mcpUserPreferencesUpdatePayload,
 } as const;
 
 /** write.prepare 入参：payload 以原始对象提交，由网关按工具 schema 校验 */
@@ -752,7 +818,7 @@ export type McpWritePrepareInput = z.output<typeof mcpWritePrepareInput>;
 // 契约清单
 // ---------------------------------------------------------------------------
 
-/** 15 个只读 + 15 个写工具的完整契约，网关按此一一建立执行器 */
+/** 16 个只读 + 17 个写工具的完整契约，网关按此一一建立执行器 */
 export const mcpToolContracts: McpToolContract[] = [
   {
     name: "requirement.list",
@@ -770,6 +836,15 @@ export const mcpToolContracts: McpToolContract[] = [
     kind: "readonly",
     input: mcpRequirementGetInput,
     allowedErrors: ["NOT_FOUND", "VALIDATION_ERROR"],
+    idempotency: "none",
+  },
+  {
+    name: "userPreferences.get",
+    description:
+      "读取当前 superPM 安装实例共享的 Harness 工具选择与用户指定 PRD 模板；偏好为空时返回 null 字段。",
+    kind: "readonly",
+    input: mcpUserPreferencesGetInput,
+    allowedErrors: ["WRITE_FAILED", "VALIDATION_ERROR"],
     idempotency: "none",
   },
   {
@@ -899,6 +974,15 @@ export const mcpToolContracts: McpToolContract[] = [
     idempotency: "key-required",
   },
   {
+    name: "requirement.create",
+    description:
+      "创建独立的正式需求，使用系统账号归属，管理员可见。MCP 不具备可信项目成员身份，因此不能创建项目需求或子需求。必须先调用 write.prepare 获取确认令牌并携带唯一 idempotencyKey；成功后返回需求摘要及工作区是否就绪。",
+    kind: "mutating",
+    input: mcpRequirementCreateInput,
+    allowedErrors: ["VALIDATION_ERROR", "FORBIDDEN", "CONFLICT"],
+    idempotency: "key-required",
+  },
+  {
     name: "issue.comment",
     description:
       "向问题追加一条处理说明（活动记录）。必须先调用 write.prepare 获取确认令牌，并携带唯一 idempotencyKey；写入者标记为 AI，不修改问题状态。",
@@ -997,6 +1081,15 @@ export const mcpToolContracts: McpToolContract[] = [
     kind: "mutating",
     input: mcpNoteConvertInput,
     allowedErrors: ["NOT_FOUND", "VALIDATION_ERROR", "FORBIDDEN", "CONFLICT"],
+    idempotency: "key-required",
+  },
+  {
+    name: "userPreferences.update",
+    description:
+      "更新此 superPM 安装实例共享的 Skill、绘图工具选择或 PRD 模板。只修改显式提供的字段，传 null 清除字段；必须先调用 write.prepare 获取确认令牌并携带唯一 idempotencyKey。审计仅记录字段名称，不保存模板或偏好正文。",
+    kind: "mutating",
+    input: mcpUserPreferencesUpdateInput,
+    allowedErrors: ["VALIDATION_ERROR", "FORBIDDEN", "CONFLICT", "WRITE_FAILED"],
     idempotency: "key-required",
   },
   {

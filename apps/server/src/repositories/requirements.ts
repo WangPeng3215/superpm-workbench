@@ -48,7 +48,7 @@ function ownerFilter() {
 
 /** 新增行时的归属值；系统身份落 0，只有超管可见 */
 function ownerValue(): number {
-  return currentUserScope()?.userId ?? 0;
+  return isUntrustedToolContext() ? 0 : (currentUserScope()?.userId ?? 0);
 }
 export class RequirementsRepository {
   private readonly orm: BetterSQLite3Database;

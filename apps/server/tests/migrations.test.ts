@@ -1188,7 +1188,7 @@ describe("migrations 0018（优化点）", () => {
       ).id,
     );
     db.prepare(
-      "UPDATE optimization_points SET requirement_id = ?, status = 'converted' WHERE name = '导出入口不明显'",
+      "UPDATE optimization_points SET requirement_id = ?, status = 'in_progress' WHERE name = '导出入口不明显'",
     ).run(requirementId);
     db.prepare("DELETE FROM requirements WHERE id = ?").run(requirementId);
     expect(
@@ -1197,7 +1197,7 @@ describe("migrations 0018（优化点）", () => {
           "SELECT requirement_id, status FROM optimization_points WHERE name = '导出入口不明显'",
         )
         .get(),
-    ).toEqual({ requirement_id: null, status: "converted" });
+    ).toEqual({ requirement_id: null, status: "in_progress" });
   });
 });
 

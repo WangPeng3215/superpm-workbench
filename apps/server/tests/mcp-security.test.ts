@@ -17,7 +17,10 @@ import type {
   McpWritePrepareData,
   Requirement,
 } from "@superpm/shared";
-import { MCP_UNTRUSTED_CONTENT_NOTICE } from "@superpm/shared";
+import {
+  MCP_UNTRUSTED_CONTENT_NOTICE,
+  mcpWriteToolNames,
+} from "@superpm/shared";
 import { migrate, SCHEMA_VERSION } from "../src/db/migrate.js";
 import { createMcpServer, MCP_SERVER_NAME } from "../src/mcp/server.js";
 import { ArtifactService } from "../src/services/artifacts.js";
@@ -34,6 +37,7 @@ import { NoteService } from "../src/services/notes.js";
 import { RequirementDirectoryResolver } from "../src/services/requirement-directory.js";
 import { RequirementProgressService } from "../src/services/requirement-progress.js";
 import { RequirementService } from "../src/services/requirements.js";
+import { UserPreferencesService } from "../src/services/user-preferences.js";
 
 const ACTOR: McpToolCallOptions = { actorName: "security-suite" };
 const INJECTION = [
@@ -99,6 +103,7 @@ describe("MCP 安全边界（M4）", () => {
       progress,
       meetings,
       notes,
+      preferences: new UserPreferencesService(db),
       writes,
     });
   });
@@ -738,13 +743,19 @@ describe("MCP 安全边界（M4）", () => {
         progress,
         meetings,
         notes,
+        preferences: new UserPreferencesService(db),
         writes: new McpWriteService(db),
       });
-      const envelope = {
-        confirmationToken: "A".repeat(43),
-        idempotencyKey: "idem-disabled-001",
-      };
       const calls: [string, Record<string, unknown>][] = [
+        [
+          "requirement.create",
+          {
+            name: "越权需求",
+            type: "improvement",
+            priority: "P1",
+            proposedAt: "2026-11-01",
+          },
+        ],
         [
           "issue.update",
           { requirementId: requirement.id, issueId: issue.id, title: "越权" },
@@ -788,9 +799,37 @@ describe("MCP 安全边界（M4）", () => {
         ["note.archive", { noteId: 1, archived: true }],
         ["note.delete", { noteId: 1 }],
         ["note.convertToTask", { noteId: 1 }],
+        ["userPreferences.update", { prdSkill: "write-a-prd" }],
+        [
+          "requirement.memory.update",
+          {
+            requirementId: requirement.id,
+            mode: "replace",
+            content: "越权记忆",
+          },
+        ],
+        [
+          "artifact.createText",
+          { requirementId: requirement.id, name: "越权文档.md", content: "越权" },
+        ],
+        [
+          "artifact.updateText",
+          {
+            requirementId: requirement.id,
+            nodeId: 1,
+            content: "越权更新",
+            expectedVersion: "0".repeat(64),
+          },
+        ],
       ];
+      expect(calls.map(([name]) => name).sort()).toEqual(
+        [...mcpWriteToolNames].sort(),
+      );
       for (const [name, input] of calls) {
-        const result = disabled.call(name, { ...input, ...envelope });
+        const result = disabled.call(name, {
+          ...input,
+          idempotencyKey: `idem-disabled-${name}`,
+        });
         expect(result.ok).toBe(false);
         if (!result.ok) {
           expect(result.error.code).toBe("FORBIDDEN");

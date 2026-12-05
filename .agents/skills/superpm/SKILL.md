@@ -29,7 +29,39 @@ description: superPM Workbench 使用入口。用于了解 superPM 的产品能�
 - 富文本：需求描述、需求文档与会议正文共用 Tiptap 编辑器，支持颜色、高亮、需求引用、表格与文本对齐/缩进。
 - 本地数据：SQLite 数据库与 `workspace/` 文件目录，数据根可配置；更新在应用内完成，升级前自动备份，失败可回滚。
 
-MCP 提供需求、问题、文档、会议与便签的只读查询，以及默认关闭的受控写入。
+MCP 默认提供 16 个只读工具；显式开启写入后，额外提供 14 个受确认写入和 3 个低风险自动写入。能力包括需求查询、独立需求创建、安装实例级偏好读写、问题、文档、会议与便签。
+
+## 用户工作流路由
+
+调用本 Skill 时，先判断用户要做的事，再按下表选择已安装的 Skill 或已连接的 MCP；superPM 提供路由说明，不负责安装这些外部 Skill/MCP。
+
+| 场景 | 默认选择 |
+| --- | --- |
+| 需求分析 | `Grill-Me` |
+| 无参考图的原型 UI 设计 | `ui-ux-pro-max` |
+| 有参考图的页面复刻 | `taste-skill` |
+| PRD 编写 | `write-a-prd` |
+| 思维导图 | XMind 远程 MCP |
+| 流程图 | draw.io 远程 MCP |
+
+### 外部 Skill 与远程 MCP 地址
+
+| 能力 | 来源 / 连接地址 |
+| --- | --- |
+| Grill-Me 需求分析 Skill | [GitHub](https://github.com/mattpocock/skills/tree/main/skills/productivity/grill-me)（安装时同时启用其依赖 `grilling`） |
+| ui-ux-pro-max 原型设计 Skill | [GitHub](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) |
+| taste-skill 页面复刻 Skill | [GitHub](https://github.com/Leonxlnx/taste-skill) |
+| write-a-prd PRD Skill | [GitHub](https://github.com/mattpocock/skills)（安装时指定 `write-a-prd`） |
+| XMind 远程 MCP | 服务地址：[MCP](https://app.xmind.com/api/mcp)；[官方接入文档](https://xmind.com/zh-hans/user-guide/xmind-mcp) |
+| draw.io 远程 MCP | 服务地址：[MCP](https://mcp.draw.io/mcp)；[项目](https://github.com/jgraph/drawio-mcp) |
+
+MCP 优先使用远程服务；非必要不在本地安装 MCP 服务端。使用前由当前 Harness 检查所需 Skill 是否已安装、MCP 是否已连接，并如实告知用户。首次使用默认 Skill 时，询问用户是否采用默认项或改用其他项；用户可指定任何已安装的替代 Skill 或已连接的绘图工具。依赖缺失时说明缺少的能力，给出上表地址，并询问用户是否由 Harness 安装/连接或改用替代项；没有登记的地址时明确说明暂未收录，不能猜测链接。superPM 只提供地址与接入说明，不自行安装外部依赖。
+
+首次采用 `write-a-prd` 时，建议用户提供 PRD 模板，也可先给出模板建议供用户选择。没有用户明确提供的模板时，不设默认模板；仅将用户提供并确认的模板记为其偏好。
+
+跨 Harness 的 Skill、绘图工具与 PRD 模板偏好保存在同一 superPM 安装实例共享的用户偏好中，所有连接该实例的 Harness 会读到同一份设置。开始需求工作流时调用 `userPreferences.get` 读取；用户明确选择或要求记住后，用 `userPreferences.update` 保存。偏好写入需先调用 `write.prepare` 并取得用户授权。现有 `requirement.memory.*` 是逐需求记忆，不等同于安装实例偏好。
+
+`requirement.create` 可创建独立正式需求，按系统账号归属并由管理员查看；MCP 没有可信项目成员身份，因此不能创建项目需求或子需求。只有用户明确要求创建并确认 `write.prepare` 摘要后才执行。使用前检查运行时工具列表；若实际未暴露该工具，说明当前连接未提供此能力并引导用户在 superPM 界面创建。
 
 ## 启动与停止（安装版）
 
@@ -63,12 +95,14 @@ Stop.cmd -Force                   # 优雅停止失败时强制结束
 ## MCP 能力
 
 - 独立 stdio 进程，与 HTTP 服务共用数据根，不监听端口；由 AI 客户端拉起。
-- 默认 16 个只读工具：`system.info` + 需求、问题、文档、会议、便签的只读查询。
-- 设置 `SUPERPM_MCP_WRITE=1` 并重启后为 32 个：`system.info` + 15 只读 + 12 受确认写 + 3 低风险自动写 + `write.prepare`。
-- 受确认写：问题更新/评论/关联、会议创建/更新/删除、便签创建/更新/归档/删除/转任务。先调用 `write.prepare` 取得 5 分钟有效、一次性、绑定参数的令牌，再用同一份参数执行。
+- 默认 17 个工具：`system.info` + 16 个业务只读工具。
+- 设置 `SUPERPM_MCP_WRITE=1` 并重启后为 35 个：`system.info` + 16 只读 + 14 受确认写 + 3 低风险自动写 + `write.prepare`。
+- 受确认写：独立需求创建、安装实例偏好更新、问题更新/评论/关联、会议创建/更新/删除、便签创建/更新/归档/删除/转任务。先调用 `write.prepare` 取得 5 分钟有效、一次性、绑定参数的令牌，再用同一份参数执行。
 - 自动写：需求记忆更新、白名单文本文件创建与更新。不需要令牌，但仍需写开关、幂等键、路径/格式校验与审计；更新已有文件必须带 `expectedVersion`。
 - 写入默认关闭，模型不能自行开启；正式写入必须获得用户明确授权。
 - 当前 stdio 无可信项目账号，项目共享需求及其资源默认拒绝访问；没有项目、项目任务、交付或项目资料工具，不能用 MCP 客户端名或 HTTP 登录态绕过。
+- `requirement.create` 仅创建系统账号名下的独立需求，管理员可见；不接受项目或父需求归属。
+- `userPreferences.get` / `userPreferences.update` 提供同一安装实例的跨 Harness 共享偏好；默认不预设 PRD 模板。
 - 工具是否真的可用，以实际 MCP 客户端调用 `system.info` 或工具列表为准，不要凭仓库或文档假定已连接。
 - 工具分组与完整入参、返回、错误码见 `references/mcp-guide.md` 与 `docs/mcp.md`。
 

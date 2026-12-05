@@ -1,6 +1,8 @@
 // HTTP 服务和独立更新器共用 MCP 登记与进程身份规则，兼容旧版本登记文件。
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
+import fs from "node:fs";
+import { readFileSync, readdirSync, unlinkSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { join, basename } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -20,23 +22,39 @@ export interface McpProcessInfo {
   stale: boolean;
 }
 
-interface ProcessIdentity {
+export interface ProcessIdentity {
   startedAt: string;
   executable: string | null;
   commandLine: string | null;
 }
 
+export type ProcessIdentityProbe =
+  | { status: "found"; identity: ProcessIdentity }
+  | { status: "not-found" }
+  | { status: "unknown" };
+
 export const MCP_HEARTBEAT_MS = 5000;
 export const MCP_STALE_MS = 30000;
+export const MCP_ORPHAN_REGISTRATION_MS = 60 * 60 * 1000;
 
-export function isProcessAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
+type ProcessAvailability =
+  "alive" | "permission-denied" | "not-found" | "unknown";
+
+function inspectProcessAvailability(pid: number): ProcessAvailability {
+  if (!Number.isInteger(pid) || pid <= 0) return "not-found";
   try {
     process.kill(pid, 0);
-    return true;
+    return "alive";
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return "not-found";
+    if (code === "EPERM") return "permission-denied";
+    return "unknown";
   }
+}
+
+export function isProcessAlive(pid: number): boolean {
+  return inspectProcessAvailability(pid) !== "not-found";
 }
 
 /** null 表示无法确认。心跳超时本身不能证明进程已退出。 */
@@ -76,8 +94,8 @@ export function matchesMcpProcess(
   return true;
 }
 
-export function processIdentity(pid: number): ProcessIdentity | null {
-  if (!Number.isInteger(pid) || pid <= 0) return null;
+export function inspectProcessIdentity(pid: number): ProcessIdentityProbe {
+  if (!Number.isInteger(pid) || pid <= 0) return { status: "not-found" };
   try {
     if (process.platform === "win32") {
       // 只查询指定 PID，不按进程名扫描或结束进程。不输出命令行（可能含客户端参数）。
@@ -103,7 +121,26 @@ export function processIdentity(pid: number): ProcessIdentity | null {
           stdio: ["ignore", "pipe", "pipe"],
         },
       );
-      return output.trim() ? JSON.parse(output.replace(/^\uFEFF/, "")) : null;
+      if (!output.trim()) return { status: "not-found" };
+      const decoded = JSON.parse(output.replace(/^\uFEFF/, "")) as
+        Record<string, unknown> | Record<string, unknown>[] | unknown;
+      if (Array.isArray(decoded) && decoded.length === 0)
+        return { status: "not-found" };
+      const parsed = Array.isArray(decoded) ? decoded[0] : decoded;
+      if (Array.isArray(decoded) && decoded.length !== 1)
+        return { status: "unknown" };
+      if (!parsed || typeof parsed !== "object") return { status: "unknown" };
+      return {
+        status: "found",
+        identity: {
+          startedAt:
+            typeof parsed.startedAt === "string" ? parsed.startedAt : "",
+          executable:
+            typeof parsed.executable === "string" ? parsed.executable : null,
+          commandLine:
+            typeof parsed.commandLine === "string" ? parsed.commandLine : null,
+        },
+      };
     }
     const options = {
       encoding: "utf8" as const,
@@ -126,11 +163,41 @@ export function processIdentity(pid: number): ProcessIdentity | null {
       ["-p", String(pid), "-o", "args="],
       options,
     ).trim();
-    return { startedAt, executable, commandLine };
+    if (!startedAt) return { status: "not-found" };
+    return {
+      status: "found",
+      identity: { startedAt, executable, commandLine },
+    };
   } catch {
     // 权限不足、进程已退出或系统查询不可用：调用方必须保守阻断，不能盲目强杀。
-    return null;
+    return { status: "unknown" };
   }
+}
+
+/** 兼容更新器对 superPM HTTP 服务的既有身份查询接口。 */
+export function processIdentity(pid: number): ProcessIdentity | null {
+  const result = inspectProcessIdentity(pid);
+  return result.status === "found" ? result.identity : null;
+}
+
+function readMcpRegistration(
+  path: string,
+  expectedPid: number,
+): McpProcessRecord {
+  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (!parsed || typeof parsed !== "object")
+    throw new Error("登记内容不是对象");
+  const record = parsed as Partial<McpProcessRecord>;
+  if (
+    record.pid !== expectedPid ||
+    typeof record.startedAt !== "string" ||
+    typeof record.heartbeatAt !== "string" ||
+    typeof record.version !== "string" ||
+    !Number.isInteger(record.schemaVersion) ||
+    typeof record.writeEnabled !== "boolean"
+  )
+    throw new Error("登记字段无效或 PID 不匹配");
+  return record as McpProcessRecord;
 }
 
 export function listMcpProcesses(
@@ -161,15 +228,30 @@ export function listMcpProcesses(
       name !== `${record.pid}.json`
     )
       continue;
-    let alive = isProcessAlive(record.pid);
+    const availability = inspectProcessAvailability(record.pid);
+    let alive = availability !== "not-found";
     const heartbeat = Date.parse(record.heartbeatAt);
     const stale =
       !alive ||
       !Number.isFinite(heartbeat) ||
       Date.now() - heartbeat > MCP_STALE_MS;
     if (alive && (stale || options.verifyAll)) {
-      const match = matchesMcpProcess(record, processIdentity(record.pid));
-      if (match === false || !isProcessAlive(record.pid)) alive = false;
+      const probe = inspectProcessIdentity(record.pid);
+      if (probe.status === "found") {
+        const match = matchesMcpProcess(record, probe.identity);
+        if (match === false || !isProcessAlive(record.pid)) alive = false;
+      } else if (probe.status === "not-found") {
+        const heartbeatAge = Date.now() - heartbeat;
+        const stillExists = inspectProcessAvailability(record.pid);
+        if (
+          stillExists === "not-found" ||
+          ((availability === "permission-denied" ||
+            availability === "unknown") &&
+            Number.isFinite(heartbeatAge) &&
+            heartbeatAge >= MCP_ORPHAN_REGISTRATION_MS)
+        )
+          alive = false;
+      }
     }
     // 保留原登记供诊断；只排除已确认失效的身份，不删除可能仍在使用的文件。
     result.push({ record, path, alive, stale });
@@ -182,16 +264,129 @@ export async function stopMcpProcesses(context: {
   options: { timeoutMs: number; force: boolean };
   log: (message: string) => void;
 }): Promise<void> {
-  const live = () =>
-    listMcpProcesses(context.home, { verifyAll: true }).filter(
-      (item) => item.alive,
-    );
+  const registryDirectory = join(context.home, "runtime", "mcp");
+  let names: string[] = [];
+  try {
+    names = readdirSync(registryDirectory);
+  } catch {
+    // Missing registry directory means there are no MCP processes to stop.
+  }
+  for (const name of names) {
+    const staleSeparator = name.indexOf(".stale-");
+    const registryName = name.slice(0, staleSeparator);
+    if (
+      staleSeparator < 0 ||
+      !/^\d+\.json$/i.test(registryName) ||
+      !/^\d+\.json\.stale-\d+-[0-9a-f-]+$/i.test(name)
+    )
+      continue;
+    const pid = Number.parseInt(registryName, 10);
+    const quarantinePath = join(registryDirectory, name);
+    const registryPath = join(registryDirectory, registryName);
+    try {
+      if (fs.existsSync(registryPath)) {
+        readMcpRegistration(registryPath, pid);
+        // A valid canonical registration already exists; discard only the
+        // interrupted cleanup's detached snapshot.
+        unlinkSync(quarantinePath);
+      } else {
+        readMcpRegistration(quarantinePath, pid);
+        try {
+          fs.linkSync(quarantinePath, registryPath);
+        } catch (error) {
+          if (!fs.existsSync(registryPath)) throw error;
+          readMcpRegistration(registryPath, pid);
+        }
+        unlinkSync(quarantinePath);
+      }
+      context.log(`已恢复未完成清理的 MCP 登记 ${pid}`);
+    } catch (error) {
+      throw new Error(
+        `无法恢复未完成清理的 MCP 登记 ${name}，为避免漏停 MCP 已中止更新：${(error as Error).message}`,
+      );
+    }
+  }
+  const scan = (verifyAll = false) =>
+    listMcpProcesses(context.home, { verifyAll });
+  const cleanupDeadRegistrations = (items: McpProcessInfo[]) => {
+    for (const item of items) {
+      if (item.alive || !item.stale) continue;
+      const heartbeat = Date.parse(item.record.heartbeatAt);
+      if (
+        !Number.isFinite(heartbeat) ||
+        Date.now() - heartbeat < MCP_ORPHAN_REGISTRATION_MS
+      )
+        continue;
+      const quarantinePath = `${item.path}.stale-${process.pid}-${randomUUID()}`;
+      let quarantined = false;
+      try {
+        // MCP 心跳通过同目录原子 rename 更新。先把当前文件移到隔离名，再比较，
+        // 避免比较后 unlink 把并发写入的新心跳删掉。
+        fs.renameSync(item.path, quarantinePath);
+        quarantined = true;
+        const current = JSON.parse(
+          readFileSync(quarantinePath, "utf8"),
+        ) as McpProcessRecord | null;
+        const currentHeartbeat = current
+          ? Date.parse(current.heartbeatAt)
+          : Number.NaN;
+        if (
+          current &&
+          JSON.stringify(current) === JSON.stringify(item.record) &&
+          Number.isFinite(currentHeartbeat) &&
+          Date.now() - currentHeartbeat >= MCP_ORPHAN_REGISTRATION_MS
+        ) {
+          unlinkSync(quarantinePath);
+          context.log(`已清理失效的 MCP 登记 ${item.record.pid}`);
+          continue;
+        }
+      } catch (error) {
+        context.log(
+          `无法清理失效的 MCP 登记 ${item.record.pid}：${(error as Error).message}`,
+        );
+      }
+      if (!quarantined) continue;
+      try {
+        // Hard-link restore is exclusive: a concurrent fresh registration at the
+        // original path always wins and is never overwritten.
+        fs.linkSync(quarantinePath, item.path);
+        unlinkSync(quarantinePath);
+      } catch (error) {
+        context.log(
+          `无法恢复并发更新的 MCP 登记 ${item.record.pid}：${(error as Error).message}`,
+        );
+        if (!fs.existsSync(item.path))
+          throw new Error(
+            `无法恢复 MCP 登记 ${item.record.pid}，为避免漏停 MCP 已中止更新`,
+          );
+        try {
+          readMcpRegistration(item.path, item.record.pid);
+        } catch {
+          throw new Error(
+            `并发 MCP 登记 ${item.record.pid} 无效，为避免漏停 MCP 已中止更新`,
+          );
+        }
+      }
+    }
+  };
+  const live = () => {
+    let items = scan(true);
+    cleanupDeadRegistrations(items);
+    items = scan(true);
+    return items.filter((item) => item.alive);
+  };
   const deadline = Date.now() + context.options.timeoutMs;
   while (Date.now() < deadline) {
-    if (listMcpProcesses(context.home).every((item) => !item.alive)) return;
+    let items = scan();
+    cleanupDeadRegistrations(items);
+    items = scan();
+    if (items.every((item) => !item.alive)) return;
     await sleep(400);
   }
-  const remaining = live();
+  let items = scan(true);
+  cleanupDeadRegistrations(items);
+  items = scan(true);
+  const remaining = items.filter((item) => item.alive);
   if (!remaining.length) return;
   if (!context.options.force)
     throw new Error(
@@ -200,7 +395,13 @@ export async function stopMcpProcesses(context: {
   for (const { record } of remaining) {
     // 等待期间 PID 也可能退出、被复用；在发送结束命令前重新验证。
     if (!isProcessAlive(record.pid)) continue;
-    const match = matchesMcpProcess(record, processIdentity(record.pid));
+    const probe = inspectProcessIdentity(record.pid);
+    const match =
+      probe.status === "found"
+        ? matchesMcpProcess(record, probe.identity)
+        : probe.status === "unknown"
+          ? null
+          : false;
     if (match === false || !isProcessAlive(record.pid)) continue;
     if (match !== true || record.pid === process.pid)
       throw new Error(

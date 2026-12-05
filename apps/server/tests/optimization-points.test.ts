@@ -124,7 +124,7 @@ describe("optimization points HTTP API", () => {
     await app.inject({
       method: "PATCH",
       url: `/api/optimization-points/${first.id}`,
-      payload: { status: "evaluating" },
+      payload: { status: "in_progress" },
     });
 
     const all = (await app.inject("/api/optimization-points")).json<
@@ -138,16 +138,22 @@ describe("optimization points HTTP API", () => {
     >();
     expect(searched.map((item) => item.id)).toEqual([second.id]);
 
-    const evaluating = (
-      await app.inject("/api/optimization-points?status=evaluating")
+    const inProgress = (
+      await app.inject("/api/optimization-points?status=in_progress")
     ).json<OptimizationPointSummary[]>();
-    expect(evaluating.map((item) => item.id)).toEqual([first.id]);
+    expect(inProgress.map((item) => item.id)).toEqual([first.id]);
   });
 
-  it("keeps status transitions inside the four editable states", async () => {
+  it("updates, filters and persists all five editable states", async () => {
     const created = await createPoint();
 
-    for (const status of ["evaluating", "postponed", "rejected", "pending"]) {
+    for (const status of [
+      "pending",
+      "rejected",
+      "in_progress",
+      "completed",
+      "postponed",
+    ]) {
       const response = await app.inject({
         method: "PATCH",
         url: `/api/optimization-points/${created.id}`,
@@ -155,16 +161,31 @@ describe("optimization points HTTP API", () => {
       });
       expect(response.statusCode).toBe(200);
       expect(response.json<OptimizationPoint>().status).toBe(status);
+      expect(
+        (
+          await app.inject(`/api/optimization-points/${created.id}`)
+        ).json<OptimizationPoint>().status,
+      ).toBe(status);
+      const filtered = await app.inject(
+        `/api/optimization-points?status=${status}`,
+      );
+      expect(filtered.statusCode).toBe(200);
+      expect(
+        filtered.json<OptimizationPointSummary[]>().map((point) => point.id),
+      ).toEqual([created.id]);
     }
-
-    // 「已转正式需求」只能由转换产生
-    const manual = await app.inject({
-      method: "PATCH",
-      url: `/api/optimization-points/${created.id}`,
-      payload: { status: "converted" },
-    });
-    expect(manual.statusCode).toBe(400);
-    expect(manual.json().error.message).toContain("转为正式需求");
+    for (const status of ["evaluating", "converted", "unknown"]) {
+      const response = await app.inject({
+        method: "PATCH",
+        url: `/api/optimization-points/${created.id}`,
+        payload: { status },
+      });
+      expect(response.statusCode).toBe(400);
+      expect(
+        (await app.inject(`/api/optimization-points?status=${status}`))
+          .statusCode,
+      ).toBe(400);
+    }
   });
 
   it("converts through the existing requirement creation flow", async () => {
@@ -176,7 +197,7 @@ describe("optimization points HTTP API", () => {
     });
     expect(response.statusCode).toBe(200);
     const conversion = response.json<OptimizationPointConversion>();
-    expect(conversion.point.status).toBe("converted");
+    expect(conversion.point.status).toBe("in_progress");
     expect(conversion.point.requirement).toMatchObject({
       id: conversion.requirement.id,
       exists: true,
@@ -220,7 +241,7 @@ describe("optimization points HTTP API", () => {
     expect(reversed).toHaveLength(1);
     expect(reversed[0]).toMatchObject({
       id: created.id,
-      status: "converted",
+      status: "in_progress",
     });
 
     // 不允许重复转换
@@ -231,13 +252,34 @@ describe("optimization points HTTP API", () => {
     });
     expect(again.statusCode).toBe(409);
 
-    // 已转换且关联有效时不允许直接改状态
-    const statusChange = await app.inject({
-      method: "PATCH",
-      url: `/api/optimization-points/${created.id}`,
-      payload: { status: "postponed" },
-    });
-    expect(statusChange.statusCode).toBe(409);
+    // 状态独立于关联需求，任一状态都保留关联并阻止重复转换。
+    for (const status of [
+      "pending",
+      "rejected",
+      "in_progress",
+      "completed",
+      "postponed",
+    ]) {
+      const changed = await app.inject({
+        method: "PATCH",
+        url: `/api/optimization-points/${created.id}`,
+        payload: { status },
+      });
+      expect(changed.statusCode).toBe(200);
+      expect(changed.json<OptimizationPoint>()).toMatchObject({
+        status,
+        requirement: { id: conversion.requirement.id, exists: true },
+      });
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: `/api/optimization-points/${created.id}/convert`,
+            payload: {},
+          })
+        ).statusCode,
+      ).toBe(409);
+    }
   });
 
   it("keeps the association traceable after the requirement is removed", async () => {
@@ -250,6 +292,11 @@ describe("optimization points HTTP API", () => {
       })
     ).json<OptimizationPointConversion>();
 
+    await app.inject({
+      method: "PATCH",
+      url: `/api/optimization-points/${created.id}`,
+      payload: { status: "completed" },
+    });
     const removed = await app.inject({
       method: "DELETE",
       url: `/api/requirements/${conversion.requirement.id}`,
@@ -261,8 +308,9 @@ describe("optimization points HTTP API", () => {
       await app.inject(`/api/optimization-points/${created.id}`)
     ).json<OptimizationPoint>();
     expect(detail.requirement).toBeNull();
-    expect(detail.status).toBe("converted");
+    expect(detail.status).toBe("completed");
     expect(detail.description).toBe(created.description);
+    expect(detail.descriptionHtml).toBe(created.descriptionHtml);
 
     const second = await app.inject({
       method: "POST",
@@ -272,6 +320,7 @@ describe("optimization points HTTP API", () => {
     expect(second.statusCode).toBe(200);
     const reconverted = second.json<OptimizationPointConversion>();
     expect(reconverted.point.requirement?.exists).toBe(true);
+    expect(reconverted.point.status).toBe("in_progress");
     expect(reconverted.requirement.id).not.toBe(conversion.requirement.id);
   });
 

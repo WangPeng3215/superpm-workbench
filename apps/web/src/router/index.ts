@@ -78,7 +78,7 @@ export const router = createRouter({
     },
     {
       path: "/notifications",
-      component: () => import("../pages/PlannedPage.vue"),
+      component: () => import("../pages/NotificationsPage.vue"),
       meta: { title: "系统通知", module: "notifications" },
     },
     {

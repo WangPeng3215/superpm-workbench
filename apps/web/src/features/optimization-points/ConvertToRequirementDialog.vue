@@ -19,14 +19,15 @@ const emit = defineEmits<{
 const name = ref("");
 const error = ref("");
 
-// 每次打开都按优化点当前内容预填需求名称；正文整段继承，这里只做转换前确认
+// 首次自动打开、重新打开或切换优化点时预填；同一记录刷新不覆盖名称草稿
 watch(
-  () => props.modelValue,
-  (open) => {
+  [() => props.modelValue, () => props.point?.id],
+  ([open]) => {
     if (!open) return;
     name.value = props.point?.name ?? "";
     error.value = "";
   },
+  { immediate: true },
 );
 
 function close() {
@@ -56,7 +57,7 @@ function confirm() {
   >
     <div class="convert-body">
       <p class="convert-intro">
-        将按现有正式需求创建流程生成需求编号、需求文件夹与标准目录，并把优化点标记为「已转正式需求」。优化点内容会成为需求详情。
+        将按现有正式需求创建流程生成需求编号、需求文件夹与标准目录，并把优化点标记为「处理中」。优化点内容会成为需求详情。
       </p>
       <label class="field">
         <span class="field-label"

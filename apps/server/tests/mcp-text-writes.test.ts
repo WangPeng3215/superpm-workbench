@@ -38,6 +38,7 @@ import { NoteService } from "../src/services/notes.js";
 import { RequirementDirectoryResolver } from "../src/services/requirement-directory.js";
 import { RequirementProgressService } from "../src/services/requirement-progress.js";
 import { RequirementService } from "../src/services/requirements.js";
+import { UserPreferencesService } from "../src/services/user-preferences.js";
 
 interface AuditRow {
   id: number;
@@ -90,6 +91,7 @@ describe("MCP 低风险文本写入", () => {
       progress,
       meetings: new MeetingService(db),
       notes: new NoteService(db, new DailyTaskService(db)),
+      preferences: new UserPreferencesService(db),
       writes: new McpWriteService(db, { enabled: true }),
     });
   });

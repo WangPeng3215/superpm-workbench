@@ -21,6 +21,8 @@ import { ProjectTaskService } from "./project-tasks.js";
 import { ProjectWorklogService } from "./project-worklog.js";
 import { DeliveryService } from "./deliveries.js";
 import { ProjectDocumentService } from "./project-documents.js";
+import { UserPreferencesService } from "./user-preferences.js";
+import { NotificationService } from "./notifications.js";
 
 export interface ServiceContainerOptions {
   /** Deterministic business clock for integration tests; omitted in production. */
@@ -51,6 +53,8 @@ export interface ServiceContainer {
   onlineTools: OnlineToolService;
   meetings: MeetingService;
   optimizationPoints: OptimizationPointService;
+  preferences: UserPreferencesService;
+  notifications: NotificationService;
   close(): void;
 }
 
@@ -81,6 +85,7 @@ export function createServiceContainer(
   // 仓储层用原生连接：drizzle 生成语句并自带参数绑定，隔离条件在仓储内显式书写
   const requirements = new RequirementService(rawDb, directories, rawDb);
   const optimizationPoints = new OptimizationPointService(db, requirements);
+  const preferences = new UserPreferencesService(rawDb);
   const auth = new AuthService(rawDb);
   auth.ensureSeed();
   const issues = new IssueService(
@@ -150,6 +155,8 @@ export function createServiceContainer(
     onlineTools: new OnlineToolService(db),
     meetings: new MeetingService(db),
     optimizationPoints,
+    preferences,
+    notifications: new NotificationService(rawDb),
     close() {
       if (closed) return;
       closed = true;

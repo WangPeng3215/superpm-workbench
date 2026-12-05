@@ -20,6 +20,10 @@ import {
   PushpinOutlined,
 } from "@ant-design/icons-vue";
 import { authStore } from "../../stores/auth";
+import {
+  fetchNotificationUnreadCount,
+  notificationChangedEvent,
+} from "../../api/notifications";
 import ThemeSwitch from "../ThemeSwitch.vue";
 import { closeEditingSessions } from "../../features/editing/close-editing-sessions";
 import {
@@ -46,10 +50,40 @@ const tabsViewport = ref<HTMLElement>();
 const overflowTabs = ref(false);
 const canScrollLeft = ref(false);
 const canScrollRight = ref(false);
+const unreadNotificationCount = ref(0);
 let resizeObserver: ResizeObserver | undefined;
+let notificationRefreshTimer: number | undefined;
 const avatarChar = computed(
   () => (authStore.user?.displayName ?? "未").trim().charAt(0) || "未",
 );
+
+async function refreshNotificationCount() {
+  const userId = authStore.user?.id;
+  if (!userId) {
+    unreadNotificationCount.value = 0;
+    return;
+  }
+  try {
+    const result = await fetchNotificationUnreadCount();
+    if (authStore.user?.id === userId)
+      unreadNotificationCount.value = result.unreadCount;
+  } catch {
+    // 保留同一账号上次成功读取的计数，避免短暂断线时闪烁归零。
+  }
+}
+
+watch(
+  () => authStore.user?.id,
+  () => {
+    unreadNotificationCount.value = 0;
+    void refreshNotificationCount();
+  },
+  { immediate: true },
+);
+
+function refreshNotificationCountOnFocus() {
+  void refreshNotificationCount();
+}
 
 function pushTab(tab: WorkTab) {
   if (route.path !== tab.path) void router.push(tab.path);
@@ -158,11 +192,26 @@ onMounted(() => {
   resizeObserver = new ResizeObserver(updateScrollState);
   if (tabsViewport.value) resizeObserver.observe(tabsViewport.value);
   window.addEventListener("resize", updateScrollState);
+  window.addEventListener("focus", refreshNotificationCountOnFocus);
+  window.addEventListener(
+    notificationChangedEvent,
+    refreshNotificationCountOnFocus,
+  );
+  notificationRefreshTimer = window.setInterval(
+    refreshNotificationCountOnFocus,
+    60_000,
+  );
   updateScrollState();
 });
 onBeforeUnmount(() => {
   resizeObserver?.disconnect();
   window.removeEventListener("resize", updateScrollState);
+  window.removeEventListener("focus", refreshNotificationCountOnFocus);
+  window.removeEventListener(
+    notificationChangedEvent,
+    refreshNotificationCountOnFocus,
+  );
+  if (notificationRefreshTimer) window.clearInterval(notificationRefreshTimer);
 });
 </script>
 
@@ -275,10 +324,20 @@ onBeforeUnmount(() => {
       <RouterLink
         to="/notifications"
         class="topbar-icon-button"
-        aria-label="系统通知"
+        :aria-label="
+          unreadNotificationCount > 0
+            ? '系统通知，' + unreadNotificationCount + ' 条未读'
+            : '系统通知'
+        "
         title="系统通知"
       >
-        <el-icon aria-hidden="true"><BellOutlined /></el-icon>
+        <el-badge
+          :value="unreadNotificationCount"
+          :hidden="unreadNotificationCount === 0"
+          :max="99"
+        >
+          <el-icon aria-hidden="true"><BellOutlined /></el-icon>
+        </el-badge>
       </RouterLink>
       <ThemeSwitch />
       <el-dropdown

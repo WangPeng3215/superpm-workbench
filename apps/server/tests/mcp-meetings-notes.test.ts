@@ -32,6 +32,7 @@ import { NoteService } from "../src/services/notes.js";
 import { RequirementDirectoryResolver } from "../src/services/requirement-directory.js";
 import { RequirementProgressService } from "../src/services/requirement-progress.js";
 import { RequirementService } from "../src/services/requirements.js";
+import { UserPreferencesService } from "../src/services/user-preferences.js";
 
 const fixedNow = new Date("2026-10-26T08:00:00.000Z");
 const richHtml =
@@ -91,6 +92,7 @@ describe("MCP 会议与便签能力", () => {
       progress,
       meetings,
       notes,
+      preferences: new UserPreferencesService(db),
       writes: new McpWriteService(db, {
         enabled: true,
         now: () => fixedNow,
@@ -242,9 +244,9 @@ describe("MCP 会议与便签能力", () => {
     return { pinned, memo, archived, longContent };
   };
 
-  it("客户端发现 32 个工具，会议/便签删除标记为破坏性操作", async () => {
+  it("客户端发现 35 个工具，会议/便签删除标记为破坏性操作", async () => {
     const listed = await client.listTools();
-    expect(listed.tools).toHaveLength(32);
+    expect(listed.tools).toHaveLength(35);
     const names = listed.tools.map((tool) => tool.name);
     for (const name of [
       "meeting.list",
@@ -261,6 +263,9 @@ describe("MCP 会议与便签能力", () => {
       "note.archive",
       "note.delete",
       "note.convertToTask",
+      "requirement.create",
+      "userPreferences.get",
+      "userPreferences.update",
     ])
       expect(names).toContain(name);
     expect(

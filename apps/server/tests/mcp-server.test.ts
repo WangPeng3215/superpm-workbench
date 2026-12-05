@@ -57,6 +57,7 @@ function containerGateway(
     progress: container.progress,
     meetings: container.meetings,
     notes: container.notes,
+    preferences: container.preferences,
     writes: new McpWriteService(container.db, { enabled }),
   });
 }
@@ -118,11 +119,11 @@ afterEach(() => {
 });
 
 describe("MCP server（M2 只读）", () => {
-  it("注册 system.info 与 15 个只读业务工具，全部标注 readOnlyHint", async () => {
+  it("注册 system.info 与 16 个只读业务工具，全部标注 readOnlyHint", async () => {
     const { client, close } = await connectedServer();
     try {
       const listed = await client.listTools();
-      expect(listed.tools).toHaveLength(16);
+      expect(listed.tools).toHaveLength(17);
       const names = listed.tools.map((tool) => tool.name).sort();
       expect(names).toEqual(
         [
@@ -203,7 +204,7 @@ describe("MCP server（M2 只读）", () => {
     });
     try {
       const listed = await client.listTools();
-      expect(listed.tools).toHaveLength(32);
+      expect(listed.tools).toHaveLength(35);
       expect(
         listed.tools.find((tool) => tool.name === "issue.comment")?.annotations,
       ).toMatchObject({ readOnlyHint: false });
@@ -354,7 +355,7 @@ describe("MCP server（M2 只读）", () => {
     try {
       await client.connect(transport);
       const listed = await client.listTools();
-      expect(listed.tools).toHaveLength(16);
+      expect(listed.tools).toHaveLength(17);
       const result = await client.callTool({
         name: "system.info",
         arguments: {},

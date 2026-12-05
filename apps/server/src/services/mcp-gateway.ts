@@ -47,6 +47,8 @@ import {
   type McpNoteUpdateInput,
   type McpNoteWriteData,
   type McpReadResult,
+  type McpRequirementCreateInput,
+  type McpRequirementCreateData,
   type McpRequirementGetInput,
   type McpRequirementListInput,
   type McpRequirementMemoryGetInput,
@@ -56,6 +58,7 @@ import {
   type McpToolKind,
   type McpToolName,
   type McpWritePrepareData,
+  type McpUserPreferencesUpdateInput,
   type Requirement,
 } from "@superpm/shared";
 import { DomainError, RequirementService } from "./requirements.js";
@@ -66,6 +69,7 @@ import { NoteService } from "./notes.js";
 import { RequirementProgressService } from "./requirement-progress.js";
 import { McpWriteService, type McpWriteTarget } from "./mcp-writes.js";
 import { runAsUntrustedTool } from "./access-context.js";
+import type { UserPreferencesService } from "./user-preferences.js";
 
 /**
  * MCP 服务网关（M3：受控写入）：契约层的唯一执行入口。
@@ -88,6 +92,7 @@ export interface McpGatewayDeps {
   progress: RequirementProgressService;
   meetings: MeetingService;
   notes: NoteService;
+  preferences: UserPreferencesService;
   writes: McpWriteService;
 }
 
@@ -125,6 +130,7 @@ export interface McpGateway {
 interface McpToolInputs {
   "requirement.list": McpRequirementListInput;
   "requirement.get": McpRequirementGetInput;
+  "userPreferences.get": Record<string, never>;
   "requirement.memory.get": McpRequirementMemoryGetInput;
   "requirement.progress.get": McpRequirementProgressGetInput;
   "issue.list": McpIssueListInput;
@@ -139,6 +145,7 @@ interface McpToolInputs {
   "note.get": McpNoteGetInput;
   "note.search": McpNoteSearchInput;
   "issue.update": McpIssueUpdateInput;
+  "requirement.create": McpRequirementCreateInput;
   "issue.comment": McpIssueCommentInput;
   "issue.linkAsset": McpIssueLinkAssetInput;
   "issue.unlinkAsset": McpIssueUnlinkAssetInput;
@@ -153,6 +160,7 @@ interface McpToolInputs {
   "requirement.memory.update": McpRequirementMemoryUpdateInput;
   "artifact.createText": McpArtifactCreateTextInput;
   "artifact.updateText": McpArtifactUpdateTextInput;
+  "userPreferences.update": McpUserPreferencesUpdateInput;
 }
 
 const ISSUE_PREVIEW_CHARS = 200;
@@ -243,6 +251,14 @@ function payloadTarget(
       );
     case "meeting.create":
       return { requirementId: null, targetType: "meeting", targetId: "new" };
+    case "requirement.create":
+      return { requirementId: null, targetType: "requirement", targetId: "new" };
+    case "userPreferences.update":
+      return {
+        requirementId: null,
+        targetType: "user_preferences",
+        targetId: "installation",
+      };
     case "meeting.update":
     case "meeting.delete":
       return {
@@ -309,6 +325,14 @@ function writeSummary(
       return `取消问题 #${issueId} 与产出物 #${Number(payload.assetId)} 的关联`;
     case "meeting.create":
       return `创建会议记录（${String(payload.type)}）`;
+    case "requirement.create":
+      return `创建独立正式需求${JSON.stringify(String(payload.name))}（${String(payload.type)}，${String(payload.priority)}）`;
+    case "userPreferences.update": {
+      const fields = Object.keys(payload).filter(
+        (key) => key !== "confirmationToken" && key !== "idempotencyKey",
+      );
+      return `更新安装实例偏好（${fields.join("、")}）`;
+    }
     case "meeting.update": {
       const fields = [
         "title",
@@ -407,6 +431,7 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
         truncatedFields,
       };
     },
+    "userPreferences.get": () => deps.preferences.get(),
     "requirement.memory.get": (input) =>
       deps.artifacts.readMemory(input.requirementId, input.maxChars),
     "requirement.progress.get": (input) => {
@@ -547,6 +572,30 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
               )
             : null,
       } satisfies McpIssueWriteData;
+    },
+    "requirement.create": (input, options) => {
+      const { confirmationToken, idempotencyKey, ...payload } = input;
+      const target = payloadTarget("requirement.create", payload);
+      const created = writes.execute(
+        {
+          tool: "requirement.create",
+          payload,
+          idempotencyKey,
+          confirmationToken,
+          target,
+          actorName: actorFor(options).actorName,
+          summary: writeSummary("requirement.create", payload),
+        },
+        () => {
+          const result = deps.requirements.createWithWorkspace(payload);
+          target.targetId = String(result.requirement.id);
+          return result;
+        },
+      );
+      return {
+        requirement: toRequirementSummary(created.requirement as Requirement),
+        workspaceReady: created.workspaceReady,
+      } satisfies McpRequirementCreateData;
     },
     "issue.comment": (input, options) => {
       const { confirmationToken, idempotencyKey, ...payload } = input;
@@ -776,6 +825,21 @@ export function buildMcpTools(deps: McpGatewayDeps): McpGateway {
         () => deps.notes.convert(noteId),
       );
       return result satisfies McpNoteConvertData;
+    },
+    "userPreferences.update": (input, options) => {
+      const { confirmationToken, idempotencyKey, ...payload } = input;
+      return writes.execute(
+        {
+          tool: "userPreferences.update",
+          payload,
+          idempotencyKey,
+          confirmationToken,
+          target: payloadTarget("userPreferences.update", payload),
+          actorName: actorFor(options).actorName,
+          summary: writeSummary("userPreferences.update", payload),
+        },
+        () => deps.preferences.update(payload),
+      );
     },
     "requirement.memory.update": (input, options) => {
       const { idempotencyKey, ...payload } = input;

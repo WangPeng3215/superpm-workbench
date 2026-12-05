@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 import type { SystemInfo } from "@superpm/shared";
 import { errorMessage, request } from "../api/client";
 import StoragePanel from "../features/settings/StoragePanel.vue";
 import UpdatePanel from "../features/settings/UpdatePanel.vue";
 import { dataRootRevision } from "../stores/data-root";
+const route = useRoute();
 const info = ref<SystemInfo>();
 const loading = ref(false);
 const error = ref("");
-const activeSection = ref<"storage" | "updates" | "modules">("storage");
+const activeSection = ref<"storage" | "updates" | "modules">(
+  route.query.section === "updates" ? "updates" : "storage",
+);
 const sections = [
   { key: "storage", label: "本地存储" },
   { key: "updates", label: "版本与更新" },
@@ -27,6 +31,12 @@ async function load() {
 }
 onMounted(load);
 watch(dataRootRevision, () => void load());
+watch(
+  () => route.query.section,
+  (section) => {
+    if (section === "updates") activeSection.value = "updates";
+  },
+);
 </script>
 <template>
   <div class="settings-actions">
@@ -76,8 +86,7 @@ watch(dataRootRevision, () => void load());
           :key="module.key"
           class="module-row"
         >
-          <span>{{ module.name }}</span
-          ><el-tag
+          <span>{{ module.name }}</span><el-tag
             :type="module.status === 'available' ? 'success' : 'info'"
             effect="plain"
             >{{ module.status === "available" ? "已接入" : "规划中" }}</el-tag

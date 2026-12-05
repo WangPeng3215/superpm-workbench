@@ -31,6 +31,7 @@ import { registerProjectTaskRequirementRoutes } from "./routes/project-task-requ
 import { registerProjectWorklogRoutes } from "./routes/project-worklog.js";
 import { registerDeliveryRoutes } from "./routes/deliveries.js";
 import { registerProjectDocumentRoutes } from "./routes/project-documents.js";
+import { registerNotificationRoutes } from "./routes/notifications.js";
 import {
   createServiceContainer,
   type ServiceContainerOptions,
@@ -39,6 +40,7 @@ import {
   createUpdateService,
   type UpdateServiceOptions,
 } from "./services/updates.js";
+import { startUpdateNotificationPoller } from "./services/update-notification-poller.js";
 import {
   createDataRootService,
   HomeMoveError,
@@ -137,6 +139,7 @@ export async function createApp(
     onlineTools,
     meetings,
     optimizationPoints,
+    notifications,
   } = container;
   const paths = { databasePath, workspacePath };
   const updates = createUpdateService({
@@ -149,6 +152,17 @@ export async function createApp(
     manifestUrl: process.env.SUPERPM_UPDATE_MANIFEST_URL,
     ...options.update,
   });
+  const checkAndRecordUpdate = async () => {
+    const result = await updates.check();
+    if (result.available)
+      notifications.recordUpdate({
+        channel: "stable",
+        version: result.latestVersion,
+        releasedAt: result.releasedAt,
+        notes: result.notes,
+      });
+    return result;
+  };
   const dataRootResolution = resolveAppDataRoot();
   const dataRoot = createDataRootService({
     home: dataRootResolution.home,
@@ -188,6 +202,13 @@ export async function createApp(
   }, 15_000);
   dailyTimer.unref();
   app.addHook("onClose", async () => clearInterval(dailyTimer));
+  const updateNotificationPoller = isPackagedInstall
+    ? startUpdateNotificationPoller(checkAndRecordUpdate, (error) =>
+        app.log.error(error, "自动检查更新失败"),
+      )
+    : undefined;
+  if (updateNotificationPoller)
+    app.addHook("onClose", async () => updateNotificationPoller.stop());
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof ZodError) {
       return reply.status(400).send({
@@ -382,7 +403,7 @@ export async function createApp(
     dataRoot.cleanup(homeCleanupRequestSchema.parse(request.body)),
   );
   app.get("/api/update/status", async () => updates.status());
-  app.post("/api/update/check", async () => updates.check());
+  app.post("/api/update/check", async () => checkAndRecordUpdate());
   app.post("/api/update/install", async (request, reply) => {
     const body = updateInstallRequestSchema.parse(request.body);
     return reply.status(202).send(updates.startInstall(body));
@@ -460,6 +481,7 @@ export async function createApp(
   registerProjectWorklogRoutes(app, container.projectWorklog);
   registerDeliveryRoutes(app, container.deliveries);
   registerProjectDocumentRoutes(app, container.projectDocuments);
+  registerNotificationRoutes(app, notifications);
   app.post("/api/requirements", async (request, reply) => {
     // 建需与目录初始化走同一入口（优化点转换也调用它），
     // 初始化失败不阻断建需：状态落库为 failed 并记录阶段，前端可见并可重试。
