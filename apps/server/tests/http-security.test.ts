@@ -64,5 +64,14 @@ describe("HTTP 敏感端点鉴权", () => {
       databasePath: join(directory, "test.sqlite"),
       workspacePath: join(directory, "workspace"),
     });
+    expect(
+      system
+        .json()
+        .modules.filter(
+          (module: { key: string }) => module.key === "notifications",
+        ),
+    ).toEqual([
+      { key: "notifications", name: "系统通知", status: "available" },
+    ]);
   });
 });

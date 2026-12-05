@@ -2,6 +2,22 @@
 
 面向使用发布包部署的 Windows x64 环境。开发环境运行方式见根目录 `README.md`。
 
+## 1.4.0 升级入口
+
+当前应用为 **1.4.0，数据库 schema 29，更新器 1.1.4**。本版新增 AI 需求工作流路由、MCP 独立需求创建与跨 Harness 偏好、优化点五种处理状态和账号独立已读的版本通知，并保留 1.3.1 的 Windows 静默自启。详见 [1.4.0 发布说明](releases/1.4.0.md)。
+
+**1.3.x 安装必须先取得更新器 1.1.4。** 本次清单要求 `minUpdaterVersion: "1.1.4"`；原 1.3.0/1.3.1 安装内的 1.1.3 更新器不能直接安装。可选择完整包更新程序，或使用 1.4.0 更新器修复包后通过命令行执行增量更新，详细步骤见下文“1.3.x → 1.4.0”。增量包只替换 `app/`，不会同步安装目录的 `bin/` 或 `install.json` 中的更新器版本。
+
+以下 1.3.1 与其他历史版本章节说明当时的升级条件；升级至当前版本以 1.4.0 的门槛与步骤为准。
+
+## 1.3.1 静默自启与在线升级
+
+`1.3.1` 基于原 v1.3.0 SQLite 本地部署版，schema 保持 27，沿用更新器 1.1.3。正式发布为 GitHub Latest 后，v1.3.0 设备直接在「系统设置 → 版本与更新」检查并安装，无须修改更新源或重新安装。
+
+首次双击 `Enable-Autostart.cmd`，当前用户登录 Windows 后即自动在后台启动后端，不显示控制台、不自动打开浏览器。以后直接打开原本的本机网页地址即可。关闭自启使用 `Disable-Autostart.cmd`，停止当前服务仍用 `Stop.cmd`。首次设置入口会显示一次设置结果，日后的登录自启全程无窗口。
+
+增量更新只替换 `app/`，因此旧安装更新后在 `app/autostart/` 内运行同名的启用/关闭入口。自启登记只作用于当前 Windows 用户，不需要管理员权限；安装目录改动前先关闭原登记，到新目录重新启用。日志、离线升级与适用范围见 [1.3.1 说明](releases/1.3.1.md)。
+
 **1.3.0 升级要求：更新器至少为 1.1.3。** 旧安装的 1.1.2 及更早更新器会被清单阻止，不能直接执行此次数据库迁移。请先按下文“1.2.0 → 1.3.0”使用完整包更新程序，或使用本版本的更新器修复包后通过命令行更新。
 
 ## 1. 安装包结构
@@ -9,6 +25,8 @@
 ```text
 superpm-workbench-<version>-win-x64/
   SuperPM.cmd              启动入口
+  Enable-Autostart.cmd      首次启用当前用户登录自启
+  Disable-Autostart.cmd     关闭登录自启
   Stop.cmd                 停止入口（调用 Stop.ps1）
   Stop.ps1                 停止脚本
   Update.cmd               更新入口
@@ -18,7 +36,8 @@ superpm-workbench-<version>-win-x64/
   runtime/node.exe         自带 Node 22 运行时
   runtime/LICENSE          Node 许可证
   app/                     可替换程序目录（不保存用户数据）
-  install.json             安装版本、schema 与更新器版本（当前应用 1.3.0，更新器 1.1.3）
+  app/autostart/            静默启动器与启用/关闭入口（增量包同样包含）
+  install.json             安装版本、schema 与更新器版本（当前应用 1.4.0，schema 29，更新器 1.1.4）
   README.txt
 ```
 
@@ -28,7 +47,7 @@ superpm-workbench-<version>-win-x64/
 
 旧更新器只检查登记中的 PID 是否存在。Windows 复用已退出 MCP 的 PID 后，历史登记可能被误报为仍在运行；旧版强制结束命令也没有保留系统错误诊断。
 
-修复后的 HTTP 服务与独立更新器使用同一套核验规则：心跳过期时核对进程创建时间、Node 程序与 MCP 启动入口，排除已确认失效的身份；真实 MCP 即使心跳过期仍阻断更新。强制结束前再次核验，无法核验时停止操作，Windows 拒绝结束时保留错误原因。
+修复后的 HTTP 服务与独立更新器使用同一套核验规则：心跳过期时核对进程创建时间、Node 程序与 MCP 启动入口，排除已确认失效的身份。1.1.4 更新器还会安全清理已确认失效且心跳超过一小时的历史登记，保留并发写入的新心跳；真实 MCP 即使心跳过期仍阻断更新。强制结束前再次核验，无法核验时停止操作，Windows 拒绝结束时保留错误原因。
 
 **增量更新不会替换 `bin/updater.mjs`。** 已被旧更新器阻断的安装需先手工替换独立更新器，或使用包含修复的完整安装包。手工修复步骤：
 
@@ -368,6 +387,32 @@ Update.cmd --manifest https://github.com/WangPeng3215/superpm-workbench/releases
 
 更新器按进程环境 > 数据根 `.env` > 原 app `.env` 的优先级沿用实际数据库与工作区，保留相对／绝对设置形式。回滚前验证备份，缺少或损坏时报告 `rollback-failed` 并阻止旧程序自动启动；此时保留日志、备份和失败目录，按手动恢复流程处理。
 
+### 1.3.x → 1.4.0
+
+1.4.0 将数据库从 schema 27 升至 29：`0028_optimization_point_statuses.sql` 把历史“评估中”和“已转正式需求”映射为“处理中”，保留优化点内容与需求关联；五种处理状态为待评估/不采纳/处理中/已完成/暂缓，关联需求后仍可人工调整。`0029_update_notifications.sql` 新增共享版本通知及按账号保存的已读状态。启动时执行尚未应用的迁移。
+
+**更新器须至少为 1.1.4。** 1.3.0/1.3.1 完整包内的 1.1.3 更新器会被新清单阻止，应用内检查仍可查看版本，但不能直接开始安装。普通增量包只替换 `app/`；按以下两种路线之一升级。
+
+推荐使用完整包同步程序与安装元数据：
+
+1. 保存未保存内容，在所有 AI 客户端中断开 superPM MCP，运行原安装的 `Stop.cmd`，确认没有更新任务。运行 `SuperPM.cmd --home` 记录实际数据根，备份旧程序、实际数据根和配置指针；若数据根包含个人原型，先单独备份原型目录。
+2. 解压 `superpm-workbench-1.4.0-win-x64.zip`，仅更新原安装目录中的程序文件，完整包会同步更新器与 `install.json`。保留原 `SUPERPM_HOME`、配置指针、数据根及 `.env`；不得用包内或其他安装的数据覆盖 `data/`、`workspace/`、个人原型或现有用户数据，也不要在此次升级中迁移数据根。若改用新程序目录，更新 MCP 启动路径，并先关闭旧目录的自启登记，在新目录重新启用。
+3. 运行 `SuperPM.cmd`，等待迁移完成；登录后核对原需求、文档、优化点和通知入口，并在“版本与更新”确认应用 1.4.0、更新器 1.1.4。需要静默自启时使用 `Enable-Autostart.cmd`，最后重连 MCP。不要用旧程序打开已迁移至 schema 29 的数据库。
+
+也可保留原安装目录，修复更新器后通过命令行增量升级：
+
+1. 完成上面的保存、停机和备份，下载 `superpm-mcp-updater-repair-1.4.0.zip`。
+2. 备份原 `bin/updater.mjs`，将修复包内已打包的 `updater.mjs` 复制到该位置；不要复制仓库源码代替，不要改动用户数据。
+3. 在安装目录执行固定版本清单：
+
+```powershell
+Update.cmd --manifest https://github.com/WangPeng3215/superpm-workbench/releases/download/v1.4.0/update-manifest.json
+```
+
+只有明确允许结束经过身份核验的残余 MCP 时才加 `--force`。更新器会备份、迁移、重启并检查健康状态；失败时查看实际数据根的 `logs/update.log` 与 `updates/last-update.json`。升级后自启入口仍在 `app/autostart/`，已有自启登记继续指向同一安装位置。
+
+**手工替换更新器以及随后的增量更新都不会刷新 `install.json` 中的更新器版本。** 命令行按实际更新器 1.1.4 校验，应用内可能仍按旧元数据提示版本不足；后续可继续通过命令行更新，需要同步安装元数据时使用完整包。Skill 包须另行下载同版本 `superpm-skill-1.4.0.zip` 并替换到客户端的 skills 目录，程序更新不会自动替换 Skill。
+
 常用参数：
 
 | 参数                    | 作用                                  |
@@ -443,12 +488,14 @@ release/superpm-workbench-<version>-update-win-x64.zip
 release/superpm-mcp-updater-repair-<version>.zip
 release/superpm-skill-<version>.zip
 release/update-manifest.json
+release/update-manifest.offline.json
+release/SHA256SUMS.txt
 ```
 
 离线或本地发布可手动执行：
 
 ```powershell
-node scripts/release/build-release.mjs --version 1.3.0 --out release/1.3.0 --notes-file docs/releases/1.3.0.md
+node scripts/release/build-release.mjs --version 1.4.0 --out release/1.4.0 --notes-file docs/releases/1.4.0.md
 ```
 
 冒烟测试会解压完整包、使用自带运行时启动服务、检查健康状态与运行时状态、运行 MCP、验证更新锁拒绝、创建并校验备份、通过安装包内 `Stop.cmd` 停止服务并确认 `server.json` 清理。任一环节失败时构建失败，产物不应发布。
@@ -459,9 +506,9 @@ node scripts/release/build-release.mjs --version 1.3.0 --out release/1.3.0 --not
 
 ```powershell
 node scripts/release/rehearse-update.mjs `
-  --from release/1.2.0/superpm-workbench-1.2.0-win-x64.zip `
-  --manifest release/1.3.0/update-manifest.json `
-  --updater-repair release/1.3.0/superpm-mcp-updater-repair-1.3.0.zip
+  --from release/1.3.1/superpm-workbench-1.3.1-win-x64.zip `
+  --manifest release/1.4.0/update-manifest.json `
+  --updater-repair release/1.4.0/superpm-mcp-updater-repair-1.4.0.zip
 ```
 
 默认覆盖 `happy,digest,download,verify,backup,swap,migrate,health`。每个场景都会验证业务数据与工作区文件在升级或回滚后保持完整，失败场景还要求旧版本自动恢复运行、更新锁释放。脚本同时校验 `updates/update-progress.json` 与 `/api/update/status` 的阶段进度；如果源安装包自带的更新器不支持进度文件，则跳过进度断言，只验证兼容升级、`last-update.json` 与回滚结果。

@@ -1,7 +1,15 @@
 #!/usr/bin/env node
 // 稳定启动器：安装目录布局变化时保持入口不变，只替换 app/。
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -84,6 +92,7 @@ if (!appManifest || typeof appManifest.version !== "string") {
 }
 
 const args = process.argv.slice(2);
+const background = args.includes("--background");
 if (args.includes("--version") || args.includes("-v")) {
   console.log(appManifest.version);
   process.exit(0);
@@ -144,12 +153,23 @@ if (!existsSync(runtimeNode))
 console.log(
   `[superpm] 启动 v${appManifest.version}，安装目录 ${installRoot}，数据根 ${home}`,
 );
+let logFd;
+if (background) {
+  const logs = join(home, "logs");
+  mkdirSync(logs, { recursive: true });
+  logFd = openSync(
+    join(logs, `startup-${new Date().toISOString().slice(0, 10)}.log`),
+    "a",
+  );
+}
 const child = spawn(node, [serverEntry], {
   cwd: appRoot,
   env: process.env,
-  stdio: "inherit",
-  windowsHide: false,
+  stdio: background ? ["ignore", logFd, logFd] : "inherit",
+  detached: background,
+  windowsHide: true,
 });
+if (logFd !== undefined) closeSync(logFd);
 
 let stopping = false;
 function stop(signal) {
@@ -171,5 +191,37 @@ child.on("error", (error) => {
 });
 child.on("exit", (code, signal) => {
   if (signal) console.error(`[superpm] 服务被信号 ${signal} 终止。`);
-  process.exit(code ?? 1);
+  process.exit(background ? code || 1 : (code ?? 1));
 });
+
+if (background) {
+  const deadline = Date.now() + 60000;
+  // The server applies .env after launch, so read its registered port instead of assuming 3001.
+  while (Date.now() < deadline) {
+    const state = readJson(join(home, "runtime", "server.json"));
+    if (state?.pid === child.pid && typeof state.port === "number") {
+      try {
+        const response = await fetch(
+          `http://127.0.0.1:${state.port}/api/health`,
+          { signal: AbortSignal.timeout(1000) },
+        );
+        if (response.ok) {
+          const health = await response.json();
+          if (health.status === "ok" && health.pid === child.pid) {
+            child.unref();
+            console.log(
+              `[superpm] 后台服务已就绪：http://127.0.0.1:${state.port}`,
+            );
+            process.exit(0);
+          }
+        }
+      } catch {
+        /* Server may still be starting. */
+      }
+    }
+    await new Promise((done) => setTimeout(done, 250));
+  }
+  console.error(`[superpm] 后台启动等待超时，请查看 ${join(home, "logs")}。`);
+  child.unref();
+  process.exit(1);
+}

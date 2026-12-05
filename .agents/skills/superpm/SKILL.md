@@ -5,7 +5,7 @@ description: superPM Workbench 使用入口。用于了解 superPM 的产品能�
 
 # superPM Workbench 使用入口
 
-本 Skill 面向已部署的 Release 安装版，只覆盖三件事：superPM 能做什么、MCP 能做什么、如何启动服务。
+本 Skill 面向已部署的 Release 安装版，覆盖 superPM 能力、MCP 工具、需求工作流路由与服务启停。本版为 1.4.0，数据库 schema 29，更新器 1.1.4。
 
 ## 何时使用
 
@@ -23,37 +23,38 @@ description: superPM Workbench 使用入口。用于了解 superPM 的产品能�
 - 问题跟踪：问题、活动记录与文件关联。
 - 每日任务：按日计划与拖拽排序、关联需求、计划时段、状态筛选、月度日历；单活动计时、自动结束、工时校正与每日工作总结。
 - 会议记录：按类型与标题检索，关联多个需求；正文支持文本颜色、高亮与可跳转的需求引用。
-- 优化点管理：轻量记录主动发现的优化机会（名称、所属模块、优化点内容、备注），内容用富文本编辑器记录，问题与优化思路写在同一份正文里；名称搜索与状态筛选；状态为待评估/评估中/暂缓/不采纳/已转正式需求；评估通过后可在详情页头或列表操作列转为正式需求，复用建需流程生成编号与需求目录、正文整段作为需求详情，并在需求详情反查来源。
+- 优化点管理：轻量记录主动发现的优化机会（名称、所属模块、优化点内容、备注），内容用富文本编辑器记录，问题与优化思路写在同一份正文里；支持名称搜索与状态筛选，待评估/不采纳/处理中/已完成/暂缓五种状态均可人工调整，关联正式需求后仍可编辑。转为正式需求会复用建需流程生成编号与需求目录、正文整段作为需求详情，并将优化点设为处理中；需求详情可反查来源。
+- 系统通知：打包安装版在启动时及每六小时检查稳定版更新，顶栏铃铛和通知页展示版本提醒；通知由实例共享，已读状态按账号保存，安装由用户主动确认。
 - 便签：卡片内编辑与自动保存，搜索、置顶、筛选、归档、删除，可转为每日任务。
 - 工具箱：维护常用工具的名称、地址、图标与分类；全局悬浮入口可拖动，快捷弹窗按收藏搜索并打开。
 - 富文本：需求描述、需求文档与会议正文共用 Tiptap 编辑器，支持颜色、高亮、需求引用、表格与文本对齐/缩进。
 - 本地数据：SQLite 数据库与 `workspace/` 文件目录，数据根可配置；更新在应用内完成，升级前自动备份，失败可回滚。
 
-MCP 默认提供 16 个只读工具；显式开启写入后，额外提供 14 个受确认写入和 3 个低风险自动写入。能力包括需求查询、独立需求创建、安装实例级偏好读写、问题、文档、会议与便签。
+MCP 默认提供 17 个工具（`system.info` + 16 个业务只读工具）；显式开启写入后共 35 个，增加 14 个受确认写入、3 个低风险自动写入与 `write.prepare`。能力包括需求查询、独立需求创建、安装实例级偏好读写、问题、文档、会议与便签。
 
 ## 用户工作流路由
 
 调用本 Skill 时，先判断用户要做的事，再按下表选择已安装的 Skill 或已连接的 MCP；superPM 提供路由说明，不负责安装这些外部 Skill/MCP。
 
-| 场景 | 默认选择 |
-| --- | --- |
-| 需求分析 | `Grill-Me` |
-| 无参考图的原型 UI 设计 | `ui-ux-pro-max` |
-| 有参考图的页面复刻 | `taste-skill` |
-| PRD 编写 | `write-a-prd` |
-| 思维导图 | XMind 远程 MCP |
-| 流程图 | draw.io 远程 MCP |
+| 场景                   | 默认选择         |
+| ---------------------- | ---------------- |
+| 需求分析               | `Grill-Me`       |
+| 无参考图的原型 UI 设计 | `ui-ux-pro-max`  |
+| 有参考图的页面复刻     | `taste-skill`    |
+| PRD 编写               | `write-a-prd`    |
+| 思维导图               | XMind 远程 MCP   |
+| 流程图                 | draw.io 远程 MCP |
 
 ### 外部 Skill 与远程 MCP 地址
 
-| 能力 | 来源 / 连接地址 |
-| --- | --- |
-| Grill-Me 需求分析 Skill | [GitHub](https://github.com/mattpocock/skills/tree/main/skills/productivity/grill-me)（安装时同时启用其依赖 `grilling`） |
-| ui-ux-pro-max 原型设计 Skill | [GitHub](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) |
-| taste-skill 页面复刻 Skill | [GitHub](https://github.com/Leonxlnx/taste-skill) |
-| write-a-prd PRD Skill | [GitHub](https://github.com/mattpocock/skills)（安装时指定 `write-a-prd`） |
-| XMind 远程 MCP | 服务地址：[MCP](https://app.xmind.com/api/mcp)；[官方接入文档](https://xmind.com/zh-hans/user-guide/xmind-mcp) |
-| draw.io 远程 MCP | 服务地址：[MCP](https://mcp.draw.io/mcp)；[项目](https://github.com/jgraph/drawio-mcp) |
+| 能力                         | 来源 / 连接地址                                                                                                          |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Grill-Me 需求分析 Skill      | [GitHub](https://github.com/mattpocock/skills/tree/main/skills/productivity/grill-me)（安装时同时启用其依赖 `grilling`） |
+| ui-ux-pro-max 原型设计 Skill | [GitHub](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill)                                                        |
+| taste-skill 页面复刻 Skill   | [GitHub](https://github.com/Leonxlnx/taste-skill)                                                                        |
+| write-a-prd PRD Skill        | [GitHub](https://github.com/mattpocock/skills)（安装时指定 `write-a-prd`）                                               |
+| XMind 远程 MCP               | 服务地址：[MCP](https://app.xmind.com/api/mcp)；[官方接入文档](https://xmind.com/zh-hans/user-guide/xmind-mcp)           |
+| draw.io 远程 MCP             | 服务地址：[MCP](https://mcp.draw.io/mcp)；[项目](https://github.com/jgraph/drawio-mcp)                                   |
 
 MCP 优先使用远程服务；非必要不在本地安装 MCP 服务端。使用前由当前 Harness 检查所需 Skill 是否已安装、MCP 是否已连接，并如实告知用户。首次使用默认 Skill 时，询问用户是否采用默认项或改用其他项；用户可指定任何已安装的替代 Skill 或已连接的绘图工具。依赖缺失时说明缺少的能力，给出上表地址，并询问用户是否由 Harness 安装/连接或改用替代项；没有登记的地址时明确说明暂未收录，不能猜测链接。superPM 只提供地址与接入说明，不自行安装外部依赖。
 

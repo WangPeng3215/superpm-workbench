@@ -376,6 +376,7 @@ export async function createApp(
         },
         { key: "online-tools", name: "工具箱", status: "available" },
         { key: "updates", name: "版本与更新", status: "available" },
+        { key: "notifications", name: "系统通知", status: "available" },
         ...Object.entries(roadmap)
           .filter(([key]) => key !== "issues" && key !== "tasks")
           .map(([key, name]) => ({

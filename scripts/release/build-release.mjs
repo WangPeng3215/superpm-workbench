@@ -25,6 +25,10 @@ import { build } from "esbuild";
 import yauzl from "yauzl";
 import yazl from "yazl";
 import { UPDATER_VERSION } from "../install/updater-version.mjs";
+import {
+  stageAutostartApp,
+  stageAutostartEntrypoints,
+} from "./autostart-assets.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const FIXED_MTIME = new Date("2020-01-01T00:00:00Z");
@@ -344,6 +348,7 @@ async function stageInstall(work, options, appStage, runtime) {
     join(repoRoot, "scripts/install/Stop.ps1"),
     join(install, "Stop.ps1"),
   );
+  stageAutostartEntrypoints(install, repoRoot);
   const bundleEntry = async (entry, target) => {
     await build({
       absWorkingDir: repoRoot,
@@ -374,6 +379,7 @@ async function stageInstall(work, options, appStage, runtime) {
     recursive: true,
     force: true,
   });
+  await stageAutostartApp(join(install, "app"), repoRoot);
   writeFileSync(
     join(install, "install.json"),
     `${JSON.stringify(
@@ -393,12 +399,19 @@ async function stageInstall(work, options, appStage, runtime) {
     join(install, "README.txt"),
     `superPM Workbench v${options.version}
 
-启动：双击 SuperPM.cmd
+首次设置：双击 Enable-Autostart.cmd（当前用户登录后静默自启，同时立即启动后端）
+日常使用：直接打开 http://127.0.0.1:3001（若配置了其他端口，以原配置为准）
+关闭自启：双击 Disable-Autostart.cmd（当前服务继续运行，可另用 Stop.cmd 停止）
+手动静默启动：双击 app/autostart/SuperPM-Silent.exe
+控制台诊断启动：SuperPM.cmd
 停止：Stop.cmd（服务无响应时用 Stop.cmd -Force 强制结束）
 更新：Update.cmd --manifest <更新清单地址>
 数据根：%LOCALAPPDATA%\\superPM（可用 SUPERPM_HOME 覆盖）
       可在应用「设置 → 数据存储位置」中修改并迁移现有数据
 日志：数据根 logs\\ 目录
+自启引导失败日志：%LOCALAPPDATA%\\superPM\\logs\\autostart-bootstrap.log
+从旧版增量更新后启用自启：
+  双击 app/autostart/Enable-Autostart.cmd
 `,
   );
   return install;
@@ -489,6 +502,13 @@ function writeManifest(out, options, manifest, full, update) {
   };
   const path = join(out, "update-manifest.json");
   writeFileSync(path, `${JSON.stringify(result, null, 2)}\n`);
+  const offline = JSON.parse(JSON.stringify(result));
+  delete offline.full.url;
+  delete offline.update.url;
+  writeFileSync(
+    join(out, "update-manifest.offline.json"),
+    `${JSON.stringify(offline, null, 2)}\n`,
+  );
   return { path, manifest: result };
 }
 

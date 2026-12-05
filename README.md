@@ -1,6 +1,6 @@
 # superPM workbench
 
-本地优先的需求与项目管理工作台，可在 Windows 本机运行。1.3.0 新增项目协作、任务执行、交付验收与项目资料，保留个人需求和每日安排入口。版本变化及升级步骤见 [1.3.0 发布说明](docs/releases/1.3.0.md)。
+本地优先的需求与项目管理工作台，可在 Windows 本机运行。1.4.0 新增 AI 需求工作流路由、MCP 独立需求创建与跨 Harness 偏好、五种优化点处理状态和站内版本通知，保留项目协作与 Windows 静默自启。版本变化见 [1.4.0 发布说明](docs/releases/1.4.0.md)，安装与升级步骤见 [安装、更新与回滚](docs/install-update.md)。
 
 ## 运行
 
@@ -53,12 +53,13 @@ npm start
 - 工具箱：维护常用工具的名称、地址、图标、分类、描述、启停与收藏；全局悬浮按钮可拖动并把位置保存在本机，快捷弹窗按收藏排序搜索并新窗口打开，并保留「新建便签」快捷入口。
 - 便签：左侧导航独立入口，纸张卡片网格，卡片内直接编辑标题与正文，700ms 防抖自动保存、失焦补充保存与失败提示；支持搜索、类型/置顶筛选、置顶、归档/恢复与删除确认；可一键转为每日任务并记录目标任务，转换幂等。
 - 会议记录：记录周例会、组例会、需求沟通会议与功能上线培训，支持按标题/类型检索、关联多个需求；正文复用 Tiptap 富文本，支持文本颜色、高亮与可跳转的需求引用；编辑已有会议时改动自动保存（标题、类型、时间、关联需求与正文），离开页面或点「完成」前会先落盘。
-- 优化点管理：轻量记录主动发现的产品优化机会（名称、所属模块、优化点内容、备注），内容用与需求详情同款的富文本编辑器记录，问题与优化思路写在同一份正文里；支持名称搜索与状态筛选；状态待评估/评估中/暂缓/不采纳/已转正式需求只维护当前值、不记历史；评估通过后可在详情页头或列表操作列「转为正式需求」，复用现有建需流程生成需求编号、需求文件夹与标准目录，正文整段作为需求详情，并在需求详情反查来源优化点。
+- 优化点管理：轻量记录主动发现的产品优化机会（名称、所属模块、优化点内容、备注），内容用与需求详情同款的富文本编辑器记录，问题与优化思路写在同一份正文里；支持名称搜索与状态筛选；待评估/不采纳/处理中/已完成/暂缓五种状态只维护当前值、不记历史，关联正式需求后仍可人工调整。可在详情页头或列表操作列「转为正式需求」，复用建需流程生成需求编号、需求文件夹与标准目录，正文整段作为需求详情，转换后设为处理中，并在需求详情反查来源优化点。
+- 系统通知：打包安装版启动时及每六小时检查稳定版更新；顶栏铃铛显示未读数，通知页展示版本与发布说明，可逐条或全部标为已读。通知内容由安装实例共享，已读状态按账号保存；安装由用户主动确认。
 - 富文本表格：需求描述、需求文档与会议正文的编辑器都支持插入表格（始终带表头）与行列增删、删除表格；表格按 GFM Markdown 保存，不提供合并/拆分单元格。
 - 需求物理目录自动初始化：可读目录名（`REQ-xxxx 名称`）、默认目录与系统级资源、失败可重试。
 - 前后端共享契约、真实 SQLite 集成测试、浏览器验收和 GitHub Actions CI 流水线。
 
-未实现：独立测试用例与执行管理、通知、自定义字段、表格视图持久化、FTS5、备份恢复界面。MCP 提供私人需求、问题、产出物、会议与便签的只读查询，以及默认关闭的写入（问题更新/评论/关联、会议维护、便签维护与转任务，以及需求记忆与白名单文本文件写入），详见 `docs/mcp.md`。当前 stdio 入口没有可信项目账号身份，项目共享需求及其资源不对 MCP 开放，也没有项目管理工具。软删除数据目前保留在数据库中，回收站界面随后建设。
+未实现：独立测试用例与执行管理、自定义字段、表格视图持久化、FTS5、备份恢复界面。MCP 提供私人需求、问题、产出物、会议、便签与安装实例偏好的只读查询，以及默认关闭的写入（独立需求创建、偏好更新、问题更新/评论/关联、会议维护、便签维护与转任务，以及需求记忆与白名单文本文件写入），详见 `docs/mcp.md`。当前 stdio 入口没有可信项目账号身份，项目共享需求及其资源不对 MCP 开放，也没有项目管理工具；MCP 新建独立需求归系统账号，由管理员查看。软删除数据目前保留在数据库中，回收站界面随后建设。
 
 描述字段使用 Tiptap 兼容 JSON；需求文档以 Markdown 落盘，图片写入需求根目录 `images/` 并以相对路径引用。
 
@@ -123,7 +124,9 @@ npm run mcp -w @superpm/server
 
 默认注册 17 个工具（`system.info` + 16 个业务只读工具）；显式设置 `SUPERPM_MCP_WRITE=1` 后，注册 35 个工具（系统工具、16 个只读业务工具、17 个写入业务工具与 `write.prepare`）。17 个写入业务工具包括 14 个受确认写入和 3 个低风险自动写入；受确认写入包含独立需求创建与安装实例偏好更新，创建的需求归系统账号且只能是独立需求。受确认写入必须先取得 5 分钟有效、一次性、绑定参数与幂等键的确认令牌；自动写入不需要令牌，但仍受写开关、幂等键、路径/格式白名单与审计约束。调用来源记为 `mcp:<客户端名>` 并写入 `mcp_audit`。便签转每日任务复用现有任务服务，重复转换返回原任务；归档只切换标记，删除与会议删除标注为破坏性操作。问题创建/删除、需求更新、通用每日任务写入、文件删除/移动/重命名、SQL 与任意路径能力仍不开放。M4 安全用例覆盖非法参数、SQL/提示注入、路径穿越、符号链接、敏感信息泄露、数据库/文件系统异常与未授权写入。运行环境、Harness 配置、逐工具入参与返回、错误码、自动化测试与版本兼容性见 `docs/mcp.md`。
 
-1.3.0 工具数量不变。MCP 客户端名只作审计标签，不能充当登录账号；无可信账号的 stdio 调用不能读取或写入项目共享需求，也不能借用同进程 HTTP 请求身份获得项目权限。
+1.4.0 新增 `requirement.create`、`userPreferences.get` 与 `userPreferences.update`。MCP 客户端名只作审计标签，不能充当登录账号；无可信账号的 stdio 调用不能读取或写入项目共享需求，也不能借用同进程 HTTP 请求身份获得项目权限。
+
+[superPM Skill](.agents/skills/superpm/SKILL.md) 提供需求分析、原型设计、PRD、思维导图与流程图的工作流路由；当前 Harness 检查已安装的 Skill 和已连接的 MCP，外部能力由用户选择。通过 `userPreferences.get` / `userPreferences.update` 读写同一安装实例共享的工具与 PRD 模板偏好；更新偏好需走 `write.prepare` 授权，PRD 模板默认留空。
 
 0.15.0 起，每个 Release 还附带 `superpm-skill-<version>.zip`，可解压到 Qoder、Claude Code 等客户端的用户级 skills 目录，让 AI 了解 superPM 能力与 MCP，并按安装版模式启停服务。Skill 包不参与自动更新，下载、替换与多设备同步步骤见 [`docs/install-update.md`](docs/install-update.md)。
 
@@ -161,7 +164,7 @@ CI 流水线位于 `.github/workflows/ci.yml`（与模板 `docs/ci/ci.yml` 一�
 
 ## 部署与更新
 
-**升级至 1.3.0 前，旧安装必须先获得更新器 1.1.3。** 本次清单要求 `minUpdaterVersion: "1.1.3"`，普通应用增量包不会替换 `bin/updater.mjs`。推荐停止 HTTP 和所有 MCP 后，用完整包覆盖程序目录并保留原数据根与配置；也可按修复包说明替换更新器后通过 `Update.cmd` 命令行更新。手工替换更新器不会刷新 `install.json`，应用内可能继续提示版本不足。具体步骤见 [1.3.0 升级说明](docs/install-update.md#120--130)。
+**升级至 1.4.0 前，旧安装必须先获得更新器 1.1.4；数据库由 schema 27 升至 29。** 本次清单要求 `minUpdaterVersion: "1.1.4"`，普通增量包只替换 `app/`，不会替换 `bin/updater.mjs`。推荐停止 HTTP 和所有 MCP 后，用完整包更新程序目录并保留原数据根与配置；也可按修复包说明替换更新器后通过 `Update.cmd` 命令行更新。手工替换更新器不会刷新 `install.json` 的更新器版本，应用内可能继续提示版本不足。两种路线与数据保护步骤见 [安装、更新与回滚](docs/install-update.md)。
 
 发布包自带 Node 22 运行时，解压后双击 `SuperPM.cmd` 即可使用，双击 `Stop.cmd` 停止服务（更新后静默启动的服务没有前台窗口，也用它停止；无响应时用 `Stop.cmd -Force`）。更新可在应用内「系统设置 → 版本与更新」完成检查、查看说明、下载校验并交给独立更新器安装；`Update.cmd` 保留为命令行与离线更新入口。安装布局、数据根、停止与更新命令、手动回滚与发布流程见 [`docs/install-update.md`](docs/install-update.md)，设计基线见 [`docs/deployment-update-strategy.md`](docs/deployment-update-strategy.md)。
 
@@ -204,8 +207,8 @@ npm run backup -- restore <备份ID>
 发布构建、安装包冒烟测试、真实版本升级演练与数据根迁移演练：
 
 ```powershell
-node scripts/release/build-release.mjs --version 1.3.0 --out release/1.3.0 --notes-file docs/releases/1.3.0.md
-node scripts/release/rehearse-update.mjs --from release/1.2.0/superpm-workbench-1.2.0-win-x64.zip --manifest release/1.3.0/update-manifest.json --updater-repair release/1.3.0/superpm-mcp-updater-repair-1.3.0.zip
+node scripts/release/build-release.mjs --version 1.4.0 --out release/1.4.0 --notes-file docs/releases/1.4.0.md
+node scripts/release/rehearse-update.mjs --from release/1.3.1/superpm-workbench-1.3.1-win-x64.zip --manifest release/1.4.0/update-manifest.json --updater-repair release/1.4.0/superpm-mcp-updater-repair-1.4.0.zip
 node scripts/release/rehearse-move-home.mjs
 ```
 
@@ -273,10 +276,14 @@ node scripts/release/rehearse-move-home.mjs
 | GET `/api/optimization-points`                    | 优化点列表，支持名称搜索与状态筛选                 |
 | POST `/api/optimization-points`                   | 记录优化点                                         |
 | GET `/api/optimization-points/:id`                | 优化点详情                                         |
-| PATCH `/api/optimization-points/:id`              | 编辑优化点与状态（已转正式需求的不可改状态）       |
+| PATCH `/api/optimization-points/:id`              | 编辑优化点与五种处理状态，关联正式需求后仍可修改   |
 | DELETE `/api/optimization-points/:id`             | 删除优化点，不级联删除生成的正式需求               |
 | POST `/api/optimization-points/:id/convert`       | 转为正式需求：复用建需流程并建立双向关联           |
 | GET `/api/requirements/:id/optimization-points`   | 反查该需求来源的优化点                             |
+| GET `/api/notifications`                          | 当前账号的版本通知与已读状态                       |
+| GET `/api/notifications/unread-count`             | 当前账号的未读通知数量                             |
+| PATCH `/api/notifications/:id/read`               | 将单条通知标为已读                                 |
+| POST `/api/notifications/read-all`                | 将当前通知全部标为已读                             |
 
 输入字段与枚举见 `packages/shared/src/index.ts`。分页总数按主需求计算；子需求匹配筛选时携带父需求作为上下文。统一错误响应 `{ error: { code, message, details? } }`。
 

@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -202,7 +203,7 @@ async function shutdown(port, home) {
   }
 }
 
-function startServer(install, home, output) {
+function startServer(install, home, output, overrides = {}) {
   const child = spawn(
     join(install, "runtime", "node.exe"),
     [join(install, "bin", "launcher.mjs")],
@@ -212,6 +213,7 @@ function startServer(install, home, output) {
         SUPERPM_HOME: home,
         SUPERPM_INSTALL_ROOT: install,
         SUPERPM_LEGACY_ROOT: install,
+        ...overrides,
       },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
@@ -259,6 +261,40 @@ function updaterManifest(source, updateZip) {
   const update = { ...manifest.update, file: pathToFileURL(updateZip).href };
   delete update.url;
   return { ...manifest, update };
+}
+
+// Exercise the unmodified old package through its real HTTP update routes. Only
+// release transport is redirected, keeping the original HTTPS URL validation.
+async function onlineReleaseFixture(root, context) {
+  const manifest = readJson(context.manifest);
+  const source = "https://github.com/WangPeng3215/superpm-workbench/releases/latest/download/update-manifest.json";
+  const calls = [];
+  const fixture = createHttpServer((request, response) => {
+    if (request.url === "/manifest") {
+      calls.push(source);
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify(manifest));
+    } else if (request.url === "/archive") {
+      calls.push(manifest.update.url);
+      const bytes = readFileSync(context.updateZip);
+      response.setHeader("Content-Length", bytes.length);
+      response.end(bytes);
+    } else {
+      response.writeHead(404).end();
+    }
+  });
+  await new Promise((done) => fixture.listen(0, "127.0.0.1", done));
+  const base = `http://127.0.0.1:${fixture.address().port}`;
+  const preload = join(root, "release-transport-fixture.mjs");
+  writeFileSync(preload, `const original = globalThis.fetch;
+const routes = new Map(${JSON.stringify([[source, `${base}/manifest`], [manifest.update.url, `${base}/archive`]])});
+globalThis.fetch = (input, init) => original(routes.get(String(input)) || input, init);
+`);
+  return {
+    source, calls,
+    env: { NODE_OPTIONS: `${process.env.NODE_OPTIONS || ""} --import=${pathToFileURL(preload).href}` },
+    close: () => new Promise((done) => fixture.close(done)),
+  };
 }
 
 function packageVersion(appRoot) {
@@ -341,6 +377,7 @@ async function runScenario(name, options, context) {
   let updaterResult = null;
   let requirementId = null;
   let cookie = null;
+  let releaseFixture = null;
 
   const updateZip =
     name === "digest"
@@ -375,7 +412,8 @@ async function runScenario(name, options, context) {
     // 数据根 .env 提供端口，验证更新器在服务停止后仍能沿用它。
     writeFileSync(join(home, ".env"), `PORT=${port}\n`);
 
-    server = startServer(install, home, output);
+    if (name === "online") releaseFixture = await onlineReleaseFixture(scenarioRoot, context);
+    server = startServer(install, home, output, releaseFixture?.env);
     const initialHealth = await waitFor(
       async () => {
         const value = await health(port);
@@ -478,13 +516,32 @@ async function runScenario(name, options, context) {
       );
     }
 
-    const completed = await runUpdater(
-      install,
-      home,
-      manifestPath,
-      options.timeoutMs,
-      name === "happy" || name === "digest" ? "" : name,
-    );
+    let completed;
+    if (name === "online") {
+      const before = await request(`http://127.0.0.1:${port}/api/update/status`, { headers: { cookie } });
+      assert(before.body.currentVersion === versionA, "在线更新前版本不正确");
+      assert(before.body.manifestUrl === releaseFixture.source, "旧版未沿用默认 Latest 清单");
+      const checked = await request(`http://127.0.0.1:${port}/api/update/check`, { method: "POST", headers: { cookie } });
+      assert(checked.status === 200, `检查更新失败：${JSON.stringify(checked.body)}`);
+      assert(checked.body.available && checked.body.installable, `旧版无法安装目标版本：${JSON.stringify(checked.body)}`);
+      assert(checked.body.latestVersion === manifest.version, "在线清单版本不正确");
+      const accepted = await request(`http://127.0.0.1:${port}/api/update/install`, {
+        method: "POST", headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ version: manifest.version, force: false }),
+      });
+      assert(accepted.status === 202, `应用内安装未接受：${JSON.stringify(accepted.body)}`);
+      const updated = await waitFor(() => readJsonSafe(join(home, "updates", "last-update.json")), options.timeoutMs, "应用内更新完成");
+      assert(updated.ok && updated.status === "updated", `应用内更新失败：${JSON.stringify(updated)}`);
+      assert(releaseFixture.calls.includes(releaseFixture.source), "未请求默认在线清单");
+      assert(releaseFixture.calls.includes(readJson(context.manifest).update.url), "未下载在线增量包");
+      details.online = { transport: "loopback-release-fixture", manifestUrlUnchanged: true, available: true, installable: true, checkStatus: checked.status, installStatus: accepted.status, requests: releaseFixture.calls };
+      completed = { code: 0, result: updated };
+    } else {
+      completed = await runUpdater(
+        install, home, manifestPath, options.timeoutMs,
+        name === "happy" || name === "digest" ? "" : name,
+      );
+    }
     const updaterCode = completed.code;
     updaterResult = completed.result;
     details.updater = {
@@ -541,7 +598,7 @@ async function runScenario(name, options, context) {
     );
     const updateLog = readFileSync(join(home, "logs", "update.log"), "utf8");
 
-    if (name === "happy") {
+    if (name === "happy" || name === "online") {
       const versionB = manifest.version;
       assert(updaterCode === 0, `正常更新退出码 ${updaterCode}`);
       assert(updaterResult.status === "updated", "正常更新状态异常");
@@ -665,6 +722,7 @@ async function runScenario(name, options, context) {
     if (mcp && mcp.exitCode == null) mcp.kill("SIGKILL");
     await shutdown(port, home);
     if (server && server.exitCode == null) server.kill("SIGKILL");
+    if (releaseFixture) await releaseFixture.close();
   }
 }
 
@@ -676,6 +734,7 @@ async function main() {
   --update <文件>       vB 更新包（默认取清单同目录下的 update.file）
   --updater-repair <包> 验证旧更新器版本门槛后，在临时安装替换修复包的 updater.mjs
   --scenarios <列表>    默认 happy,digest,download,verify,backup,swap,migrate,health
+                        online 使用隔离发布源验证原安装包应用内更新全流程
   --work <目录>         演练目录（默认系统临时目录）
   --timeout <秒>        单次更新超时（默认 180）
   --json                输出 JSON 汇总

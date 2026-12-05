@@ -63,7 +63,7 @@ npm run mcp:dev -w @superpm/server
 
 数据与迁移：
 
-- 启动时执行与 HTTP 服务相同的迁移（当前 `SCHEMA_VERSION = 28`，最新迁移 `apps/server/drizzle/0028_optimization_point_statuses.sql`）；`mcp_audit`、`mcp_write_confirmations` 由 `0012_mcp_write_audit.sql` 建立。会议与便签工具直接复用 `0016_meetings.sql`、`0017_notes.sql` 建立的业务表；`0022`—`0027` 新增项目域结构，当前 MCP 仍拒绝无可信账号的项目域访问。
+- 启动时执行与 HTTP 服务相同的迁移（当前 `SCHEMA_VERSION = 29`，最新迁移 `apps/server/drizzle/0029_update_notifications.sql`）；`mcp_audit`、`mcp_write_confirmations` 由 `0012_mcp_write_audit.sql` 建立。会议与便签工具直接复用 `0016_meetings.sql`、`0017_notes.sql` 建立的业务表；`0022`—`0027` 新增项目域结构，当前 MCP 仍拒绝无可信账号的项目域访问。
 - 只跑迁移不启动 MCP：`npm run db:migrate -w @superpm/server`。
 - SQLite 以 WAL 模式打开，并设置 `busy_timeout`。**同一数据目录不建议同时启动多个 MCP 进程并发起写入**；只读并发可以，写并发会退化为串行等待甚至 `SQLITE_BUSY`。若需并行，请为每个进程指定独立的 `SUPERPM_DATA_DIR`。
 - 运行账号需对数据目录（含 `-wal`/`-shm` 文件）和工作区目录有读写权限；权限不足会在 stderr 报错并以非零码退出。
@@ -144,22 +144,22 @@ npm run mcp:dev -w @superpm/server
 
 `write.prepare` 是确认流程工具，不计入这 14 个业务写工具；它只校验写入参数并签发一次性确认令牌。
 
-| 工具                 | 作用                                            |
-| -------------------- | ----------------------------------------------- |
-| `requirement.create` | 创建系统账号归属的独立正式需求，管理员可见      |
+| 工具                     | 作用                                            |
+| ------------------------ | ----------------------------------------------- |
+| `requirement.create`     | 创建系统账号归属的独立正式需求，管理员可见      |
 | `userPreferences.update` | 更新此安装实例共享的 Skill、工具或 PRD 模板偏好 |
-| `issue.update`       | 更新问题的标题/描述/阶段/类型/状态/解决方案     |
-| `issue.comment`      | 为问题追加一条处理说明                          |
-| `issue.linkAsset`    | 将文档库节点（文件或文件夹）关联到问题          |
-| `issue.unlinkAsset`  | 取消问题与文档库节点的关联，不删除节点本身      |
-| `meeting.create`     | 创建会议记录                                    |
-| `meeting.update`     | 部分更新会议字段，未提交字段保持不变            |
-| `meeting.delete`     | 删除会议记录（不可恢复，标注为破坏性操作）      |
-| `note.create`        | 创建便签                                        |
-| `note.update`        | 部分更新便签字段；归档状态只能走 `note.archive` |
-| `note.archive`       | 归档或恢复便签，不删除记录                      |
-| `note.delete`        | 删除便签（不可恢复，标注为破坏性操作）          |
-| `note.convertToTask` | 将便签幂等转换为当日每日任务，可重复调用        |
+| `issue.update`           | 更新问题的标题/描述/阶段/类型/状态/解决方案     |
+| `issue.comment`          | 为问题追加一条处理说明                          |
+| `issue.linkAsset`        | 将文档库节点（文件或文件夹）关联到问题          |
+| `issue.unlinkAsset`      | 取消问题与文档库节点的关联，不删除节点本身      |
+| `meeting.create`         | 创建会议记录                                    |
+| `meeting.update`         | 部分更新会议字段，未提交字段保持不变            |
+| `meeting.delete`         | 删除会议记录（不可恢复，标注为破坏性操作）      |
+| `note.create`            | 创建便签                                        |
+| `note.update`            | 部分更新便签字段；归档状态只能走 `note.archive` |
+| `note.archive`           | 归档或恢复便签，不删除记录                      |
+| `note.delete`            | 删除便签（不可恢复，标注为破坏性操作）          |
+| `note.convertToTask`     | 将便签幂等转换为当日每日任务，可重复调用        |
 
 #### 低风险自动写入（3 个）
 
@@ -417,11 +417,11 @@ npm run mcp:dev -w @superpm/server
 
 校验写参数并签发一次性确认令牌，**本身不执行任何写入**。仅在 `SUPERPM_MCP_WRITE=1` 时注册。
 
-| 参数             | 类型   | 默认 | 约束                                                              |
-| ---------------- | ------ | ---- | ----------------------------------------------------------------- |
+| 参数             | 类型   | 默认 | 约束                                                             |
+| ---------------- | ------ | ---- | ---------------------------------------------------------------- |
 | `tool`           | enum   | 必填 | 14 个受确认写工具之一，见上方列表                                |
-| `input`          | object | 必填 | 目标工具的**业务参数**（不含令牌与幂等键），按该工具 schema 校验  |
-| `idempotencyKey` | string | 必填 | 8–200 字符，持久化唯一                                            |
+| `input`          | object | 必填 | 目标工具的**业务参数**（不含令牌与幂等键），按该工具 schema 校验 |
+| `idempotencyKey` | string | 必填 | 8–200 字符，持久化唯一                                           |
 
 - 返回：`tool`、`confirmationToken`（一次性，仅此次响应中出现）、`expiresAt`（ISO 时间，5 分钟）、`summary`（人类可读的写入摘要，用于人工确认）。
 - 错误码：`VALIDATION_ERROR`、`FORBIDDEN`（写入未启用）、`CONFLICT`（幂等键已用过）。
@@ -431,17 +431,17 @@ npm run mcp:dev -w @superpm/server
 
 创建一条独立正式需求。MCP 无可信项目成员身份，因此创建记录使用系统账号（`user_id=0`），由管理员查看；接口不接受项目或父需求归属。
 
-| 参数 | 类型 | 默认 | 约束 |
-| --- | --- | --- | --- |
-| `name` | string | 必填 | trim 后 1–200 字符 |
-| `type` | enum | `feature` | `feature` `improvement` `bug` `refactor` `other` |
-| `priority` | enum | `P2` | `P0` `P1` `P2` `P3` |
-| `description` | string | `""` | 最长 50,000 字符 |
-| `acceptanceCriteria` | string | `""` | 最长 50,000 字符 |
-| `proposedAt` | `YYYY-MM-DD` | 必填 | 需求提出日期 |
-| `expectedAt` | `YYYY-MM-DD` / null | null | 预计完成日期 |
-| `idempotencyKey` | string | 必填 | 8–200 字符 |
-| `confirmationToken` | string | — | 20–200 字符；须由同一参数的 `write.prepare` 签发 |
+| 参数                 | 类型                | 默认      | 约束                                             |
+| -------------------- | ------------------- | --------- | ------------------------------------------------ |
+| `name`               | string              | 必填      | trim 后 1–200 字符                               |
+| `type`               | enum                | `feature` | `feature` `improvement` `bug` `refactor` `other` |
+| `priority`           | enum                | `P2`      | `P0` `P1` `P2` `P3`                              |
+| `description`        | string              | `""`      | 最长 50,000 字符                                 |
+| `acceptanceCriteria` | string              | `""`      | 最长 50,000 字符                                 |
+| `proposedAt`         | `YYYY-MM-DD`        | 必填      | 需求提出日期                                     |
+| `expectedAt`         | `YYYY-MM-DD` / null | null      | 预计完成日期                                     |
+| `idempotencyKey`     | string              | 必填      | 8–200 字符                                       |
+| `confirmationToken`  | string              | —         | 20–200 字符；须由同一参数的 `write.prepare` 签发 |
 
 - 业务规则：必须先 `write.prepare`，取得用户对创建摘要的明确确认后再执行；摘要显示需求名称、类型和优先级，不包含描述或验收标准正文。
 - 返回：`requirement`（需求摘要）、`workspaceReady`（需求工作区是否成功初始化）；工作区初始化失败不会撤销需求创建，应通过 Web 端修复。
@@ -451,13 +451,13 @@ npm run mcp:dev -w @superpm/server
 
 更新此 superPM 安装实例共享的 Harness 偏好。仅修改显式提交字段，传 `null` 清除该字段；更新不覆盖未提交的字段。
 
-| 参数 | 类型 | 默认 | 约束 |
-| --- | --- | --- | --- |
-| `requirementAnalysisSkill`、`prototypeDesignSkill`、`referencePrototypeSkill`、`prdSkill` | string / null | — | 非空字符串最长 200 字符；`null` 清除 |
-| `mindMapTool`、`flowchartTool` | string / null | — | 非空字符串最长 200 字符；`null` 清除 |
-| `prdTemplate` | string / null | — | 最长 100,000 字符；`null` 清除 |
-| `idempotencyKey` | string | 必填 | 8–200 字符 |
-| `confirmationToken` | string | — | 20–200 字符；须由同一参数的 `write.prepare` 签发 |
+| 参数                                                                                      | 类型          | 默认 | 约束                                             |
+| ----------------------------------------------------------------------------------------- | ------------- | ---- | ------------------------------------------------ |
+| `requirementAnalysisSkill`、`prototypeDesignSkill`、`referencePrototypeSkill`、`prdSkill` | string / null | —    | 非空字符串最长 200 字符；`null` 清除             |
+| `mindMapTool`、`flowchartTool`                                                            | string / null | —    | 非空字符串最长 200 字符；`null` 清除             |
+| `prdTemplate`                                                                             | string / null | —    | 最长 100,000 字符；`null` 清除                   |
+| `idempotencyKey`                                                                          | string        | 必填 | 8–200 字符                                       |
+| `confirmationToken`                                                                       | string        | —    | 20–200 字符；须由同一参数的 `write.prepare` 签发 |
 
 - 业务规则：只在用户明确选择或要求记住偏好后更新；没有预设 PRD 模板。`write.prepare.summary` 仅包含字段名，不包含偏好值或模板正文。
 - 返回：更新后的完整偏好对象。
@@ -851,7 +851,7 @@ npm run mcp:dev -w @superpm/server
 MCP 网关、写入、安全与项目访问集成测试使用真实 SQLite 和工作区目录，不 mock 业务服务；`mcp-server.test.ts` 覆盖真实 MCP stdio，`mcp-runtime.test.ts` 覆盖进程身份与停止逻辑。
 
 ```powershell
-# 只跑 MCP / 安全相关（112 个用例）
+# 只跑 MCP / 安全相关（122 个用例）
 npx vitest run apps/server/tests/mcp-gateway.test.ts apps/server/tests/mcp-server.test.ts apps/server/tests/mcp-writes.test.ts apps/server/tests/mcp-security.test.ts apps/server/tests/mcp-meetings-notes.test.ts apps/server/tests/mcp-text-writes.test.ts apps/server/tests/projects-mcp.test.ts packages/shared/tests/mcp-runtime.test.ts apps/server/tests/http-security.test.ts apps/server/tests/migrations.test.ts
 
 # 全量单测（server + web）与类型检查
@@ -859,18 +859,18 @@ npm test
 npm run typecheck
 ```
 
-| 测试文件                     | 用例 | 覆盖范围 |
-| ---------------------------- | ---: | -------- |
-| `mcp-gateway.test.ts`        | 16   | 33 个业务工具契约（16 只读 + 17 写入；14 个受确认 + 3 个自动写入）、工具集快照与只读投影、分页/截断、跨需求拒绝、安装实例偏好默认值。 |
-| `mcp-writes.test.ts`         | 15   | 需求创建与偏好更新、问题/会议/便签写入、确认摘要与令牌绑定、缺少令牌拒绝、幂等、防重放、审计脱敏及失败回滚。 |
-| `mcp-server.test.ts`         | 7    | 默认注册 17 个工具；启用写入后注册 35 个工具；`readOnlyHint`、异常脱敏、stdio 通信与服务容器关闭。 |
-| `mcp-security.test.ts`       | 13   | 严格参数校验、注入、路径穿越、符号链接、异常信息脱敏及写入关闭时拒绝全部 17 个写工具。 |
-| `mcp-meetings-notes.test.ts` | 10   | 真实 MCP Client 发现 35 个工具；会议/便签查询、写入、转换、破坏性标记与审计。 |
-| `mcp-text-writes.test.ts`    | 8    | 需求记忆与白名单文本文件创建/更新、版本冲突、路径边界、索引同步回滚与审计脱敏。 |
-| `projects-mcp.test.ts`       | 2    | 未授权 MCP 访问拒绝项目共享需求；HTTP 用户作用域下创建的 MCP 需求仍归系统账号。 |
-| `mcp-runtime.test.ts`        | 14   | MCP 进程身份匹配、PID 复用保护、心跳状态、强制停止前核验与真实子进程退出。 |
-| `http-security.test.ts`     | 2    | `/api/health` 公开、`/api/system` 需登录且不泄露数据库与工作区路径。 |
-| `migrations.test.ts`        | 25   | 迁移链 0005–0028 可重复执行、MCP 审计/确认表与业务表约束、`SCHEMA_VERSION` 与已应用迁移数一致。 |
+| 测试文件                     | 用例 | 覆盖范围                                                                                                                              |
+| ---------------------------- | ---: | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `mcp-gateway.test.ts`        |   16 | 33 个业务工具契约（16 只读 + 17 写入；14 个受确认 + 3 个自动写入）、工具集快照与只读投影、分页/截断、跨需求拒绝、安装实例偏好默认值。 |
+| `mcp-writes.test.ts`         |   15 | 需求创建与偏好更新、问题/会议/便签写入、确认摘要与令牌绑定、缺少令牌拒绝、幂等、防重放、审计脱敏及失败回滚。                          |
+| `mcp-server.test.ts`         |    7 | 默认注册 17 个工具；启用写入后注册 35 个工具；`readOnlyHint`、异常脱敏、stdio 通信与服务容器关闭。                                    |
+| `mcp-security.test.ts`       |   13 | 严格参数校验、注入、路径穿越、符号链接、异常信息脱敏及写入关闭时拒绝全部 17 个写工具。                                                |
+| `mcp-meetings-notes.test.ts` |   10 | 真实 MCP Client 发现 35 个工具；会议/便签查询、写入、转换、破坏性标记与审计。                                                         |
+| `mcp-text-writes.test.ts`    |    8 | 需求记忆与白名单文本文件创建/更新、版本冲突、路径边界、索引同步回滚与审计脱敏。                                                       |
+| `projects-mcp.test.ts`       |    2 | 未授权 MCP 访问拒绝项目共享需求；HTTP 用户作用域下创建的 MCP 需求仍归系统账号。                                                       |
+| `mcp-runtime.test.ts`        |   24 | MCP 进程身份匹配、PID 复用保护、心跳状态、孤儿登记清理与恢复、强制停止前核验与真实子进程退出。                                        |
+| `http-security.test.ts`      |    2 | `/api/health` 公开、`/api/system` 需登录且不泄露数据库与工作区路径。                                                                  |
+| `migrations.test.ts`         |   25 | 迁移链 0005–0029 可重复执行、MCP 审计/确认表与业务表约束、`SCHEMA_VERSION` 与已应用迁移数一致。                                       |
 
 CI 流水线位于 `.github/workflows/ci.yml`（与模板 `docs/ci/ci.yml` 一致，Node 22 + `npm ci` + `typecheck` + `npm test` + `build` + Playwright E2E，Windows runner），已随 `main` 推送并在 GitHub Actions 上实际运行。推送含 workflows 目录改动的提交需要凭证具备 `workflow` scope，否则远端会拒收整个提交；本机用 `gh auth refresh --hostname github.com -s workflow` 补齐。Playwright 的 `tests/e2e` 覆盖 Web 端功能，不驱动 MCP；MCP 的行为验证以上述单测与 stdio 子进程用例为准。
 
@@ -944,14 +944,14 @@ CI 流水线位于 `.github/workflows/ci.yml`（与模板 `docs/ci/ci.yml` 一�
 
 ## 版本兼容性
 
-| 组件        | 当前值                                                     | 说明                                                                                 |
-| ----------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Node.js     | `>=22.12.0 <25`                                            | `better-sqlite3` 为原生模块，跨主版本需重装/重建                                     |
-| MCP SDK     | `@modelcontextprotocol/sdk ^1.32.1`                        | 使用 `McpServer.registerTool` + `StdioServerTransport`，协议版本由 SDK 协商          |
-| Server 标识 | name `superpm`，version `1.3.0`                            | version 读取 `apps/server/package.json`，缺失时回退 `0.0.0`                          |
-| 数据库      | `SCHEMA_VERSION = 28`，迁移至 `0028_optimization_point_statuses.sql` | 只向前、按 `schema_migrations` 幂等；MCP 与 HTTP 共用同一迁移；1.3.0 发布时未新增 MCP 工具 |
-| 校验库      | `zod ^3.25.76`                                             | 工具入参 schema 与 HTTP 层同源；SDK 依赖 zod v3 shape，升级 zod v4 需同步适配        |
-| 传输        | 仅 `stdio`                                                 | 不提供 HTTP/SSE，因此没有跨机器版本协商问题                                          |
+| 组件        | 当前值                                                        | 说明                                                                                       |
+| ----------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Node.js     | `>=22.12.0 <25`                                               | `better-sqlite3` 为原生模块，跨主版本需重装/重建                                           |
+| MCP SDK     | `@modelcontextprotocol/sdk ^1.32.1`                           | 使用 `McpServer.registerTool` + `StdioServerTransport`，协议版本由 SDK 协商                |
+| Server 标识 | name `superpm`，version `1.4.0`                               | version 读取 `apps/server/package.json`，缺失时回退 `0.0.0`                                |
+| 数据库      | `SCHEMA_VERSION = 29`，迁移至 `0029_update_notifications.sql` | 只向前、按 `schema_migrations` 幂等；MCP 与 HTTP 共用同一迁移；1.3.0 发布时未新增 MCP 工具 |
+| 校验库      | `zod ^3.25.76`                                                | 工具入参 schema 与 HTTP 层同源；SDK 依赖 zod v3 shape，升级 zod v4 需同步适配              |
+| 传输        | 仅 `stdio`                                                    | 不提供 HTTP/SSE，因此没有跨机器版本协商问题                                                |
 
 兼容策略：
 
