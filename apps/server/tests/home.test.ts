@@ -105,6 +105,70 @@ describe("personal home aggregation", () => {
     );
   }
 
+  function todo(
+    userId: number,
+    content: string,
+    completed = false,
+    updatedAt = now.toISOString(),
+  ) {
+    return Number(
+      db
+        .prepare(
+          "INSERT INTO todo_entries(user_id,content,is_completed,created_at,updated_at) VALUES (?,?,?,?,?)",
+        )
+        .run(userId, content, Number(completed), now.toISOString(), updatedAt)
+        .lastInsertRowid,
+    );
+  }
+
+  it("keeps incomplete Todos personal even for admins and excludes notes and completed rows", () => {
+    const id = todo(2, "# 本人Todo\n正文");
+    todo(1, "他人Todo");
+    todo(2, "已完成Todo", true);
+    db.prepare(
+      "INSERT INTO notes(user_id,title,content,created_at,updated_at) VALUES (2,'旧便签','不能显示','now','now')",
+    ).run();
+    const view = as(2, () => home.overview({ date }), true).todos;
+    expect(view).toEqual({
+      total: 1,
+      items: [
+        expect.objectContaining({
+          id,
+          key: `todo:${id}`,
+          kind: "todo",
+          title: "本人Todo",
+          status: "in_progress",
+          link: `/notes?kind=todo&item=${id}`,
+          preview: "# 本人Todo\n正文",
+        }),
+      ],
+    });
+    expect(view.items[0]).not.toHaveProperty("content");
+  });
+
+  it("limits home Todos to six compact previews while preserving total and stable newest order", () => {
+    const ids = Array.from({ length: 8 }, (_, index) =>
+      todo(2, `- [ ] **待办${index}**\n` + "正文".repeat(400)),
+    );
+    const newest = todo(
+      2,
+      "[跟进需求](/requirements/123)",
+      false,
+      "2026-12-07T05:00:00.000Z",
+    );
+    const view = as(2, () => home.overview({ date })).todos;
+    expect(view.total).toBe(9);
+    expect(view.items.map((item) => item.id)).toEqual(
+      [newest, ...ids.reverse()].slice(0, 6),
+    );
+    expect(view.items[0]?.title).toBe("跟进需求");
+    expect(view.items[1]?.title).toBe("待办7");
+    expect(view.items.every((item) => item.preview.length <= 500)).toBe(true);
+    expect(as(2, () => home.overview({ date })).todos).toEqual(view);
+    db.prepare("UPDATE todo_entries SET is_completed=1 WHERE id=?").run(newest);
+    expect(as(2, () => home.overview({ date })).todos.total).toBe(8);
+  });
+
   it("requires a trusted active actor and validates exact query fields and real calendar dates", () => {
     expect(() => home.overview({})).toThrow(
       expect.objectContaining({ code: "UNAUTHORIZED" }),
@@ -403,6 +467,7 @@ describe("personal home aggregation", () => {
         "today",
         "dueSoon",
         "inProgress",
+        "todos",
       ].sort(),
     );
     expect(JSON.stringify(view)).not.toContain("首页不可展示的项目名称");
@@ -411,7 +476,10 @@ describe("personal home aggregation", () => {
         ...view.today.items,
         ...view.dueSoon.items,
         ...view.inProgress.items,
-      ].every((item) => ["daily_task", "requirement"].includes(item.kind)),
+        ...view.todos.items,
+      ].every((item) =>
+        ["daily_task", "requirement", "todo"].includes(item.kind),
+      ),
     ).toBe(true);
     expect(as(2, () => home.overview({ date }))).toEqual(view);
   });

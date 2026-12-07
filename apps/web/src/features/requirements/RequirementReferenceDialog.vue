@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { SearchOutlined } from "@ant-design/icons-vue";
 import { errorMessage } from "../../api/client";
 import { decorative } from "../../components/decorativeIcon";
@@ -9,7 +9,10 @@ import {
   type RequirementOption,
 } from "./requirement-options";
 
-const props = defineProps<{ modelValue: boolean }>();
+const props = withDefaults(
+  defineProps<{ modelValue: boolean; active?: boolean }>(),
+  { active: true },
+);
 const emit = defineEmits<{
   "update:modelValue": [value: boolean];
   select: [option: RequirementOption];
@@ -20,6 +23,7 @@ const keyword = ref("");
 const options = ref<RequirementOption[]>([]);
 const loading = ref(false);
 const loadError = ref("");
+const visible = computed(() => props.modelValue && (props.active ?? true));
 const inputRef = ref<{ focus: () => void }>();
 let requestSeq = 0;
 let timer: number | undefined;
@@ -60,15 +64,23 @@ function choose(option: RequirementOption) {
   emit("select", option);
   emit("update:modelValue", false);
 }
+
+function updateVisible(value: boolean) {
+  if (props.active ?? true) emit("update:modelValue", value);
+}
+onBeforeUnmount(() => {
+  window.clearTimeout(timer);
+  requestSeq++;
+});
 </script>
 
 <template>
   <el-dialog
-    :model-value="modelValue"
+    :model-value="visible"
     title="插入需求引用"
     width="min(560px, 92vw)"
     append-to-body
-    @update:model-value="emit('update:modelValue', $event)"
+    @update:model-value="updateVisible"
     @opened="inputRef?.focus()"
   >
     <el-input

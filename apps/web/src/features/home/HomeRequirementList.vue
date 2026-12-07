@@ -283,7 +283,7 @@ a:focus-visible {
   outline-offset: 3px;
   border-radius: 3px;
 }
-@media (max-width: 700px) {
+@container home-requirements (max-width: 620px) {
   .requirement-list,
   tbody {
     display: block;

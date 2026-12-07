@@ -52,21 +52,26 @@ import type { RequirementOption } from "./requirement-options";
 import { RequirementRef, resolveRequirementRefHtml } from "./requirement-ref";
 import { createContentRevision } from "./content-revision";
 
-const props = defineProps<{
-  html: string;
-  text?: string;
-  requirementId?: number;
-  // 当前编辑的文档节点：图片相对路径以文档所在目录为基准（文档 §12.4）
-  nodeId?: number | null;
-  label?: string;
-  placeholder?: string;
-  fillHeight?: boolean;
-  fillCard?: boolean;
-  // 紧凑模式：单行工具条 + 较低的编辑区，用于问题记录等并排双编辑器
-  compact?: boolean;
-  // 只读展示：隐藏工具条并禁止编辑（会议详情复用同一套内容样式与引用交互）
-  readonly?: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    html: string;
+    text?: string;
+    requirementId?: number;
+    // 当前编辑的文档节点：图片相对路径以文档所在目录为基准（文档 §12.4）
+    nodeId?: number | null;
+    label?: string;
+    placeholder?: string;
+    fillHeight?: boolean;
+    fillCard?: boolean;
+    // 紧凑模式：单行工具条 + 较低的编辑区，用于问题记录等并排双编辑器
+    compact?: boolean;
+    // 只读展示：隐藏工具条并禁止编辑（会议详情复用同一套内容样式与引用交互）
+    readonly?: boolean;
+    // 缓存页面失活时隐藏所有 Teleport 浮层，保持其内部状态与编辑器实例。
+    active?: boolean;
+  }>(),
+  { active: true },
+);
 const emit = defineEmits<{
   "update:html": [html: string];
   "update:text": [text: string];
@@ -257,6 +262,18 @@ onMounted(() => {
 });
 const textColorOpen = ref(false);
 const highlightOpen = ref(false);
+const activeTextColorOpen = computed({
+  get: () => (props.active ?? true) && textColorOpen.value,
+  set: (value: boolean) => {
+    if (props.active ?? true) textColorOpen.value = value;
+  },
+});
+const activeHighlightOpen = computed({
+  get: () => (props.active ?? true) && highlightOpen.value,
+  set: (value: boolean) => {
+    if (props.active ?? true) highlightOpen.value = value;
+  },
+});
 function activeTextColor(): string {
   return (editor.value?.getAttributes("textStyle").color as string) ?? "";
 }
@@ -302,6 +319,12 @@ function insertRequirement(option: RequirementOption) {
 const MAX_TABLE_ROWS = 8;
 const MAX_TABLE_COLS = 8;
 const tableMenuOpen = ref(false);
+const activeTableMenuOpen = computed({
+  get: () => (props.active ?? true) && tableMenuOpen.value,
+  set: (value: boolean) => {
+    if (props.active ?? true) tableMenuOpen.value = value;
+  },
+});
 const tableHover = ref({ rows: 3, cols: 3 });
 const tableGrid = Array.from(
   { length: MAX_TABLE_ROWS * MAX_TABLE_COLS },
@@ -647,7 +670,7 @@ onBeforeUnmount(() => {
       <span class="toolbar-divider"></span>
       <div class="toolbar-group">
         <el-popover
-          v-model:visible="textColorOpen"
+          v-model:visible="activeTextColorOpen"
           placement="bottom-start"
           :width="240"
           trigger="click"
@@ -703,7 +726,7 @@ onBeforeUnmount(() => {
           </div>
         </el-popover>
         <el-popover
-          v-model:visible="highlightOpen"
+          v-model:visible="activeHighlightOpen"
           placement="bottom-start"
           :width="210"
           trigger="click"
@@ -949,7 +972,7 @@ onBeforeUnmount(() => {
       <span class="toolbar-divider"></span>
       <div class="toolbar-group">
         <el-popover
-          v-model:visible="tableMenuOpen"
+          v-model:visible="activeTableMenuOpen"
           placement="bottom-start"
           :width="editor.isActive('table') ? 208 : 236"
           trigger="click"
@@ -1099,6 +1122,7 @@ onBeforeUnmount(() => {
     <EditorContent :editor="editor" />
     <RequirementReferenceDialog
       v-model="refDialogOpen"
+      :active="active"
       @select="insertRequirement"
     />
   </div>

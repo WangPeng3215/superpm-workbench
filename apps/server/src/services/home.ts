@@ -5,12 +5,14 @@ import {
   homeDueSoonLimit,
   homeListLimit,
   homeQuerySchema,
+  homeTodoLimit,
   statusLabels,
   type DailyTaskStatus,
   type HomeDailyTaskItem,
   type HomeOverview,
   type HomeRequirementItem,
   type HomeSection,
+  type HomeTodoItem,
   type RequirementStatus,
 } from "@superpm/shared";
 import { addDays, businessDate, businessTimeZone } from "./business-time.js";
@@ -35,6 +37,30 @@ interface RequirementRow {
   status: RequirementStatus;
   updated_at: string;
   expected_at: string | null;
+}
+interface TodoRow {
+  id: number;
+  preview: string;
+  updated_at: string;
+}
+
+function todoTitle(preview: string): string {
+  const title = preview
+    .split(/\r\n|\r|\n/)
+    .filter((line) => !/^\s*(?:`{3,}|~{3,})/.test(line))
+    .map((line) =>
+      line
+        .replace(
+          /^\s*(?:#{1,6}\s+|>\s*|[-+*]\s+(?:\[[ xX]\]\s*)?|\d+[.)]\s+(?:\[[ xX]\]\s*)?)/,
+          "",
+        )
+        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/<[^>]*>/g, "")
+        .replace(/[`*_~]/g, "")
+        .trim(),
+    )
+    .find(Boolean);
+  return title?.slice(0, 100) || "未命名Todo";
 }
 
 const validExpectedDate =
@@ -105,6 +131,40 @@ export class HomeService {
       today: { ...stats, items: todayRows.map((row) => this.dailyItem(row)) },
       dueSoon,
       inProgress,
+      todos: this.todoSection(actor.id),
+    };
+  }
+
+  private todoSection(userId: number): HomeSection<HomeTodoItem> {
+    const { total } = this.db
+      .prepare(
+        "SELECT COUNT(*) AS total FROM todo_entries WHERE user_id=? AND is_completed=0",
+      )
+      .get(userId) as { total: number };
+    const rows = this.db
+      .prepare(
+        "SELECT id,substr(content,1,500) AS preview,updated_at FROM todo_entries WHERE user_id=? AND is_completed=0 ORDER BY updated_at DESC,id DESC LIMIT " +
+          homeTodoLimit,
+      )
+      .all(userId) as TodoRow[];
+    return {
+      total,
+      items: rows.map((row) => ({
+        key: `todo:${row.id}`,
+        id: row.id,
+        kind: "todo",
+        title: todoTitle(row.preview),
+        link: `/notes?kind=todo&item=${row.id}`,
+        status: "in_progress",
+        statusLabel: "进行中",
+        preview: row.preview,
+        context: null,
+        date: null,
+        plannedStartAt: null,
+        plannedEndAt: null,
+        updatedAt: row.updated_at,
+        reason: null,
+      })),
     };
   }
 

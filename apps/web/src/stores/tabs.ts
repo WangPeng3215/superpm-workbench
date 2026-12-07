@@ -105,7 +105,7 @@ const FEATURE_TAB_LABELS: Record<string, string> = {
   "/meetings": "会议记录",
   "/meetings/new": "新建会议",
   "/tasks": "每日任务",
-  "/notes": "便签",
+  "/notes": "待办事项",
   "/online-tools": "工具箱",
   "/notifications": "系统通知",
   "/settings": "系统设置",
@@ -312,7 +312,10 @@ export function restoreTabs() {
     else if (FEATURE_TAB_LABELS[path])
       tabsStore.tabs.push({
         ...common,
-        label: layout.labels[path] ?? FEATURE_TAB_LABELS[path],
+        label:
+          path === "/notes"
+            ? FEATURE_TAB_LABELS[path]
+            : (layout.labels[path] ?? FEATURE_TAB_LABELS[path]),
       });
     else continue;
   }

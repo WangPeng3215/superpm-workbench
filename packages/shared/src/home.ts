@@ -8,7 +8,8 @@ export const homeQuerySchema = z
 export const homeListLimit = 8;
 export const homeDueSoonLimit = 5;
 export const homeDueSoonDays = 7;
-export type HomeItemKind = "daily_task" | "requirement";
+export const homeTodoLimit = 6;
+export type HomeItemKind = "daily_task" | "requirement" | "todo";
 
 /** A navigable personal task or requirement summary. */
 export interface HomeItem {
@@ -40,6 +41,13 @@ export interface HomeRequirementItem extends HomeItem {
   currentStage: Stage;
 }
 
+/** Incomplete personal Todo projection; full Markdown is loaded in its editor. */
+export interface HomeTodoItem extends HomeItem {
+  kind: "todo";
+  status: "in_progress";
+  preview: string;
+}
+
 export interface HomeSection<T extends HomeItem = HomeItem> {
   items: T[];
   /** Matching records before the display limit. */
@@ -56,4 +64,5 @@ export interface HomeOverview {
   };
   dueSoon: HomeSection<HomeRequirementItem>;
   inProgress: HomeSection<HomeRequirementItem>;
+  todos: HomeSection<HomeTodoItem>;
 }

@@ -712,7 +712,7 @@ test("topbar tabs scroll when crowded and can close other or all tabs", async ({
     ["优化点", "optimization-points"],
     ["每日任务", "tasks"],
     ["会议记录", "meetings"],
-    ["便签", "notes"],
+    ["待办事项", "notes"],
     ["工具箱", "online-tools"],
     ["系统设置", "settings"],
   ]) {
@@ -919,7 +919,7 @@ test("workbench shell uses compact native theme and collapsed navigation", async
     "优化点",
     "每日任务",
     "会议记录",
-    "便签",
+    "待办事项",
     "工具箱",
   ]);
   await expect(page.locator(".topbar")).toHaveCSS("height", "52px");
@@ -954,25 +954,24 @@ test("settings shows version and update entry without contacting release source"
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("/settings");
-  await expect(page.locator(".settings-nav button")).toHaveCount(3);
-  await expect(
-    page.getByRole("button", { name: "本地存储", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("navigation", { name: "设置分类" })).toHaveCount(
+    0,
+  );
   const panel = page
     .locator("section.update-panel")
     .filter({ hasText: "版本与更新" });
-  await expect(panel).toBeHidden();
-  await page.getByRole("button", { name: "版本与更新", exact: true }).click();
   await expect(panel).toBeVisible();
   await expect(panel.getByText(/当前版本 \d+\.\d+\.\d+/)).toBeVisible();
   await expect(panel.getByRole("button", { name: "检查更新" })).toBeVisible();
   await expect(panel.getByText(/未检测到发布安装布局/)).toBeVisible();
-  await page.getByRole("button", { name: "功能模块", exact: true }).click();
-  const mcpModule = page
-    .locator(".module-row")
-    .filter({ hasText: "MCP 适配层" });
-  await expect(mcpModule).toHaveCount(1);
-  await expect(mcpModule.locator(".el-tag")).toHaveText("已接入");
+  await expect(page.locator("section.storage-panel")).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "更新日志", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "功能模块", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.locator(".module-row")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 

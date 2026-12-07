@@ -34,6 +34,7 @@ import { recoverNoteDrafts } from "../features/notes/note-draft";
 const SearchIcon = decorative(SearchOutlined);
 const PlusIcon = decorative(PlusOutlined);
 const ReloadIcon = decorative(ReloadOutlined);
+const props = defineProps<{ embedded?: boolean }>();
 
 type CardNote = Note & { clientKey: string; unavailable?: boolean };
 type FilterValue = "all" | NoteType | "pinned";
@@ -170,11 +171,12 @@ async function leaveNotes() {
   return false;
 }
 
-onBeforeRouteLeave(leaveNotes);
-const unregisterSession = registerEditingSession("/notes", {
-  flush: leaveNotes,
-});
+if (!props.embedded) onBeforeRouteLeave(leaveNotes);
+const unregisterSession = props.embedded
+  ? () => {}
+  : registerEditingSession("/notes", { flush: leaveNotes });
 onBeforeUnmount(unregisterSession);
+defineExpose({ leaveNotes, flush: leaveNotes, reloadNotes });
 
 async function reloadNotes() {
   if (!(await flushCards())) {
@@ -284,6 +286,7 @@ async function consumeCreateQuery() {
     if (route.path === "/notes" && route.query?.create === "1") {
       const query = { ...route.query };
       delete query.create;
+      if (props.embedded) query.view = "notes";
       await router.replace({ path: route.path, query });
     }
     creatingFromQuery = false;

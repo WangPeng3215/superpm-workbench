@@ -14,12 +14,10 @@ import {
   isAllowedExternalUrl,
   onlineToolCategoryLabels,
   onlineToolHost,
-  type Note,
   type OnlineTool,
 } from "@superpm/shared";
 import XlyEmpty from "../../components/ease-ui/xly-empty/index.vue";
 import { decorative } from "../../components/decorativeIcon";
-import NoteQuickDialog from "../notes/NoteQuickDialog.vue";
 import { categoryTone, onlineToolIcon } from "./icons";
 import {
   clampToolboxPlacement,
@@ -38,7 +36,6 @@ const route = useRoute();
 const router = useRouter();
 
 const open = ref(false);
-const quickNoteOpen = ref(false);
 const keyword = ref("");
 const placement = ref<ToolboxPlacement>(loadToolboxPlacement());
 const dragging = ref(false);
@@ -195,11 +192,7 @@ function goManage() {
 
 function openQuickNote() {
   open.value = false;
-  quickNoteOpen.value = true;
-}
-
-function onQuickNoteCreated(_note: Note) {
-  ElMessage.success("便签已创建，可在「便签」中继续编辑");
+  void router.push({ path: "/notes", query: { create: "1" } });
 }
 
 // ===== 拖动 =====
@@ -544,10 +537,6 @@ onUnmounted(() => {
       </section>
     </Transition>
   </Teleport>
-  <NoteQuickDialog
-    v-model:visible="quickNoteOpen"
-    @created="onQuickNoteCreated"
-  />
 </template>
 
 <style scoped>

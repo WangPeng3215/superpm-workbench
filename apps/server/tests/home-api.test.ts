@@ -38,6 +38,7 @@ describe("personal home HTTP API", () => {
       today: { total: 0, items: [], completedCount: 0, estimatedMinutes: 0 },
       dueSoon: { total: 0, items: [] },
       inProgress: { total: 0, items: [] },
+      todos: { total: 0, items: [] },
     });
     expect((await app.inject("/api/home?date=2026-02-30")).statusCode).toBe(
       400,
@@ -46,5 +47,50 @@ describe("personal home HTTP API", () => {
     expect((await app.inject("/api/home?date=2026-12-04")).json().date).toBe(
       "2026-12-04",
     );
+  });
+  it("returns only incomplete Todo summaries and links to the unified detail", async () => {
+    await authedInject(app);
+    const create = async (kind: "note" | "todo", content: string) =>
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/personal-items",
+          payload: { kind, content },
+        })
+      ).json();
+    await create("note", "首页不能显示的便签");
+    const completed = await create("todo", "首页不能显示的已完成Todo");
+    await app.inject({
+      method: "PATCH",
+      url: `/api/personal-items/todo/${completed.id}`,
+      payload: { expectedVersion: 1, status: "completed" },
+    });
+    const content = "# 首页Todo\n" + "正文".repeat(400);
+    const todo = await create("todo", content);
+    const response = await app.inject("/api/home");
+    expect(response.statusCode).toBe(200);
+    expect(response.json().todos).toEqual({
+      total: 1,
+      items: [
+        expect.objectContaining({
+          id: todo.id,
+          kind: "todo",
+          title: "首页Todo",
+          status: "in_progress",
+          statusLabel: "进行中",
+          preview: content.slice(0, 500),
+          link: `/notes?kind=todo&item=${todo.id}`,
+        }),
+      ],
+    });
+    expect(response.json().todos.items[0]).not.toHaveProperty("content");
+    await app.inject({
+      method: "DELETE",
+      url: `/api/personal-items/todo/${todo.id}`,
+    });
+    expect((await app.inject("/api/home")).json().todos).toEqual({
+      total: 0,
+      items: [],
+    });
   });
 });

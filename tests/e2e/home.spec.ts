@@ -1,5 +1,10 @@
 import { test, expect, type Page } from "@playwright/test";
-import type { HomeOverview } from "@superpm/shared";
+import {
+  homeTodoLimit,
+  type HomeOverview,
+  type PersonalItem,
+  type PersonalItemKind,
+} from "@superpm/shared";
 
 async function expectTextContrast(
   page: Page,
@@ -280,7 +285,12 @@ test("首页聚焦每日任务并打开对应任务", async ({ page }) => {
     await expect(
       page.getByRole("heading", { name: "个人工作台" }),
     ).toBeVisible();
-    for (const name of ["每日任务", "即将到期的需求", "进行中的需求"])
+    for (const name of [
+      "每日任务",
+      "Todo List",
+      "即将到期的需求",
+      "进行中的需求",
+    ])
       await expect(
         page.getByRole("heading", { name, exact: true }),
       ).toBeVisible();
@@ -350,10 +360,37 @@ test("首页快捷新建复用真实需求、任务与便签流程", async ({ pa
     .click();
   await page.goto("/home");
   await page.getByRole("link", { name: "新建便签", exact: true }).click();
-  await expect(page).toHaveURL(/\/notes$/);
-  await expect(page.locator(".note-card")).toHaveCount(1);
+  await expect(page).toHaveURL(/\/notes(?:[?].*)?$/);
+  const adding = page.getByRole("dialog", { name: "添加待办", exact: true });
+  await expect(adding).toBeVisible();
+  await expect(
+    adding.getByRole("radio", { name: "便签", exact: true }),
+  ).toBeChecked();
+  const noteContent = "首页快捷便签-" + Date.now() + "，刷新后仍保留完整正文";
+  await page
+    .locator('[contenteditable="true"][aria-label="待办内容"]')
+    .fill(noteContent);
+  await adding.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(adding).toBeHidden();
+  const notesResponse = await request.get(
+    "/api/personal-items?q=" + encodeURIComponent(noteContent),
+  );
+  expect(notesResponse.ok()).toBeTruthy();
+  const [createdNote] = await notesResponse.json();
+  expect(createdNote).toBeTruthy();
+  expect(createdNote.kind).toBe("note");
+  const saved = await (
+    await request.get("/api/personal-items/note/" + createdNote.id)
+  ).json();
+  expect(saved.content).toContain(noteContent);
   await page.reload();
-  await expect(page.locator(".note-card")).toHaveCount(0);
+  const item = page.getByTestId("personal-item-note-" + createdNote.id);
+  await expect(item).toContainText(noteContent);
+  await item.click();
+  await expect(
+    page.getByRole("dialog", { name: "待办详情", exact: true }),
+  ).toContainText(noteContent);
+  await request.delete("/api/personal-items/note/" + createdNote.id);
 });
 
 test("首页加载反馈、失败重试、空态和窄屏布局", async ({ page }) => {
@@ -369,6 +406,7 @@ test("首页加载反馈、失败重试、空态和窄屏布局", async ({ page 
     today: { items: [], total: 0, completedCount: 0, estimatedMinutes: 0 },
     dueSoon: { items: [], total: 0 },
     inProgress: { items: [], total: 0 },
+    todos: { items: [], total: 0 },
   };
   await page.route("**/api/home", async (route) => {
     attempts++;
@@ -384,10 +422,16 @@ test("首页加载反馈、失败重试、空态和窄屏布局", async ({ page 
   await expect(
     page.getByRole("status", { name: "正在加载个人工作台" }),
   ).toBeVisible();
+  await expect(page.locator(".home-loading .loading-panel")).toHaveCount(4);
   allowFirstResponse();
   await expect(page.getByRole("alert")).toContainText("测试服务暂不可用");
   await page.getByRole("button", { name: "重新加载", exact: true }).click();
-  for (const name of ["每日任务", "即将到期的需求", "进行中的需求"]) {
+  for (const name of [
+    "每日任务",
+    "Todo List",
+    "即将到期的需求",
+    "进行中的需求",
+  ]) {
     const region = page.getByRole("region", { name });
     await expect(region).toBeVisible();
     await expect(region).toContainText(/还没有|暂无|尚无|没有/);
@@ -440,6 +484,7 @@ function progressOverview(completedCount: number, total: number): HomeOverview {
     },
     dueSoon: { items: [], total: 0 },
     inProgress: { items: [], total: 0 },
+    todos: { items: [], total: 0 },
   };
 }
 
@@ -478,7 +523,12 @@ test("首页尊重减少动态偏好并保留内容和操作", async ({ page }) 
     route.fulfill({ json: progressOverview(2, 5) }),
   );
   await page.goto("/home");
-  for (const selector of [".home-header", ".home-today", ".home-due"]) {
+  for (const selector of [
+    ".home-header",
+    ".home-today",
+    ".home-todos",
+    ".home-due",
+  ]) {
     const element = page.locator(selector);
     await expect(element).toBeVisible();
     const motion = await element.evaluate((node) => {
@@ -499,7 +549,12 @@ test("首页尊重减少动态偏好并保留内容和操作", async ({ page }) 
         expect(Number(iterations)).toBeLessThanOrEqual(1);
     }
   }
-  for (const name of ["每日任务", "即将到期的需求", "进行中的需求"])
+  for (const name of [
+    "每日任务",
+    "Todo List",
+    "即将到期的需求",
+    "进行中的需求",
+  ])
     await expect(page.getByRole("region", { name, exact: true })).toBeVisible();
   await expect(
     page.getByRole("link", { name: "进度验证任务 3", exact: true }),
@@ -519,9 +574,7 @@ function shiftDate(date: string, days: number) {
   return value.toISOString().slice(0, 10);
 }
 
-test("首页仅展示每日任务、到期需求与进行中需求，并保持真实详情跳转", async ({
-  page,
-}) => {
+test("首页聚焦每日任务、Todo与需求，并保持真实详情跳转", async ({ page }) => {
   const request = page.request;
   const { today } = await (await request.get("/api/daily-tasks/active")).json();
   const projectName = "不应显示在个人首页的项目名称";
@@ -635,6 +688,7 @@ test("首页仅展示每日任务、到期需求与进行中需求，并保持�
   }
   await page.goto("/home");
   const daily = page.getByRole("region", { name: "每日任务" });
+  const todos = page.getByRole("region", { name: "Todo List", exact: true });
   const dueSoon = page.getByRole("region", { name: "即将到期的需求" });
   const inProgress = page.getByRole("region", { name: "进行中的需求" });
   await expect(daily).toContainText("先处理需求验收反馈");
@@ -670,19 +724,53 @@ test("首页仅展示每日任务、到期需求与进行中需求，并保持�
       exact: true,
     }),
   ).toHaveAttribute("aria-valuenow", "33");
+  await page.setViewportSize({ width: 1756, height: 1500 });
   await waitForHomeMotion(page);
   const dailyBox = (await daily.boundingBox())!;
+  const todoBox = (await todos.boundingBox())!;
   const dueBox = (await dueSoon.boundingBox())!;
   const progressBox = (await inProgress.boundingBox())!;
-  expect(dailyBox.x + dailyBox.width).toBeLessThanOrEqual(dueBox.x + 2);
-  expect(Math.abs(dailyBox.y - dueBox.y)).toBeLessThan(4);
-  expect(progressBox.y).toBeGreaterThanOrEqual(
-    Math.max(dailyBox.y + dailyBox.height, dueBox.y + dueBox.height) - 2,
-  );
-  expect(progressBox.x).toBeLessThanOrEqual(dailyBox.x + 2);
-  expect(progressBox.x + progressBox.width).toBeGreaterThanOrEqual(
-    dueBox.x + dueBox.width - 2,
-  );
+  const gridBox = (await home.locator(".home-content").boundingBox())!;
+  const available = await page.locator(".page-content").evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    const paddingLeft = Number.parseFloat(style.paddingLeft);
+    const paddingRight = Number.parseFloat(style.paddingRight);
+    const left =
+      bounds.left + Number.parseFloat(style.borderLeftWidth) + paddingLeft;
+    return {
+      left,
+      right: left + element.clientWidth - paddingLeft - paddingRight,
+    };
+  });
+  for (const [left, right] of [
+    [dailyBox, todoBox],
+    [progressBox, dueBox],
+  ] as const) {
+    expect(Math.abs(left.y - right.y)).toBeLessThanOrEqual(2);
+    expect(
+      Math.abs(left.y + left.height - right.y - right.height),
+    ).toBeLessThanOrEqual(2);
+    expect(left.x + left.width).toBeLessThanOrEqual(right.x);
+  }
+  expect(Math.abs(progressBox.x - dailyBox.x)).toBeLessThanOrEqual(2);
+  expect(Math.abs(progressBox.width - dailyBox.width)).toBeLessThanOrEqual(2);
+  expect(Math.abs(dueBox.x - todoBox.x)).toBeLessThanOrEqual(2);
+  expect(Math.abs(dueBox.width - todoBox.width)).toBeLessThanOrEqual(2);
+  expect(progressBox.y).toBeGreaterThanOrEqual(dailyBox.y + dailyBox.height);
+  expect(dueBox.y).toBeGreaterThanOrEqual(todoBox.y + todoBox.height);
+  expect(Math.abs(gridBox.x - available.left)).toBeLessThanOrEqual(2);
+  expect(
+    Math.abs(gridBox.x + gridBox.width - available.right),
+  ).toBeLessThanOrEqual(2);
+  expect(Math.abs(dailyBox.x - gridBox.x)).toBeLessThanOrEqual(2);
+  expect(Math.abs(dailyBox.y - gridBox.y)).toBeLessThanOrEqual(2);
+  expect(
+    Math.abs(todoBox.x + todoBox.width - gridBox.x - gridBox.width),
+  ).toBeLessThanOrEqual(2);
+  expect(
+    Math.abs(progressBox.y + progressBox.height - gridBox.y - gridBox.height),
+  ).toBeLessThanOrEqual(2);
   await expectPrimaryContrast(page, "light");
   await expect(
     dueSoon.locator('[data-tone="today"] .deadline-state'),
@@ -700,7 +788,7 @@ test("首页仅展示每日任务、到期需求与进行中需求，并保持�
   await expectTextContrast(page, "light", ".requirement-stage", "stage");
   await expectTextContrast(page, "light", ".task-state", "task-state");
   await moveToolboxToSidebar(page);
-  await page.setViewportSize({ width: 1440, height: 1200 });
+  await page.setViewportSize({ width: 1440, height: 1500 });
   await waitForHomeMotion(page);
   await expectHeaderContrast(page, "light");
   await home.scrollIntoViewIfNeeded();
@@ -723,9 +811,13 @@ test("首页仅展示每日任务、到期需求与进行中需求，并保持�
     inProgress.getByRole("link", { name: activeName, exact: true }),
   ).toBeVisible();
   const mobileDaily = (await daily.boundingBox())!;
+  const mobileTodos = (await todos.boundingBox())!;
   const mobileDue = (await dueSoon.boundingBox())!;
   const mobileProgress = (await inProgress.boundingBox())!;
   expect(mobileDaily.y + mobileDaily.height).toBeLessThanOrEqual(
+    mobileTodos.y + 2,
+  );
+  expect(mobileTodos.y + mobileTodos.height).toBeLessThanOrEqual(
     mobileDue.y + 2,
   );
   expect(mobileDue.y + mobileDue.height).toBeLessThanOrEqual(
@@ -752,7 +844,7 @@ test("首页仅展示每日任务、到期需求与进行中需求，并保持�
   await expectTextContrast(page, "dark", ".task-state", "task-state");
   await expectHeaderContrast(page, "dark");
   await home.screenshot({ path: "test-results/home-workflow-mobile-dark.png" });
-  await page.setViewportSize({ width: 1440, height: 1200 });
+  await page.setViewportSize({ width: 1440, height: 1500 });
   await waitForHomeMotion(page);
   await moveToolboxToSidebar(page);
   await expectHeaderContrast(page, "dark");
@@ -814,4 +906,152 @@ test("首页刷新失败保留已有内容并允许重新加载", async ({ page 
   await expect(
     daily.getByRole("link", { name: title, exact: true }),
   ).toBeVisible();
+});
+
+test("首页Todo仅展示本人未完成记录，限制六项并跳转完整Markdown详情", async ({
+  page,
+}) => {
+  const request = page.request;
+  const created: PersonalItem[] = [];
+  async function createItem(kind: PersonalItemKind, content: string) {
+    const response = await request.post("/api/personal-items", {
+      data: { kind, content },
+    });
+    expect(response.status()).toBe(201);
+    const item: PersonalItem = await response.json();
+    created.push(item);
+    return item;
+  }
+  const expectedTotal = homeTodoLimit + 2;
+  const title = `首页Todo完整详情-${Date.now()}`;
+  const content = `# ${title}\n\n**正文加粗内容**\n\n- [ ] 继续处理第一步\n\n${Array.from({ length: 70 }, (_, index) => `完整正文第${index}段，保留Markdown内容。`).join("\n\n")}\n\n首页Todo完整正文结尾`;
+  try {
+    for (let index = 0; index < expectedTotal - 1; index++)
+      await createItem("todo", `首页未完成Todo-${index}\n\n继续推进这件事。`);
+    const target = await createItem("todo", content);
+    const completed = await createItem("todo", "首页已完成Todo不应显示");
+    expect(
+      (
+        await request.patch(`/api/personal-items/todo/${completed.id}`, {
+          data: { expectedVersion: completed.version, status: "completed" },
+        })
+      ).status(),
+    ).toBe(200);
+    const note = await createItem("note", "首页便签不应显示为Todo");
+    const response = await request.get("/api/home");
+    expect(response.status()).toBe(200);
+    const overview: HomeOverview = await response.json();
+    expect(homeTodoLimit).toBe(6);
+    expect(overview.todos.total).toBe(expectedTotal);
+    expect(overview.todos.items).toHaveLength(homeTodoLimit);
+    expect(
+      overview.todos.items.every(
+        (item) => item.kind === "todo" && item.status === "in_progress",
+      ),
+    ).toBe(true);
+    expect(overview.todos.items.some((item) => item.id === target.id)).toBe(
+      true,
+    );
+    expect(overview.todos.items.some((item) => item.id === completed.id)).toBe(
+      false,
+    );
+
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await page.goto("/home");
+    const todos = page.getByRole("region", { name: "Todo List", exact: true });
+    await expect(todos).toBeVisible();
+    await expect(todos).toHaveAttribute("aria-labelledby", "home-todos-title");
+    await expect(todos.locator(".todo-row")).toHaveCount(homeTodoLimit);
+    await expect(todos.locator(".section-count")).toHaveText(
+      String(expectedTotal),
+    );
+    await expect(todos).not.toContainText(completed.content);
+    await expect(todos).not.toContainText(note.content);
+    for (const item of overview.todos.items) {
+      await expect(
+        todos.getByRole("link", {
+          name: `查看Todo：${item.title}`,
+          exact: true,
+        }),
+      ).toHaveAttribute("href", `/notes?kind=todo&item=${item.id}`);
+    }
+    const all = todos.getByRole("link", {
+      name: `查看全部 ${expectedTotal} 项`,
+      exact: true,
+    });
+    await expect(all).toHaveAttribute("href", "/notes?kind=todo");
+    await expect(
+      todos.getByRole("link", { name: "全部Todo", exact: true }),
+    ).toHaveAttribute("href", "/notes?kind=todo");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await waitForHomeMotion(page);
+    await expectNoHorizontalOverflow(page, "todos-desktop");
+    await todos.screenshot({
+      path: "test-results/home-todos-desktop.png",
+      animations: "disabled",
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await waitForHomeMotion(page);
+    await expectNoHorizontalOverflow(page, "todos-mobile");
+    await todos.screenshot({
+      path: "test-results/home-todos-mobile.png",
+      animations: "disabled",
+    });
+    await page
+      .getByRole("button", { name: "切换到深色模式", exact: true })
+      .click();
+    await expectNoHorizontalOverflow(page, "todos-mobile-dark");
+    await todos.screenshot({
+      path: "test-results/home-todos-mobile-dark.png",
+      animations: "disabled",
+    });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await todos
+      .getByRole("link", { name: `查看Todo：${title}`, exact: true })
+      .click();
+    await expect(page).toHaveURL(/\/notes$/);
+    const detail = page.getByRole("dialog", { name: "待办详情", exact: true });
+    await expect(detail).toBeVisible();
+    await expect(detail).toContainText(title);
+    await expect(detail).toContainText("首页Todo完整正文结尾");
+    await expect(detail.locator(".rich-document strong")).toHaveText(
+      "正文加粗内容",
+    );
+    await expect(
+      page
+        .getByRole("group", { name: "记录类型筛选", exact: true })
+        .getByRole("button", { name: "Todo", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+    const saved: PersonalItem = await (
+      await request.get(`/api/personal-items/todo/${target.id}`)
+    ).json();
+    expect(saved.content).toBe(content);
+    expect(saved.version).toBe(target.version);
+    await detail.getByRole("button", { name: "关闭", exact: true }).click();
+    await page
+      .locator(".sidebar")
+      .getByRole("link", { name: "首页", exact: true })
+      .click();
+    await todos
+      .getByRole("link", { name: `查看全部 ${expectedTotal} 项`, exact: true })
+      .click();
+    await expect(page).toHaveURL(/\/notes$/);
+    await expect(
+      page.getByRole("dialog", { name: "待办详情", exact: true }),
+    ).toBeHidden();
+    await expect(
+      page
+        .getByRole("group", { name: "记录类型筛选", exact: true })
+        .getByRole("button", { name: "Todo", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      page.locator('[data-testid^="personal-item-todo-"]'),
+    ).toHaveCount(expectedTotal + 1);
+    await expect(page.getByTestId(`personal-item-note-${note.id}`)).toHaveCount(
+      0,
+    );
+  } finally {
+    for (const item of created)
+      await request.delete(`/api/personal-items/${item.kind}/${item.id}`);
+  }
 });

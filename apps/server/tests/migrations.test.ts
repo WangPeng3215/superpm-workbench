@@ -1062,6 +1062,7 @@ describe("migrations 0017（便签）", () => {
       "updated_at",
       "archived_at",
       "user_id",
+      "version",
     ]);
     const indexes = (
       db

@@ -1106,6 +1106,8 @@ export * from "./online-tools.js";
 export * from "./meetings.js";
 export * from "./optimization-points.js";
 export * from "./notes.js";
+export * from "./todos.js";
+export * from "./personal-items.js";
 export * from "./projects.js";
 export * from "./project-tasks.js";
 export * from "./deliveries.js";

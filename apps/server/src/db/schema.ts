@@ -328,7 +328,10 @@ export const projectTasks = sqliteTable("project_tasks", {
   assigneeUserId: integer("assignee_user_id").notNull(),
   confirmerUserId: integer("confirmer_user_id").notNull(),
   dueDate: text("due_date"),
-  status: text("status").$type<ProjectTaskStatus>().notNull().default("pending"),
+  status: text("status")
+    .$type<ProjectTaskStatus>()
+    .notNull()
+    .default("pending"),
   previousStatus: text("previous_status").$type<ProjectTaskStatus>(),
   version: integer("version").notNull().default(1),
   createdBy: integer("created_by").notNull(),
@@ -337,7 +340,9 @@ export const projectTasks = sqliteTable("project_tasks", {
 });
 export const projectTaskSubmissions = sqliteTable("project_task_submissions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  taskId: integer("task_id").notNull().references(() => projectTasks.id),
+  taskId: integer("task_id")
+    .notNull()
+    .references(() => projectTasks.id),
   submittedBy: integer("submitted_by").notNull(),
   summary: text("summary").notNull().default(""),
   evidenceJson: text("evidence_json").notNull().default("[]"),
@@ -345,7 +350,10 @@ export const projectTaskSubmissions = sqliteTable("project_task_submissions", {
 });
 export const projectTaskReviews = sqliteTable("project_task_reviews", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  submissionId: integer("submission_id").notNull().unique().references(() => projectTaskSubmissions.id),
+  submissionId: integer("submission_id")
+    .notNull()
+    .unique()
+    .references(() => projectTaskSubmissions.id),
   reviewerUserId: integer("reviewer_user_id").notNull(),
   result: text("result").$type<"approved" | "returned">().notNull(),
   reason: text("reason").notNull().default(""),
@@ -353,56 +361,79 @@ export const projectTaskReviews = sqliteTable("project_task_reviews", {
 });
 export const projectTaskActions = sqliteTable("project_task_actions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  taskId: integer("task_id").notNull().references(() => projectTasks.id),
-  action: text("action").$type<ProjectTaskAction | "created" | "edit">().notNull(),
+  taskId: integer("task_id")
+    .notNull()
+    .references(() => projectTasks.id),
+  action: text("action")
+    .$type<ProjectTaskAction | "created" | "edit">()
+    .notNull(),
   actorUserId: integer("actor_user_id").notNull(),
   actorNameSnapshot: text("actor_name_snapshot").notNull(),
   reason: text("reason").notNull().default(""),
   payloadJson: text("payload_json").notNull().default("{}"),
   createdAt: text("created_at").notNull(),
 });
-export const deliveryAcceptanceRounds = sqliteTable("delivery_acceptance_rounds", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  deliveryId: integer("delivery_id").notNull(),
-  scopeVersionId: integer("scope_version_id").notNull(),
-  roundNo: integer("round_no").notNull(),
-  deliveryVersion: integer("delivery_version").notNull(),
-  status: text("status").$type<"pending" | "passed" | "failed" | "superseded">().notNull(),
-  deliveryNotes: text("delivery_notes").notNull().default(""),
-  submittedBy: integer("submitted_by").notNull(),
-  submittedAt: text("submitted_at").notNull(),
-  completedBy: integer("completed_by"),
-  completedAt: text("completed_at"),
-});
-export const deliveryAcceptanceEvidence = sqliteTable("delivery_acceptance_evidence", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  roundId: integer("round_id").notNull().references(() => deliveryAcceptanceRounds.id),
-  kind: text("kind").$type<"text" | "url" | "file">().notNull(),
-  sourceKind: text("source_kind").$type<"manual" | "external_url" | "requirement_file">().notNull(),
-  sourceResourceId: integer("source_resource_id"),
-  label: text("label").notNull(),
-  content: text("content"),
-  url: text("url"),
-  mimeType: text("mime_type"),
-  snapshotContent: blob("snapshot_content", { mode: "buffer" }),
-  immutable: integer("immutable", { mode: "boolean" }).notNull().default(false),
-  contentHash: text("content_hash"),
-  createdBy: integer("created_by").notNull(),
-  createdAt: text("created_at").notNull(),
-});
-export const deliveryAcceptanceItems = sqliteTable("delivery_acceptance_items", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  roundId: integer("round_id").notNull().references(() => deliveryAcceptanceRounds.id),
-  scopeItemId: integer("scope_item_id").notNull(),
-  requirementId: integer("requirement_id").notNull(),
-  requirementNo: text("requirement_no").notNull(),
-  requirementName: text("requirement_name").notNull(),
-  acceptanceCriteria: text("acceptance_criteria").notNull().default(""),
-  result: text("result").$type<"passed" | "failed">().notNull(),
-  reason: text("reason").notNull().default(""),
-  recordedBy: integer("recorded_by").notNull(),
-  recordedAt: text("recorded_at").notNull(),
-});
+export const deliveryAcceptanceRounds = sqliteTable(
+  "delivery_acceptance_rounds",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    deliveryId: integer("delivery_id").notNull(),
+    scopeVersionId: integer("scope_version_id").notNull(),
+    roundNo: integer("round_no").notNull(),
+    deliveryVersion: integer("delivery_version").notNull(),
+    status: text("status")
+      .$type<"pending" | "passed" | "failed" | "superseded">()
+      .notNull(),
+    deliveryNotes: text("delivery_notes").notNull().default(""),
+    submittedBy: integer("submitted_by").notNull(),
+    submittedAt: text("submitted_at").notNull(),
+    completedBy: integer("completed_by"),
+    completedAt: text("completed_at"),
+  },
+);
+export const deliveryAcceptanceEvidence = sqliteTable(
+  "delivery_acceptance_evidence",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    roundId: integer("round_id")
+      .notNull()
+      .references(() => deliveryAcceptanceRounds.id),
+    kind: text("kind").$type<"text" | "url" | "file">().notNull(),
+    sourceKind: text("source_kind")
+      .$type<"manual" | "external_url" | "requirement_file">()
+      .notNull(),
+    sourceResourceId: integer("source_resource_id"),
+    label: text("label").notNull(),
+    content: text("content"),
+    url: text("url"),
+    mimeType: text("mime_type"),
+    snapshotContent: blob("snapshot_content", { mode: "buffer" }),
+    immutable: integer("immutable", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    contentHash: text("content_hash"),
+    createdBy: integer("created_by").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+);
+export const deliveryAcceptanceItems = sqliteTable(
+  "delivery_acceptance_items",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    roundId: integer("round_id")
+      .notNull()
+      .references(() => deliveryAcceptanceRounds.id),
+    scopeItemId: integer("scope_item_id").notNull(),
+    requirementId: integer("requirement_id").notNull(),
+    requirementNo: text("requirement_no").notNull(),
+    requirementName: text("requirement_name").notNull(),
+    acceptanceCriteria: text("acceptance_criteria").notNull().default(""),
+    result: text("result").$type<"passed" | "failed">().notNull(),
+    reason: text("reason").notNull().default(""),
+    recordedBy: integer("recorded_by").notNull(),
+    recordedAt: text("recorded_at").notNull(),
+  },
+);
 // 手动修正审计：只追加
 export const dailyTimeEntryAudits = sqliteTable("daily_time_entry_audits", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -415,4 +446,63 @@ export const dailyTimeEntryAudits = sqliteTable("daily_time_entry_audits", {
   afterEndedAt: text("after_ended_at"),
   reason: text("reason").notNull().default(""),
   createdAt: text("created_at").notNull(),
+});
+
+export const todoLists = sqliteTable("todo_lists", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  userId: integer("user_id").notNull(),
+  title: text("title").notNull(),
+  isPinned: integer("is_pinned", { mode: "boolean" }).notNull().default(false),
+  isArchived: integer("is_archived", { mode: "boolean" })
+    .notNull()
+    .default(false),
+  version: integer("version").notNull().default(1),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+  archivedAt: text("archived_at"),
+});
+
+export const todoItems = sqliteTable("todo_items", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  userId: integer("user_id").notNull(),
+  listId: integer("list_id").references(() => todoLists.id, {
+    onDelete: "set null",
+  }),
+  title: text("title").notNull(),
+  notes: text("notes").notNull().default(""),
+  dueDate: text("due_date"),
+  isImportant: integer("is_important", { mode: "boolean" })
+    .notNull()
+    .default(false),
+  isCompleted: integer("is_completed", { mode: "boolean" })
+    .notNull()
+    .default(false),
+  completedAt: text("completed_at"),
+  sortOrder: integer("sort_order").notNull().default(0),
+  version: integer("version").notNull().default(1),
+  scheduledTaskId: integer("scheduled_task_id").references(
+    () => dailyTasks.id,
+    { onDelete: "set null" },
+  ),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const todoDocuments = sqliteTable("todo_documents", {
+  userId: integer("user_id").primaryKey(),
+  content: text("content").notNull().default(""),
+  version: integer("version").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const todoEntries = sqliteTable("todo_entries", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  userId: integer("user_id").notNull(),
+  content: text("content").notNull(),
+  isCompleted: integer("is_completed", { mode: "boolean" })
+    .notNull()
+    .default(false),
+  version: integer("version").notNull().default(1),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
 });

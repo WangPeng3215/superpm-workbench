@@ -19,6 +19,7 @@ import { clearAuthUser } from "./stores/auth";
 import { clearTabs, restoreTabs, syncRoute, tabsStore } from "./stores/tabs";
 import AppSidebar from "./components/layout/AppSidebar.vue";
 import AppTopbar from "./components/layout/AppTopbar.vue";
+import ProjectManagementIcon from "./components/icons/ProjectManagementIcon.vue";
 import GlobalToolbox from "./features/online-tools/GlobalToolbox.vue";
 import PendingCleanupActions from "./features/settings/PendingCleanupActions.vue";
 import {
@@ -31,8 +32,10 @@ const router = useRouter();
 const connected = ref(false);
 const bareLayout = computed(() => Boolean(route.meta.public));
 const cacheTabs = computed(() =>
-  tabsStore.tabs.filter((tab) =>
-    /^\/(requirements|projects)\/\d+$/.test(tab.path),
+  tabsStore.tabs.filter(
+    (tab) =>
+      /^\/(requirements|projects)\/\d+$/.test(tab.path) ||
+      tab.path === "/notes",
   ),
 );
 
@@ -78,12 +81,12 @@ watch(
 );
 
 const navigation = [
-  { path: "/projects", label: "项目管理", icon: ProjectOutlined },
+  { path: "/projects", label: "项目管理", icon: ProjectManagementIcon },
   { path: "/requirements", label: "需求列表", icon: ProjectOutlined },
   { path: "/optimization-points", label: "优化点", icon: BulbOutlined },
   { path: "/tasks", label: "每日任务", icon: CalendarOutlined },
   { path: "/meetings", label: "会议记录", icon: TeamOutlined },
-  { path: "/notes", label: "便签", icon: FileTextOutlined },
+  { path: "/notes", label: "待办事项", icon: FileTextOutlined },
   { path: "/online-tools", label: "工具箱", icon: ToolOutlined },
 ];
 onMounted(async () => {
@@ -180,7 +183,7 @@ async function submitChangePassword() {
       />
       <main class="page-content">
         <RouterView v-slot="{ Component, route: viewRoute }">
-          <!-- 需求详情按路由路径缓存：切换其他功能再返回时保留页签与已打开文档 -->
+          <!-- 按路由路径缓存详情及个人清单，切换功能时保留文档与编辑弹窗 -->
           <KeepAlive v-for="tab in cacheTabs" :key="tab.key" :max="1">
             <component
               :is="Component"

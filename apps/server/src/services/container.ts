@@ -15,6 +15,8 @@ import { DailyTaskService } from "./daily-tasks.js";
 import { OnlineToolService } from "./online-tools.js";
 import { MeetingService } from "./meetings.js";
 import { NoteService } from "./notes.js";
+import { TodoService } from "./todos.js";
+import { PersonalItemService } from "./personal-items.js";
 import { OptimizationPointService } from "./optimization-points.js";
 import { ProjectService } from "./projects.js";
 import { ProjectTaskService } from "./project-tasks.js";
@@ -51,6 +53,8 @@ export interface ServiceContainer {
   progress: RequirementProgressService;
   dailyTasks: DailyTaskService;
   notes: NoteService;
+  todos: TodoService;
+  personalItems: PersonalItemService;
   onlineTools: OnlineToolService;
   meetings: MeetingService;
   optimizationPoints: OptimizationPointService;
@@ -154,6 +158,8 @@ export function createServiceContainer(
     ),
     dailyTasks,
     notes: new NoteService(db, dailyTasks),
+    todos: new TodoService(rawDb),
+    personalItems: new PersonalItemService(rawDb),
     onlineTools: new OnlineToolService(db),
     meetings: new MeetingService(db),
     optimizationPoints,

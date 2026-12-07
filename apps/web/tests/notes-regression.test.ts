@@ -145,6 +145,14 @@ afterEach(() => {
 });
 
 describe("便签编辑回归", () => {
+  it("嵌入个人清单时由父页面聚合路由和编辑会话守卫", async () => {
+    const { state } = mountSource("pages/NotesPage.vue", { embedded: true });
+    await vue.nextTick();
+    expect(guards).toHaveLength(0);
+    expect(sessions.has("/notes")).toBe(false);
+    state.cardRefs.value = [{ flush: async () => false }];
+    expect(await state.leaveNotes()).toBe(false);
+  });
   it("干净卡片同步刷新返回的新正文", async () => {
     const { state, setProps } = mountSource("features/notes/NoteCard.vue", {
       note: original,

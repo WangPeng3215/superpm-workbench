@@ -73,8 +73,8 @@ export const router = createRouter({
     },
     {
       path: "/notes",
-      component: () => import("../pages/NotesPage.vue"),
-      meta: { title: "便签" },
+      component: () => import("../pages/PersonalListsPage.vue"),
+      meta: { title: "待办事项", keepAlive: true },
     },
     {
       path: "/online-tools",

@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import {
   ArrowRightOutlined,
   CalendarOutlined,
+  CheckSquareOutlined,
   CheckOutlined,
   ClockCircleOutlined,
   FireOutlined,
@@ -15,6 +16,7 @@ import { homeApi } from "../api/home";
 import { errorMessage } from "../api/client";
 import HomeWorkList from "../features/home/HomeWorkList.vue";
 import HomeDueSoon from "../features/home/HomeDueSoon.vue";
+import HomeTodoList from "../features/home/HomeTodoList.vue";
 import HomeRequirementList from "../features/home/HomeRequirementList.vue";
 import TaskFormDialog from "../features/daily-tasks/TaskFormDialog.vue";
 import { dateParts, formatEstimate } from "../features/daily-tasks/format";
@@ -119,26 +121,28 @@ onUnmounted(() => {
     </div>
     <div
       v-if="!overview && loading"
-      class="home-loading home-grid"
+      class="home-loading home-grid home-content"
       role="status"
       aria-label="正在加载个人工作台"
     >
       <span class="sr-only">正在加载个人工作台…</span>
-      <div class="home-panel loading-panel" aria-hidden="true">
-        <el-skeleton :rows="5" animated />
-      </div>
-      <div class="home-panel loading-panel" aria-hidden="true">
-        <el-skeleton :rows="5" animated />
-      </div>
       <div
-        class="home-panel loading-panel home-requirements"
+        v-for="panel in [
+          'home-today',
+          'home-todos',
+          'home-due',
+          'home-requirements',
+        ]"
+        :key="panel"
+        class="home-panel loading-panel"
+        :class="panel"
         aria-hidden="true"
       >
-        <el-skeleton :rows="4" animated />
+        <el-skeleton :rows="5" animated />
       </div>
     </div>
 
-    <div v-if="overview" class="home-grid">
+    <div v-if="overview" class="home-grid home-content">
       <section class="home-panel home-today" aria-labelledby="home-today-title">
         <div class="panel-heading">
           <div class="panel-title">
@@ -223,6 +227,41 @@ onUnmounted(() => {
         </p>
       </section>
 
+      <section class="home-panel home-todos" aria-labelledby="home-todos-title">
+        <div class="panel-heading">
+          <div class="panel-title">
+            <span class="panel-icon icon-teal"
+              ><CheckSquareOutlined aria-hidden="true"
+            /></span>
+            <h2 id="home-todos-title">Todo List</h2>
+            <span class="section-count">{{ overview.todos.total }}</span>
+          </div>
+          <RouterLink to="/notes?kind=todo" class="section-link"
+            >全部Todo<ArrowRightOutlined aria-hidden="true"
+          /></RouterLink>
+        </div>
+        <p class="panel-description">未完成的事项，继续推进。</p>
+        <HomeTodoList
+          v-if="overview.todos.items.length"
+          :items="overview.todos.items"
+        />
+        <div v-else class="home-empty todo-empty">
+          <span class="empty-symbol"><CheckOutlined aria-hidden="true" /></span>
+          <div>
+            <strong>暂时没有未完成的 Todo</strong>
+            <p>记录下来的待办，会在这里等你继续。</p>
+          </div>
+        </div>
+        <p
+          v-if="overview.todos.total > overview.todos.items.length"
+          class="list-limit"
+        >
+          显示最近更新的 {{ overview.todos.items.length }} 项，<RouterLink
+            to="/notes?kind=todo"
+            >查看全部 {{ overview.todos.total }} 项</RouterLink
+          >
+        </p>
+      </section>
       <section class="home-panel home-due" aria-labelledby="home-due-title">
         <div class="panel-heading">
           <div class="panel-title">
@@ -258,7 +297,6 @@ onUnmounted(() => {
           >
         </p>
       </section>
-
       <section
         class="home-panel home-requirements"
         aria-labelledby="home-requirements-title"
@@ -312,3 +350,52 @@ onUnmounted(() => {
 
 <style src="../features/home/home-theme.css"></style>
 <style scoped src="../features/home/home-page.css"></style>
+<style scoped>
+.home-content {
+  grid-template-areas:
+    "today todos"
+    "requirements due";
+  grid-template-rows: auto auto;
+}
+.home-today {
+  grid-area: today;
+}
+.home-due {
+  grid-area: due;
+}
+.home-content .home-requirements {
+  grid-area: requirements;
+  container: home-requirements / inline-size;
+}
+.home-todos {
+  grid-area: todos;
+  border-color: var(--home-teal-bd);
+}
+.home-todos .section-count,
+.icon-teal {
+  color: var(--home-teal-fg);
+  background: var(--home-teal-soft);
+}
+.todo-empty {
+  min-height: 96px;
+  padding: 22px 0 26px;
+}
+.todo-empty .empty-symbol {
+  color: var(--home-teal-fg);
+  background: var(--home-teal-soft);
+  border-color: var(--home-teal-bd);
+}
+.home-due .due-empty {
+  min-height: 112px;
+}
+@media (max-width: 850px) {
+  .home-content {
+    grid-template-areas:
+      "today"
+      "todos"
+      "due"
+      "requirements";
+    grid-template-rows: auto;
+  }
+}
+</style>

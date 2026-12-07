@@ -176,6 +176,14 @@ afterEach(() => {
 });
 
 describe("首页一次性新建入口", () => {
+  it("个人清单内消费新建便签参数后保留文字便签视图", async () => {
+    route.path = "/notes";
+    route.query = { create: "1", source: "home" };
+    const state = mountSource("pages/NotesPage.vue", { embedded: true });
+    await settle();
+    expect(state.notes.value).toHaveLength(1);
+    expect(route.query).toEqual({ source: "home", view: "notes" });
+  });
   it("需求新建等待列表及草稿恢复完成，并仅消费自己的参数", async () => {
     route.query = { create: "1", q: "保留筛选" };
     mountSource("features/requirements/RequirementTable.vue");

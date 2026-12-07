@@ -45,6 +45,26 @@ afterEach(() => {
 });
 
 describe("页签布局持久化", () => {
+  it("历史便签页签恢复后使用待办事项的新名称", () => {
+    vi.stubGlobal("localStorage", storage);
+    authStore.user = {
+      id: 31,
+      username: "test",
+      displayName: "测试",
+      isAdmin: false,
+    };
+    storage.setItem(
+      "superpm.workbench.tab-layout.v1.31",
+      JSON.stringify({
+        paths: ["/notes"],
+        labels: { "/notes": "便签" },
+        order: ["/notes"],
+        pinned: [],
+      }),
+    );
+    restoreTabs();
+    expect(tabsStore.tabs[0]?.label).toBe("待办事项");
+  });
   it("项目详情识别实体并保留独立编号标题", () => {
     vi.stubGlobal("localStorage", storage);
     authStore.user = {
