@@ -170,11 +170,12 @@ describe("pinned SOP Skill catalog", () => {
       "superpm-acceptance-review",
     ]) {
       const skill = getSopSkills().find((item) => item.id === id)!;
+      // Git may check out Markdown as CRLF; compare its canonical text body.
       expect(skill.instructions).toBe(
         readFileSync(
           new URL(`../../../.agents/skills/${id}/SKILL.md`, import.meta.url),
           "utf8",
-        ),
+        ).replace(/\r\n/g, "\n"),
       );
     }
   });
