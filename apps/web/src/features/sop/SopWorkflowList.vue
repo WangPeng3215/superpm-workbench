@@ -6,6 +6,8 @@ const props = defineProps<{
   workflows: SopWorkflowSummary[];
   selectedId: string | null;
   busy?: boolean;
+  compact?: boolean;
+  hideCreate?: boolean;
 }>();
 const emit = defineEmits<{
   create: [];
@@ -25,9 +27,13 @@ const filtered = computed(() =>
 </script>
 
 <template>
-  <section class="sop-panel sop-workflow-list" aria-label="我的工作流">
+  <section
+    class="sop-panel sop-workflow-list"
+    :class="{ 'is-compact': compact }"
+    aria-label="我的工作流"
+  >
     <div class="sop-panel-title sop-workflow-heading">
-      <div>
+      <div v-if="!compact">
         <strong>我的工作流</strong>
         <p class="sop-muted">当前账号私有 · {{ workflows.length }} 个工作流</p>
       </div>
@@ -38,7 +44,11 @@ const filtered = computed(() =>
           aria-label="搜索工作流"
           placeholder="搜索工作流"
           clearable
-        /><el-button type="primary" :disabled="busy" @click="emit('create')"
+        /><el-button
+          v-if="!hideCreate"
+          type="primary"
+          :disabled="busy"
+          @click="emit('create')"
           >新建空白工作流</el-button
         >
       </div>

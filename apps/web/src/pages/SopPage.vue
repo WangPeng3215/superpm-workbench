@@ -26,6 +26,7 @@ import SopFeedbackPanel from "../features/sop/SopFeedbackPanel.vue";
 import SopWorkflowList from "../features/sop/SopWorkflowList.vue";
 import { formatSopDate, runStatusLabels } from "../features/sop/model";
 import "../features/sop/sop.css";
+import "../features/sop/sop-studio.css";
 
 const route = useRoute();
 const router = useRouter();
@@ -38,6 +39,8 @@ const selectedRun = ref<SopRun | null>(null);
 const definitionEditor = ref<InstanceType<typeof SopDefinitionEditor>>();
 const configurationDirty = ref(false);
 const activeTab = ref(route.query.run ? "runs" : "configuration");
+const workflowPickerOpen = ref(false);
+const globalBindingsOpen = ref(false);
 const keyword = ref("");
 const selectedId = ref(
   typeof route.query.workflowId === "string" ? route.query.workflowId : null,
@@ -166,9 +169,14 @@ function clearRunSelection() {
   runError.value = "";
 }
 async function selectWorkflow(id: string) {
-  if (id === selectedId.value || workflowBusy.value) return;
+  if (workflowBusy.value) return;
+  if (id === selectedId.value) {
+    workflowPickerOpen.value = false;
+    return;
+  }
   if (!(await (definitionEditor.value?.confirmLeave() ?? true))) return;
   if (disposed) return;
+  workflowPickerOpen.value = false;
   selectedId.value = id;
   configurationDirty.value = false;
   const query: typeof route.query = { ...route.query, workflowId: id };
@@ -188,6 +196,7 @@ async function installWorkflow(value: SopWorkflowDetail) {
   ++overviewRequest;
   ++workflowRequest;
   upsertWorkflow(value);
+  workflowPickerOpen.value = false;
   selectedId.value = value.id;
   selectedWorkflow.value = value;
   configurationDirty.value = false;
@@ -425,17 +434,123 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="sop-page">
-    <header class="sop-page-heading">
-      <div>
-        <span class="sop-eyebrow">产品工作流 · 独立试验</span>
-        <h1>SOP 试验室</h1>
-        <p>编辑并发布 SOP，管理 Harness 授权，查看 Harness 执行记录。</p>
+  <div
+    class="sop-page sop-studio"
+    :class="{ 'is-configuring': activeTab === 'configuration' }"
+  >
+    <header class="sop-studio-heading">
+      <div class="sop-studio-identity">
+        <span class="sop-studio-mark" aria-hidden="true">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+          >
+            <rect x="3" y="3" width="6" height="6" rx="1.5" />
+            <rect x="15" y="15" width="6" height="6" rx="1.5" />
+            <path d="M6 9v6a3 3 0 0 0 3 3h6M9 6h6a3 3 0 0 1 3 3v6" />
+          </svg>
+        </span>
+        <h1>SOP 工作流</h1>
+        <span class="sop-studio-divider" aria-hidden="true"></span>
+        <button
+          class="sop-workflow-picker"
+          aria-label="工作流管理"
+          :aria-expanded="workflowPickerOpen"
+          aria-controls="sop-workflow-picker-panel"
+          :title="selectedWorkflow?.name || '选择工作流'"
+          :disabled="!overview"
+          @click="workflowPickerOpen = true"
+        >
+          <span>{{ selectedWorkflow?.name || "选择工作流" }}</span>
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            aria-hidden="true"
+          >
+            <path d="m4 6 4 4 4-4" />
+          </svg>
+        </button>
       </div>
-      <el-button :loading="loading" :disabled="loading" @click="refresh"
-        >刷新</el-button
-      >
+      <div class="sop-studio-heading-actions">
+        <el-button
+          :disabled="!overview || workflowBusy"
+          @click="createWorkflow"
+        >
+          <svg
+            class="sop-studio-button-icon"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            aria-hidden="true"
+          >
+            <path d="M8 3v10M3 8h10" />
+          </svg>
+          新建空白工作流
+        </el-button>
+        <el-button
+          class="sop-studio-refresh"
+          :loading="loading"
+          :disabled="loading"
+          aria-label="刷新"
+          title="刷新"
+          @click="refresh"
+        >
+          <svg
+            v-if="!loading"
+            viewBox="0 0 18 18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            aria-hidden="true"
+          >
+            <path d="M14.7 6a6 6 0 1 0 .3 5M14.7 2.7V6h-3.3" />
+          </svg>
+        </el-button>
+      </div>
     </header>
+    <el-drawer
+      v-model="workflowPickerOpen"
+      title="我的工作流"
+      direction="ltr"
+      size="min(480px, calc(100vw - 24px))"
+      class="sop-workflow-drawer"
+      :destroy-on-close="false"
+    >
+      <div id="sop-workflow-picker-panel">
+        <div
+          v-if="workflowError && workflowPickerOpen"
+          class="sop-error"
+          role="alert"
+        >
+          {{ workflowError }}
+        </div>
+        <SopWorkflowList
+          v-if="overview"
+          :workflows="overview.workflows"
+          :selected-id="selectedId"
+          :busy="workflowBusy"
+          compact
+          hide-create
+          @select="selectWorkflow"
+          @copy="copyWorkflow"
+          @status="setWorkflowStatus"
+          @delete="deleteWorkflow"
+        />
+      </div>
+    </el-drawer>
+    <el-drawer
+      v-model="globalBindingsOpen"
+      title="Harness 授权"
+      size="min(760px, 100vw)"
+      class="sop-workflow-drawer"
+    >
+      <SopHarnessBindings v-if="globalBindingsOpen" />
+    </el-drawer>
     <div v-if="error" class="sop-error" role="alert">
       <p>{{ error }}</p>
       <el-button :disabled="loading" @click="refresh">重试连接</el-button>
@@ -446,18 +561,11 @@ onMounted(async () => {
       animated
       class="sop-panel sop-loading"
     />
-    <SopWorkflowList
-      v-if="overview"
-      :workflows="overview.workflows"
-      :selected-id="selectedId"
-      :busy="workflowBusy"
-      @create="createWorkflow"
-      @select="selectWorkflow"
-      @copy="copyWorkflow"
-      @status="setWorkflowStatus"
-      @delete="deleteWorkflow"
-    />
-    <div v-if="workflowError" class="sop-error" role="alert">
+    <div
+      v-if="workflowError && !workflowPickerOpen"
+      class="sop-error"
+      role="alert"
+    >
       <p>{{ workflowError }}</p>
       <el-button
         v-if="selectedId"
@@ -475,7 +583,7 @@ onMounted(async () => {
     <el-tabs
       v-if="overview && selectedWorkflow && selectedWorkflow.id === selectedId"
       v-model="activeTab"
-      class="sop-tabs"
+      class="sop-tabs sop-studio-tabs"
     >
       <el-tab-pane
         name="configuration"
@@ -487,13 +595,21 @@ onMounted(async () => {
           :template="selectedWorkflow.template"
           :skills="overview.skills"
           @saved="acceptTemplate"
-          @dirty="configurationDirty = $event" /><SopVersionHistory
+          @dirty="configurationDirty = $event"
+        />
+      </el-tab-pane>
+      <el-tab-pane name="history" label="版本历史">
+        <SopVersionHistory
           :key="selectedWorkflow.id"
           :workflow-id="selectedWorkflow.id"
           :template="selectedWorkflow.template"
           :configuration-dirty="configurationDirty"
-          @restored="acceptTemplate" /><SopHarnessBindings
-      /></el-tab-pane>
+          @restored="acceptTemplate"
+        />
+      </el-tab-pane>
+      <el-tab-pane name="bindings" label="Harness 授权">
+        <SopHarnessBindings />
+      </el-tab-pane>
       <el-tab-pane name="feedback" label="干预反馈">
         <SopFeedbackPanel
           :key="selectedWorkflow.id"
@@ -604,8 +720,33 @@ onMounted(async () => {
       />
       <el-skeleton v-else-if="runLoading" :rows="6" animated />
     </section>
-    <SopHarnessBindings
-      v-else-if="overview && !selectedWorkflow && !workflowLoading"
-    />
+    <section
+      v-else-if="
+        overview && !selectedWorkflow && !workflowLoading && !selectedId
+      "
+      class="sop-studio-empty"
+    >
+      <div class="sop-studio-empty-symbol" aria-hidden="true">
+        <svg
+          viewBox="0 0 40 40"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+        >
+          <rect x="4" y="15" width="10" height="10" rx="3" />
+          <rect x="26" y="4" width="10" height="10" rx="3" />
+          <rect x="26" y="26" width="10" height="10" rx="3" />
+          <path
+            d="M14 20h5a3 3 0 0 0 3-3v-5a3 3 0 0 1 3-3h1M19 20a3 3 0 0 1 3 3v5a3 3 0 0 0 3 3h1"
+          />
+        </svg>
+      </div>
+      <h2>从一张空白画布开始</h2>
+      <p>新建工作流，添加节点，编排适合自己的 SOP。</p>
+      <el-button :disabled="workflowBusy" @click="workflowPickerOpen = true"
+        >管理已有工作流</el-button
+      >
+      <el-button @click="globalBindingsOpen = true">Harness 授权管理</el-button>
+    </section>
   </div>
 </template>

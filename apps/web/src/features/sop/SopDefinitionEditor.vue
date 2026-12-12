@@ -14,6 +14,8 @@ import {
   type SopSkillSummary,
   type SopTemplate,
 } from "@superpm/shared";
+import SopWorkflowCanvas from "./SopWorkflowCanvas.vue";
+import "./sop-editor.css";
 import { sopApi } from "../../api/sop";
 import { ApiError, errorMessage } from "../../api/client";
 import { authStore } from "../../stores/auth";
@@ -44,6 +46,14 @@ const draft = ref<SopDefinitionInput>(editableDefinition(props.template.draft));
 const base = ref(JSON.stringify(draft.value));
 const baseVersion = ref(props.template.version);
 const selected = ref<string | undefined>(draft.value.nodes[0]?.id);
+const inspectorOpen = ref(
+  typeof window === "undefined" ||
+    !window.matchMedia ||
+    window.matchMedia("(min-width: 761px)").matches,
+);
+const inspectorTab = ref<"node" | "workflow">(
+  draft.value.nodes.length ? "node" : "workflow",
+);
 const busy = ref(false);
 const error = ref("");
 const restored = ref(false);
@@ -192,8 +202,7 @@ async function validate(mode: "draft" | "publish" = "publish") {
   showValidation.value = true;
   const errors = definitionIssues(draft.value, props.skills, mode);
   if (errors.length) {
-    if (errors[0]?.nodeIndex !== undefined)
-      selected.value = draft.value.nodes[errors[0].nodeIndex]?.id;
+    revealIssue(errors[0]?.nodeIndex);
     await nextTick();
     summary.value?.focus();
     return false;
@@ -356,6 +365,35 @@ onBeforeUnmount(() => {
 });
 defineExpose({ confirmLeave, isDirty: () => dirty.value });
 
+function selectNode(id: string, openInspector = true) {
+  if (!draft.value.nodes.some((item) => item.id === id)) return;
+  selected.value = id;
+  if (openInspector) {
+    inspectorOpen.value = true;
+    inspectorTab.value = "node";
+  }
+}
+function reorderNodes(ids: string[]) {
+  if (
+    busy.value ||
+    ids.length !== draft.value.nodes.length ||
+    new Set(ids).size !== ids.length
+  )
+    return;
+  const items = new Map(draft.value.nodes.map((item) => [item.id, item]));
+  if (ids.some((id) => !items.has(id))) return;
+  draft.value.nodes = ids.map((id) => items.get(id)!);
+}
+function showInspector(tab: "node" | "workflow") {
+  inspectorTab.value = tab;
+  inspectorOpen.value = true;
+}
+function revealIssue(nodeIndex?: number) {
+  if (nodeIndex !== undefined) {
+    const id = draft.value.nodes[nodeIndex]?.id;
+    if (id) selectNode(id);
+  } else showInspector("workflow");
+}
 function addNode() {
   if (busy.value) return;
   const item: SopNode = {
@@ -373,7 +411,7 @@ function addNode() {
     skippable: false,
   };
   draft.value.nodes.push(item);
-  selected.value = item.id;
+  selectNode(item.id);
 }
 function duplicateNode() {
   if (busy.value || !node.value) return;
@@ -382,7 +420,7 @@ function duplicateNode() {
     id: crypto.randomUUID(),
   };
   draft.value.nodes.splice(selectedIndex.value + 1, 0, item);
-  selected.value = item.id;
+  selectNode(item.id);
 }
 function deleteNode() {
   if (busy.value || !node.value) return;
@@ -468,38 +506,35 @@ const fields: {
 </script>
 
 <template>
-  <div class="sop-definition">
-    <div class="sop-banner">
-      <div>
-        <strong>自定义线性工作流</strong>
-        <p>
-          按列表顺序执行，共
-          {{ draft.nodes.length }} 个节点。草稿允许暂时为空，发布前请补全配置。
-        </p>
-      </div>
-      <div class="sop-tags">
-        <el-tag effect="plain">草稿 v{{ baseVersion }}</el-tag
-        ><el-tag
-          :type="template.published ? 'success' : 'info'"
-          effect="plain"
-          >{{
-            template.published
-              ? `已发布 v${template.published.version}`
-              : "尚未发布"
-          }}</el-tag
+  <div class="sop-definition sop-editor">
+    <div class="sop-banner sop-editor-toolbar">
+      <div class="sop-editor-title">
+        <span class="sop-editor-overline">WORKFLOW</span>
+        <strong>{{ draft.name || "未命名工作流" }}</strong>
+        <span class="sop-editor-count"
+          >{{ draft.nodes.length }} 个节点 · 线性流程</span
         >
       </div>
-    </div>
-    <div class="sop-toolbar">
-      <span class="sop-muted" aria-live="polite"
-        >{{ dirty ? "有未保存修改" : "配置已保存"
-        }}<span v-if="restored"> · 已恢复本机草稿</span></span
-      >
-      <div class="sop-actions">
-        <el-button :disabled="busy" @click="check">校验配置</el-button
-        ><el-button :disabled="!dirty || busy" :loading="busy" @click="save"
+      <div class="sop-editor-actions">
+        <el-button :disabled="busy" aria-label="添加节点" @click="addNode">
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            aria-hidden="true"
+          >
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          添加节点
+        </el-button>
+        <el-button :disabled="busy" @click="check">校验配置</el-button>
+        <el-button :disabled="!dirty || busy" :loading="busy" @click="save"
           >保存草稿</el-button
-        ><el-button
+        >
+        <el-button
           type="primary"
           :disabled="dirty || busy"
           :loading="busy"
@@ -507,10 +542,31 @@ const fields: {
           >发布版本</el-button
         >
       </div>
+      <div class="sop-editor-state">
+        <span
+          class="sop-editor-save-state"
+          :class="{ dirty }"
+          aria-live="polite"
+        >
+          {{ dirty ? "有未保存修改" : "配置已保存"
+          }}<span v-if="restored"> · 已恢复本机草稿</span>
+        </span>
+        <div class="sop-tags">
+          <el-tag size="small" effect="plain">草稿 v{{ baseVersion }}</el-tag>
+          <el-tag
+            size="small"
+            :type="template.published ? 'success' : 'info'"
+            effect="plain"
+            >{{
+              template.published
+                ? "已发布 v" + template.published.version
+                : "尚未发布"
+            }}</el-tag
+          >
+        </div>
+        <span v-if="dirty" class="sop-editor-save-hint">保存后可发布</span>
+      </div>
     </div>
-    <p v-if="dirty" class="sop-hint">
-      发布前请先保存草稿；修改不会影响已经开始的试跑。
-    </p>
     <el-alert
       v-if="storageFailed"
       type="warning"
@@ -518,11 +574,11 @@ const fields: {
       title="本机草稿存储不可用，请及时保存配置。"
       show-icon
     />
-    <div v-if="error" class="sop-error" role="alert">
+    <div v-if="error" class="sop-error sop-editor-notice" role="alert">
       <p>{{ error }}</p>
       <div v-if="conflict" class="sop-actions">
-        <el-button @click="copyDraft">复制我的草稿</el-button
-        ><el-button :disabled="busy" @click="reloadServer"
+        <el-button @click="copyDraft">复制我的草稿</el-button>
+        <el-button :disabled="busy" @click="reloadServer"
           >载入服务器版本</el-button
         >
       </div>
@@ -530,222 +586,316 @@ const fields: {
     <div
       v-if="issues.length"
       ref="summary"
-      class="sop-error"
+      class="sop-error sop-editor-validation"
       role="alert"
       tabindex="-1"
     >
       <strong>请先修正 {{ issues.length }} 项配置</strong>
       <ul>
         <li v-for="(issue, index) in issues" :key="index">
-          <button
-            class="sop-text-button"
-            @click="
-              issue.nodeIndex !== undefined &&
-              (selected = draft.nodes[issue.nodeIndex]?.id)
-            "
-          >
+          <button class="sop-text-button" @click="revealIssue(issue.nodeIndex)">
             {{
               issue.nodeIndex !== undefined
-                ? `第 ${issue.nodeIndex + 1} 步：`
+                ? "第 " + (issue.nodeIndex + 1) + " 步："
                 : ""
             }}{{ issue.message }}
           </button>
         </li>
       </ul>
     </div>
-    <div class="sop-config-grid">
-      <aside class="sop-panel sop-node-list" aria-label="SOP 节点">
-        <div class="sop-panel-title">
-          <strong>流程节点 · {{ draft.nodes.length }}</strong
-          ><el-button size="small" :disabled="busy" @click="addNode"
-            >添加节点</el-button
+    <div
+      class="sop-editor-workspace"
+      :class="{ 'inspector-closed': !inspectorOpen }"
+    >
+      <div class="sop-editor-canvas-area">
+        <SopWorkflowCanvas
+          :nodes="draft.nodes"
+          :selected-id="selected"
+          :workflow-id="workflowId"
+          :account-id="authStore.user?.id"
+          :disabled="busy"
+          :invalid-node-ids="
+            issues.flatMap((issue) =>
+              issue.nodeIndex !== undefined && draft.nodes[issue.nodeIndex]
+                ? [draft.nodes[issue.nodeIndex]!.id]
+                : [],
+            )
+          "
+          @select="selectNode"
+          @add="addNode"
+          @reorder="reorderNodes"
+        />
+        <button
+          v-if="!inspectorOpen"
+          class="sop-editor-open-inspector"
+          @click="inspectorOpen = true"
+          aria-label="打开配置面板"
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            aria-hidden="true"
           >
-        </div>
-        <ol>
-          <li v-for="(item, index) in draft.nodes" :key="item.id">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <path d="M15 4v16" />
+          </svg>
+          配置面板
+        </button>
+      </div>
+      <aside
+        v-show="inspectorOpen"
+        class="sop-editor-inspector"
+        aria-label="工作流配置"
+      >
+        <div class="sop-editor-inspector-heading">
+          <div
+            class="sop-editor-inspector-tabs"
+            role="group"
+            aria-label="配置类别"
+          >
             <button
-              class="sop-node-button"
-              :class="{ selected: selected === item.id }"
-              :aria-current="selected === item.id ? 'step' : undefined"
-              @click="selected = item.id"
+              :class="{ active: inspectorTab === 'node' }"
+              :aria-pressed="inspectorTab === 'node'"
+              @click="showInspector('node')"
             >
-              <span class="sop-node-number">{{
-                String(index + 1).padStart(2, "0")
-              }}</span
-              ><span class="sop-node-copy"
-                ><strong>{{ item.name || "未命名节点" }}</strong
-                ><small>{{
-                  item.skippable ? "允许跳过" : "不可跳过"
-                }}</small></span
-              ><span
-                v-if="issues.some((issue) => issue.nodeIndex === index)"
-                class="sop-node-warning"
-                aria-label="配置待修正"
-                >!</span
-              >
+              节点配置
             </button>
-          </li>
-        </ol>
-        <p v-if="!draft.nodes.length" class="sop-node-empty sop-muted">
-          添加第一个节点，开始设计工作流。
-        </p>
-      </aside>
-      <section class="sop-panel sop-config-form" aria-label="工作流配置">
-        <el-form label-position="top" :disabled="busy" @submit.prevent="save">
-          <div class="sop-form-pair">
-            <el-form-item label="工作流名称" :error="fieldError('name')"
-              ><el-input
-                v-model="draft.name"
-                aria-label="工作流名称"
-                maxlength="100"
-                show-word-limit /></el-form-item
-            ><el-form-item label="工作流说明"
-              ><el-input
-                v-model="draft.description"
-                aria-label="工作流说明"
-                maxlength="5000"
-            /></el-form-item>
+            <button
+              :class="{ active: inspectorTab === 'workflow' }"
+              :aria-pressed="inspectorTab === 'workflow'"
+              @click="showInspector('workflow')"
+            >
+              工作流设置
+            </button>
           </div>
-          <template v-if="node">
-            <div class="sop-section-heading">
-              <div>
-                <span class="sop-eyebrow"
-                  >第 {{ selectedIndex + 1 }} /
-                  {{ draft.nodes.length }} 步</span
-                >
-                <h2>{{ node.name || "未命名节点" }}</h2>
+          <button
+            class="sop-editor-close"
+            aria-label="关闭配置面板"
+            @click="inspectorOpen = false"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              aria-hidden="true"
+            >
+              <path d="m6 6 12 12M6 18 18 6" />
+            </svg>
+          </button>
+        </div>
+        <div class="sop-editor-inspector-scroll">
+          <el-form label-position="top" :disabled="busy" @submit.prevent="save">
+            <div
+              v-show="inspectorTab === 'workflow'"
+              class="sop-editor-workflow-settings"
+            >
+              <div class="sop-editor-section-title">
+                <span class="sop-eyebrow">基本信息</span>
+                <h2>工作流设置</h2>
+                <p class="sop-muted">命名这条工作流，说明它要完成的工作。</p>
               </div>
-              <div class="sop-actions">
-                <el-button
-                  :disabled="busy || selectedIndex <= 0"
-                  aria-label="上移节点"
-                  @click="moveNode(-1)"
-                  >上移</el-button
-                ><el-button
-                  :disabled="busy || selectedIndex >= draft.nodes.length - 1"
-                  aria-label="下移节点"
-                  @click="moveNode(1)"
-                  >下移</el-button
-                ><el-button
-                  :disabled="busy"
-                  aria-label="复制节点"
-                  @click="duplicateNode"
-                  >复制</el-button
-                ><el-button
-                  type="danger"
-                  plain
-                  :disabled="busy"
-                  aria-label="删除节点"
-                  @click="deleteNode"
-                  >删除</el-button
-                >
+              <el-form-item label="工作流名称" :error="fieldError('name')">
+                <el-input
+                  v-model="draft.name"
+                  aria-label="工作流名称"
+                  maxlength="100"
+                  show-word-limit
+                />
+              </el-form-item>
+              <el-form-item label="工作流说明">
+                <el-input
+                  v-model="draft.description"
+                  aria-label="工作流说明"
+                  type="textarea"
+                  :rows="5"
+                  maxlength="5000"
+                  placeholder="描述适用场景与预期结果"
+                />
+              </el-form-item>
+              <div class="sop-editor-info">
+                <strong>发布与执行</strong>
+                <p>
+                  保存草稿后发布，新试跑使用发布版本。已有试跑保留原始配置。
+                </p>
+                <p>节点按画布连线顺序执行，拖动位置只调整布局。</p>
               </div>
             </div>
-            <el-form-item
-              label="节点名称"
-              :error="fieldError('name', selectedIndex)"
-              ><el-input
-                v-model="node.name"
-                aria-label="节点名称"
-                maxlength="500"
-            /></el-form-item>
-            <el-form-item
-              v-for="field in fields"
-              :key="field.key"
-              :label="field.label"
-              :error="fieldError(field.key, selectedIndex)"
-              ><el-input
-                v-model="node[field.key]"
-                :aria-label="field.label"
-                type="textarea"
-                :rows="field.rows"
-                :maxlength="
-                  field.key === 'goal'
-                    ? 500
-                    : field.key === 'prompt'
-                      ? 10000
-                      : 5000
-                "
-                :placeholder="field.hint"
-                resize="vertical"
-            /></el-form-item>
-            <div class="sop-form-pair">
-              <el-form-item label="交付格式"
-                ><el-select v-model="node.deliveryFormat" aria-label="交付格式"
-                  ><el-option
-                    v-for="format in [
-                      'text',
-                      'markdown',
-                      'html',
-                      'docx',
-                      'xlsx',
-                    ]"
-                    :key="format"
-                    :value="format"
-                    :label="format.toUpperCase()"
-                /></el-select>
-                <p class="sop-hint">
-                  格式作为提示约束；运行继续提交文本内容。
-                </p></el-form-item
-              ><el-form-item label="执行模式"
-                ><el-select v-model="node.executionMode" aria-label="执行模式"
-                  ><el-option
-                    v-for="mode in modes"
-                    :key="mode.value"
-                    :value="mode.value"
-                    :label="mode.label" /></el-select
-              ></el-form-item>
+            <div v-show="inspectorTab === 'node'">
+              <template v-if="node">
+                <div class="sop-editor-section-title">
+                  <span class="sop-eyebrow"
+                    >第 {{ selectedIndex + 1 }} /
+                    {{ draft.nodes.length }} 步</span
+                  >
+                  <h2>{{ node.name || "未命名节点" }}</h2>
+                  <div class="sop-editor-node-actions">
+                    <el-button
+                      size="small"
+                      :disabled="busy || selectedIndex <= 0"
+                      aria-label="上移节点"
+                      @click="moveNode(-1)"
+                      >前移</el-button
+                    >
+                    <el-button
+                      size="small"
+                      :disabled="
+                        busy || selectedIndex >= draft.nodes.length - 1
+                      "
+                      aria-label="下移节点"
+                      @click="moveNode(1)"
+                      >后移</el-button
+                    >
+                    <el-button
+                      size="small"
+                      :disabled="busy"
+                      aria-label="复制节点"
+                      @click="duplicateNode"
+                      >复制</el-button
+                    >
+                    <el-button
+                      size="small"
+                      type="danger"
+                      text
+                      :disabled="busy"
+                      aria-label="删除节点"
+                      @click="deleteNode"
+                      >删除</el-button
+                    >
+                  </div>
+                </div>
+                <el-form-item
+                  label="节点名称"
+                  :error="fieldError('name', selectedIndex)"
+                >
+                  <el-input
+                    v-model="node.name"
+                    aria-label="节点名称"
+                    maxlength="500"
+                    placeholder="为节点命名"
+                  />
+                </el-form-item>
+                <el-form-item label="执行模式">
+                  <el-select v-model="node.executionMode" aria-label="执行模式">
+                    <el-option
+                      v-for="mode in modes"
+                      :key="mode.value"
+                      :value="mode.value"
+                      :label="mode.label"
+                    />
+                  </el-select>
+                  <p class="sop-hint">
+                    {{
+                      modes.find((mode) => mode.value === node.executionMode)
+                        ?.hint
+                    }}
+                  </p>
+                </el-form-item>
+                <el-form-item
+                  v-for="field in fields"
+                  :key="field.key"
+                  :label="field.label"
+                  :error="fieldError(field.key, selectedIndex)"
+                >
+                  <el-input
+                    v-model="node[field.key]"
+                    :aria-label="field.label"
+                    type="textarea"
+                    :rows="field.rows"
+                    :maxlength="
+                      field.key === 'goal'
+                        ? 500
+                        : field.key === 'prompt'
+                          ? 10000
+                          : 5000
+                    "
+                    :placeholder="field.hint"
+                    resize="vertical"
+                  />
+                </el-form-item>
+                <el-form-item label="交付格式">
+                  <el-select
+                    v-model="node.deliveryFormat"
+                    aria-label="交付格式"
+                  >
+                    <el-option
+                      v-for="format in [
+                        'text',
+                        'markdown',
+                        'html',
+                        'docx',
+                        'xlsx',
+                      ]"
+                      :key="format"
+                      :value="format"
+                      :label="format.toUpperCase()"
+                    />
+                  </el-select>
+                  <p class="sop-hint">
+                    格式作为提示约束；运行继续提交文本内容。
+                  </p>
+                </el-form-item>
+                <el-form-item
+                  label="调用 Skill"
+                  :error="fieldError('skillIds', selectedIndex)"
+                >
+                  <el-select
+                    v-model="node.skillIds"
+                    aria-label="调用 Skill"
+                    multiple
+                    filterable
+                    clearable
+                    placeholder="可不选择 Skill"
+                    style="width: 100%"
+                  >
+                    <el-option
+                      v-for="skill in skills"
+                      :key="skill.id"
+                      :value="skill.id"
+                      :label="skill.name + ' · v' + skill.version"
+                    >
+                      <span>{{ skill.name }}</span
+                      ><span class="sop-option-meta"
+                        >v{{ skill.version }} ·
+                        {{
+                          skill.delivery === "managed" ? "内置" : "本机"
+                        }}</span
+                      >
+                    </el-option>
+                  </el-select>
+                  <p class="sop-hint">
+                    可不选择 Skill，也可引用多个能力；运行创建时固定版本。
+                  </p>
+                </el-form-item>
+                <el-form-item label="跳过规则">
+                  <el-switch
+                    v-model="node.skippable"
+                    aria-label="允许跳过节点"
+                    active-text="允许跳过"
+                  />
+                  <p class="sop-hint">运行中仍须记录跳过原因。</p>
+                </el-form-item>
+                <details class="sop-editor-mode-help">
+                  <summary>执行模式说明</summary>
+                  <p v-for="mode in modes" :key="mode.value">
+                    <strong>{{ mode.label }}：</strong>{{ mode.hint }}
+                  </p>
+                </details>
+              </template>
+              <div v-else class="sop-editor-empty-inspector">
+                <strong>从一个节点开始</strong>
+                <p>添加第一个节点，再配置提示词与执行要求。</p>
+              </div>
             </div>
-            <ul class="sop-mode-guide sop-muted">
-              <li v-for="mode in modes" :key="mode.value">
-                <strong>{{ mode.label }}：</strong>{{ mode.hint }}
-              </li>
-            </ul>
-            <el-form-item
-              label="调用 Skill"
-              :error="fieldError('skillIds', selectedIndex)"
-              ><el-select
-                v-model="node.skillIds"
-                aria-label="调用 Skill"
-                multiple
-                filterable
-                clearable
-                placeholder="可不选择 Skill"
-                style="width: 100%"
-                ><el-option
-                  v-for="skill in skills"
-                  :key="skill.id"
-                  :value="skill.id"
-                  :label="`${skill.name} · v${skill.version}`"
-                  ><span>{{ skill.name }}</span
-                  ><span class="sop-option-meta"
-                    >v{{ skill.version }} ·
-                    {{ skill.delivery === "managed" ? "内置" : "本机" }}</span
-                  ></el-option
-                ></el-select
-              >
-              <p class="sop-hint">
-                可不选择 Skill，也可引用目录中的多个能力；运行创建时固定版本。
-              </p></el-form-item
-            >
-            <el-form-item label="跳过规则"
-              ><el-switch
-                v-model="node.skippable"
-                aria-label="允许跳过节点"
-                active-text="允许跳过"
-              />
-              <p class="sop-hint">
-                允许跳过时，运行中仍须记录跳过原因。
-              </p></el-form-item
-            >
-          </template>
-          <el-empty
-            v-else
-            description="添加第一个节点，开始配置执行要求"
-            :image-size="72"
-          />
-        </el-form>
-      </section>
+          </el-form>
+        </div>
+      </aside>
     </div>
   </div>
 </template>

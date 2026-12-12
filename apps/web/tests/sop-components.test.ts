@@ -123,6 +123,7 @@ const run = () =>
   }) as shared.SopRun;
 
 interface RenderNode {
+  style: Record<string, string>;
   focus: () => void;
   type: string;
   text: string;
@@ -131,6 +132,7 @@ interface RenderNode {
   parent: RenderNode | null;
 }
 const renderNode = (type: string, text = ""): RenderNode => ({
+  style: {},
   focus() {},
   type,
   text,
@@ -186,7 +188,8 @@ function mount(
     if (name.endsWith("/api/client")) return { ApiError, errorMessage };
     if (name.endsWith("/stores/auth")) return auth;
     if (name === "./model" || name.endsWith("/sop/model")) return model;
-    if (name.endsWith(".css") || name.endsWith(".vue")) return {};
+    if (name.endsWith(".css")) return {};
+    if (name.endsWith(".vue")) return { default: { render: () => null } };
     if (name.endsWith("/renderTodoMarkdown"))
       return { renderTodoMarkdown: (value: string) => value };
     throw new Error("Unknown test dependency: " + name);
@@ -411,6 +414,60 @@ describe("custom workflow design interactions", () => {
     }
     expect(state.node.value).toBeUndefined();
     expect(renderedText(state.host)).toContain("添加第一个节点");
+  });
+
+  it("applies a full canvas order by stable IDs and rejects stale or malformed connections", async () => {
+    const state = mount("SopDefinitionEditor.vue", {
+      template: template(),
+      skills,
+    });
+    const initial = state.draft.value.nodes.map(
+      (item: shared.SopNode) => item.id,
+    );
+    const selected = state.selected.value;
+    const reordered = [...initial.slice(1), initial[0]];
+    state.reorderNodes(reordered);
+    expect(
+      state.draft.value.nodes.map((item: shared.SopNode) => item.id),
+    ).toEqual(reordered);
+    expect(state.selected.value).toBe(selected);
+    expect(state.dirty.value).toBe(true);
+    for (const invalid of [
+      initial.slice(1),
+      [...initial, initial[0]],
+      initial.map(() => initial[0]),
+      initial.map((id: string, i: number) => (i ? id : "missing")),
+    ]) {
+      state.reorderNodes(invalid);
+      expect(
+        state.draft.value.nodes.map((item: shared.SopNode) => item.id),
+      ).toEqual(reordered);
+    }
+    state.busy.value = true;
+    state.reorderNodes(initial);
+    expect(
+      state.draft.value.nodes.map((item: shared.SopNode) => item.id),
+    ).toEqual(reordered);
+  });
+
+  it("opens node properties when selected from the canvas and reveals invalid workflow settings", async () => {
+    const state = mount("SopDefinitionEditor.vue", {
+      template: template(),
+      skills,
+    });
+    state.inspectorOpen.value = false;
+    state.inspectorTab.value = "workflow";
+    state.selectNode(state.draft.value.nodes[2].id);
+    expect(state.inspectorOpen.value).toBe(true);
+    expect(state.inspectorTab.value).toBe("node");
+    expect(state.selected.value).toBe(state.draft.value.nodes[2].id);
+    state.inspectorOpen.value = false;
+    state.selectNode(state.draft.value.nodes[1].id, false);
+    expect(state.selected.value).toBe(state.draft.value.nodes[1].id);
+    expect(state.inspectorOpen.value).toBe(false);
+    state.draft.value.name = "";
+    await state.validate();
+    expect(state.inspectorTab.value).toBe("workflow");
   });
 
   it("saves incomplete draft with zero Skills and validates only publication", async () => {

@@ -187,6 +187,21 @@ async function submit(
 }
 const current = (page: Page) => page.locator(".sop-step-detail h3");
 
+type CanvasLayout = {
+  positions: Record<string, { x: number; y: number }>;
+  viewport: { x: number; y: number; zoom: number };
+};
+async function canvasLayout(page: Page, workflowId: string) {
+  return page.evaluate((id) => {
+    const key = Object.keys(localStorage).find(
+      (value) =>
+        value.startsWith("superpm:sop-canvas:v1:") &&
+        value.endsWith(":" + encodeURIComponent(id)),
+    );
+    return key ? JSON.parse(localStorage.getItem(key)!) : null;
+  }, workflowId) as Promise<CanvasLayout | null>;
+}
+
 test("空白工作流编排十三节点，按模式执行并保持跨工作流快照", async ({
   page,
 }) => {
@@ -198,10 +213,13 @@ test("空白工作流编排十三节点，按模式执行并保持跨工作流�
     data: { username: "admin", password: "admin123" },
   });
   await page.goto(url + "/sop");
-  await expect(page.getByText("尚无工作流", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "从一张空白画布开始", exact: true }),
+  ).toBeVisible();
   await page
     .getByRole("button", { name: "新建空白工作流", exact: true })
     .click();
+  await page.getByRole("button", { name: "工作流设置", exact: true }).click();
   await page
     .getByLabel("工作流名称", { exact: true })
     .fill("E2E 自定义十三节点");
@@ -242,7 +260,7 @@ test("空白工作流编排十三节点，按模式执行并保持跨工作流�
   await page.getByRole("button", { name: "删除节点", exact: true }).click();
   await page.getByRole("button", { name: "上移节点", exact: true }).click();
   await page.getByRole("button", { name: "下移节点", exact: true }).click();
-  await expect(page.locator(".sop-node-button")).toHaveCount(13);
+  await expect(page.locator(".sop-canvas-node")).toHaveCount(13);
   await page.getByRole("button", { name: "保存草稿", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "保存草稿", exact: true }),
@@ -258,7 +276,7 @@ test("空白工作流编排十三节点，按模式执行并保持跨工作流�
     ),
   ).toBe(true);
   await page.reload();
-  await expect(page.locator(".sop-node-button")).toHaveCount(13);
+  await expect(page.locator(".sop-canvas-node")).toHaveCount(13);
   expect(
     (
       (await (
@@ -277,6 +295,7 @@ test("空白工作流编排十三节点，按模式执行并保持跨工作流�
   const published = (await (
     await api.get("/api/sop/workflows/" + workflowId)
   ).json()) as SopWorkflowDetail;
+  await page.getByRole("tab", { name: "Harness 授权", exact: true }).click();
   await page
     .getByRole("button", { name: "签发 Harness 授权", exact: true })
     .click();
@@ -422,6 +441,34 @@ test("空白工作流编排十三节点，按模式执行并保持跨工作流�
   expect(errors).toEqual([]);
 });
 
+test("没有工作流时仍可打开账号的 Harness 授权管理", async ({ page }) => {
+  await page.context().request.post(url + "/api/auth/login", {
+    data: { username: "admin", password: "admin123" },
+  });
+  await page.route("**/api/sop", async (route) => {
+    const response = await route.fetch();
+    const value = await response.json();
+    await route.fulfill({ json: { ...value, workflows: [], runs: [] } });
+  });
+  await page.goto(url + "/sop");
+  await expect(
+    page.getByText("从一张空白画布开始", { exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Harness 授权管理", exact: true })
+    .click();
+  const drawer = page.getByRole("dialog", {
+    name: "Harness 授权",
+    exact: true,
+  });
+  await expect(
+    drawer.getByLabel("Harness 授权管理", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    drawer.getByRole("button", { name: "刷新授权", exact: true }),
+  ).toBeVisible();
+});
+
 test("Harness 驱动 SOP，superPM 管理版本、授权和只读运行记录", async ({
   page,
 }) => {
@@ -443,15 +490,13 @@ test("Harness 驱动 SOP，superPM 管理版本、授权和只读运行记录", 
   ).toBe(true);
   await page.goto(url + "/sop?workflowId=legacy-1");
   await expect(
-    page.getByRole("heading", { name: "SOP 试验室", exact: true }),
+    page.getByRole("heading", { name: "SOP 工作流", exact: true }),
   ).toBeVisible();
-  await expect(
-    page
-      .getByRole("complementary", { name: "SOP 节点" })
-      .locator(".sop-node-button"),
-  ).toHaveCount(12);
+  await expect(page.locator(".sop-canvas-node")).toHaveCount(12);
+  await page.getByRole("button", { name: "工作流设置", exact: true }).click();
   await page.getByLabel("工作流名称", { exact: true }).fill("E2E 产品流程 v1");
   await page.reload();
+  await page.getByRole("button", { name: "工作流设置", exact: true }).click();
   await expect(page.getByLabel("工作流名称", { exact: true })).toHaveValue(
     "E2E 产品流程 v1",
   );
@@ -466,6 +511,7 @@ test("Harness 驱动 SOP，superPM 管理版本、授权和只读运行记录", 
     .click();
 
   // Binding secrets are displayed once and then passed to the local bridge via stdin.
+  await page.getByRole("tab", { name: "Harness 授权", exact: true }).click();
   await page
     .getByRole("button", { name: "签发 Harness 授权", exact: true })
     .click();
@@ -603,6 +649,7 @@ test("Harness 驱动 SOP，superPM 管理版本、授权和只读运行记录", 
 
   // A later publication cannot rewrite a running snapshot.
   await page.getByRole("tab", { name: "SOP 配置", exact: true }).click();
+  await page.getByRole("button", { name: "工作流设置", exact: true }).click();
   await page.getByLabel("工作流名称", { exact: true }).fill("E2E 产品流程 v2");
   await page.getByRole("button", { name: "保存草稿", exact: true }).click();
   await expect(
@@ -902,7 +949,7 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
     data: { username: "admin", password: "admin123" },
   });
   await page.goto(url + "/sop?workflowId=legacy-1");
-  await page.getByRole("tab", { name: "SOP 配置", exact: true }).click();
+  await page.getByRole("tab", { name: "版本历史", exact: true }).click();
   const history = page.getByLabel("SOP 版本历史", { exact: true });
   await expect(history).toBeVisible();
   await expect(history.getByText("12 个节点", { exact: true })).toBeVisible();
@@ -950,9 +997,12 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
     );
   }
 
+  await page.getByRole("tab", { name: "SOP 配置", exact: true }).click();
+  await page.getByRole("button", { name: "工作流设置", exact: true }).click();
   const editorName = page.getByLabel("工作流名称", { exact: true });
   const unsavedName = secondTemplate.draft.name + " · 未保存历史草稿";
   await editorName.fill(unsavedName);
+  await page.getByRole("tab", { name: "版本历史", exact: true }).click();
   await expect(
     history.getByText(/未保存修改/, { exact: false }).first(),
   ).toBeVisible();
@@ -969,12 +1019,14 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
   await history.getByRole("button", { name: "刷新版本", exact: true }).click();
   expect((await refreshedVersion).status()).toBe(200);
   await expect(restoreButton).toBeDisabled();
+  await page.getByRole("tab", { name: /^SOP 配置/ }).click();
   await expect(editorName).toHaveValue(unsavedName);
   const stillPublished = (await (
     await api.get("/api/sop")
   ).json()) as SopOverview;
   expect(stillPublished.template).toEqual(secondTemplate);
   await editorName.fill(secondTemplate.draft.name);
+  await page.getByRole("tab", { name: "版本历史", exact: true }).click();
   await expect(restoreButton).toBeEnabled();
 
   await restoreButton.click();
@@ -991,6 +1043,8 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
     .getByRole("button", { name: "恢复到草稿", exact: true })
     .click();
   expect((await restoreResponse).status()).toBe(200);
+  await page.getByRole("tab", { name: "SOP 配置", exact: true }).click();
+  await page.getByRole("button", { name: "节点配置", exact: true }).click();
   await expect(page.getByLabel("节点名称", { exact: true })).toHaveValue(
     firstDefinition.nodes[0].name,
   );
@@ -1013,6 +1067,7 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
     page.getByRole("button", { name: "保存草稿", exact: true }),
   ).toBeDisabled();
   // The comparison remains based on the current publication after draft restoration.
+  await page.getByRole("tab", { name: "版本历史", exact: true }).click();
   await expect(rows.nth(0).locator("summary")).toContainText(
     `${firstDefinition.nodes[0].name} → ${secondDefinition.nodes[0].name}`,
   );
@@ -1030,4 +1085,252 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
   expect(afterRestoreRun.sopVersion).toBe(firstVersion);
   expect(afterRestoreRun.definition).toEqual(firstDefinition);
   expect(afterRestoreRun.skills).toEqual(frozenRun.skills);
+});
+
+test("无限画布可拖动、平移缩放并按连线保存执行顺序", async ({ page }) => {
+  test.setTimeout(90000);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const overview = (await (await api.get("/api/sop")).json()) as SopOverview;
+  const createdResponse = await api.post("/api/sop/workflows", {
+    data: { name: "E2E 画布交互" },
+  });
+  expect(createdResponse.status()).toBe(201);
+  const created = (await createdResponse.json()) as SopWorkflowDetail;
+  const names = ["接收资料", "分析信息", "人工评审"];
+  const definition: SopDefinitionInput = {
+    name: created.name,
+    description: "验证画布布局与实际执行顺序各自保存。",
+    nodes: overview.template.draft.nodes.slice(0, 3).map((node, index) => ({
+      ...node,
+      id: "canvas-" + index,
+      name: names[index]!,
+      skillIds: [],
+    })),
+  };
+  expect(
+    (
+      await api.patch("/api/sop/workflows/" + created.id, {
+        data: { expectedVersion: created.draftVersion, definition },
+      })
+    ).ok(),
+  ).toBe(true);
+  const originalIds = definition.nodes.map((node) => node.id);
+  const storedOrder = async () =>
+    (
+      (await (
+        await api.get("/api/sop/workflows/" + created.id)
+      ).json()) as SopWorkflowDetail
+    ).template.draft.nodes.map((node) => node.id);
+  await page.context().request.post(url + "/api/auth/login", {
+    data: { username: "admin", password: "admin123" },
+  });
+  await page.goto(url + "/sop?workflowId=" + created.id);
+  const canvas = page.locator(".sop-workflow-canvas");
+  const viewport = canvas.locator(".sop-canvas-viewport");
+  const node = (id: string) =>
+    canvas.locator(`.sop-canvas-node[data-node-id="${id}"]`);
+  await expect(canvas.locator(".sop-canvas-node")).toHaveCount(3);
+  await page.getByRole("button", { name: "适应画布", exact: true }).click();
+  await expect.poll(async () => canvasLayout(page, created.id)).not.toBeNull();
+  const before = (await canvasLayout(page, created.id))!;
+
+  // A real pointer drag updates layout without silently changing execution order.
+  const handle = node(originalIds[0]!).locator(".sop-canvas-node-select");
+  const box = (await handle.boundingBox())!;
+  expect(box).toBeTruthy();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(
+    box.x + box.width / 2 + 55,
+    box.y + box.height / 2 + 65,
+    {
+      steps: 8,
+    },
+  );
+  await page.mouse.up();
+  await expect
+    .poll(
+      async () =>
+        (await canvasLayout(page, created.id))?.positions[originalIds[0]!],
+    )
+    .not.toEqual(before.positions[originalIds[0]!]);
+  const moved = (await canvasLayout(page, created.id))!;
+  expect(await storedOrder()).toEqual(originalIds);
+  await expect(
+    page.getByRole("button", { name: "保存草稿", exact: true }),
+  ).toBeDisabled();
+
+  // Blank space pans, visible buttons zoom, and the layout survives a full reload.
+  const bounds = (await viewport.boundingBox())!;
+  await page.mouse.move(bounds.x + 25, bounds.y + bounds.height - 105);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 70, bounds.y + bounds.height - 80, {
+    steps: 6,
+  });
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await canvasLayout(page, created.id))?.viewport.x)
+    .not.toBe(moved.viewport.x);
+  const zoomBefore = Number(await viewport.getAttribute("data-zoom"));
+  await page.getByRole("button", { name: "放大画布", exact: true }).click();
+  await expect
+    .poll(async () => Number(await viewport.getAttribute("data-zoom")))
+    .toBeGreaterThan(zoomBefore);
+  const retained = (await canvasLayout(page, created.id))!;
+  await page.reload();
+  await expect(canvas.locator(".sop-canvas-node")).toHaveCount(3);
+  await expect
+    .poll(async () => (await canvasLayout(page, created.id))?.positions)
+    .toEqual(retained.positions);
+  await expect
+    .poll(async () => Number(await viewport.getAttribute("data-zoom")))
+    .toBeCloseTo(retained.viewport.zoom, 3);
+
+  // A copied workflow with the same stable IDs gets its own layout namespace.
+  const copyResponse = await api.post(
+    "/api/sop/workflows/" + created.id + "/copy",
+    {
+      data: { name: "E2E 画布布局隔离" },
+    },
+  );
+  expect(copyResponse.status()).toBe(201);
+  const copied = (await copyResponse.json()) as SopWorkflowDetail;
+  await page.goto(url + "/sop?workflowId=" + copied.id);
+  await expect(canvas.locator(".sop-canvas-node")).toHaveCount(3);
+  await page.getByRole("button", { name: "适应画布", exact: true }).click();
+  await expect
+    .poll(
+      async () =>
+        (await canvasLayout(page, copied.id))?.positions[originalIds[0]!],
+    )
+    .not.toEqual(retained.positions[originalIds[0]!]);
+  await page.goto(url + "/sop?workflowId=" + created.id);
+  await expect(canvas.locator(".sop-canvas-node")).toHaveCount(3);
+  await expect
+    .poll(async () => (await canvasLayout(page, created.id))?.positions)
+    .toEqual(retained.positions);
+
+  // Connection handles change the real chain; saving persists that order.
+  await page.getByRole("button", { name: "适应画布", exact: true }).click();
+  await page
+    .getByRole("button", { name: "连接 人工评审 的输出", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "连接到 接收资料 的输入", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "保存草稿", exact: true }),
+  ).toBeEnabled();
+  await page.getByRole("button", { name: "保存草稿", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "保存草稿", exact: true }),
+  ).toBeDisabled();
+  await expect
+    .poll(storedOrder)
+    .toEqual([originalIds[2], originalIds[0], originalIds[1]]);
+
+  // Keyboard selection/nudging and inspector order buttons provide drag alternatives.
+  const keyboardHandle = node(originalIds[2]!).locator(
+    ".sop-canvas-node-select",
+  );
+  await keyboardHandle.focus();
+  await keyboardHandle.press("Enter");
+  await expect(page.getByLabel("节点名称", { exact: true })).toHaveValue(
+    "人工评审",
+  );
+  const keyboardBefore = (await canvasLayout(page, created.id))!.positions[
+    originalIds[2]!
+  ]!;
+  await keyboardHandle.press("ArrowRight");
+  await expect
+    .poll(
+      async () =>
+        (await canvasLayout(page, created.id))?.positions[originalIds[2]!]?.x,
+    )
+    .toBeGreaterThan(keyboardBefore.x);
+  await page.getByRole("button", { name: "下移节点", exact: true }).click();
+  await page.getByRole("button", { name: "保存草稿", exact: true }).click();
+  await expect
+    .poll(storedOrder)
+    .toEqual([originalIds[0], originalIds[2], originalIds[1]]);
+  await page.getByRole("button", { name: "自动排列节点", exact: true }).click();
+  await expect
+    .poll(
+      async () =>
+        (await canvasLayout(page, created.id))?.positions[originalIds[2]!],
+    )
+    .not.toEqual(keyboardBefore);
+  expect(await storedOrder()).toEqual([
+    originalIds[0],
+    originalIds[2],
+    originalIds[1],
+  ]);
+
+  await page.screenshot({
+    path: "test-results/sop-canvas-desktop.png",
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.getByRole("button", { name: "关闭配置面板", exact: true }).click();
+  await expect(canvas).toBeVisible();
+  await page.getByRole("button", { name: "适应画布", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "打开配置面板", exact: true }),
+  ).toBeVisible();
+  for (const tool of await canvas
+    .locator(".sop-canvas-controls button")
+    .all()) {
+    const toolBounds = (await tool.boundingBox())!;
+    expect(toolBounds.x).toBeGreaterThanOrEqual(0);
+    expect(toolBounds.y).toBeGreaterThanOrEqual(0);
+    expect(toolBounds.x + toolBounds.width).toBeLessThanOrEqual(375);
+    expect(toolBounds.y + toolBounds.height).toBeLessThanOrEqual(812);
+  }
+  const mobileHandle = node(originalIds[2]!).locator(".sop-canvas-node-select");
+  const mobileBefore = (await canvasLayout(page, created.id))!.positions[
+    originalIds[2]!
+  ]!;
+  const mobileBounds = (await mobileHandle.boundingBox())!;
+  const mobileCenter = {
+    x: mobileBounds.x + mobileBounds.width / 2,
+    y: mobileBounds.y + mobileBounds.height / 2,
+  };
+  await page.mouse.move(mobileCenter.x, mobileCenter.y);
+  await page.mouse.down();
+  await expect(page.locator(".sop-editor-inspector")).toBeHidden();
+  await page.mouse.move(mobileCenter.x + 25, mobileCenter.y + 16, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.locator(".sop-editor-inspector")).toBeHidden();
+  await expect
+    .poll(
+      async () =>
+        (await canvasLayout(page, created.id))?.positions[originalIds[2]!],
+    )
+    .not.toEqual(mobileBefore);
+  expect(await storedOrder()).toEqual([
+    originalIds[0],
+    originalIds[2],
+    originalIds[1],
+  ]);
+  await mobileHandle.click();
+  await expect(page.getByLabel("节点名称", { exact: true })).toHaveValue(
+    "人工评审",
+  );
+  await expect(page.locator(".sop-editor-inspector")).toBeVisible();
+  await page.getByRole("button", { name: "关闭配置面板", exact: true }).click();
+  await page.getByRole("button", { name: "打开配置面板", exact: true }).click();
+  await expect(page.getByLabel("节点名称", { exact: true })).toBeVisible();
+  expect(
+    await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth <=
+        document.documentElement.clientWidth + 1,
+    ),
+  ).toBe(true);
+  await page.screenshot({
+    path: "test-results/sop-canvas-mobile.png",
+    fullPage: true,
+  });
+  expect(errors).toEqual([]);
 });
