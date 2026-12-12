@@ -1,0 +1,15 @@
+# SOP Skill 包管理（内部试用）
+
+开发版 Harness-first 流程由 agent Harness 在运行时调用 superPM MCP；superPM 只承担工作流编辑、发布版本、授权/撤销及运行记录管理。部署版本是否可用以实际 MCP 工具列表为准，本地自动化验证不代表安装版已更新。
+
+绑定管理由登录账号的 superPM 管理面完成。密钥仅创建时返回，数据库只保存哈希；用户将其安全配置到本机 Harness/MCP 进程的 `SUPERPM_SOP_HARNESS_TOKEN`。MCP 工具参数和结果均不传递绑定密钥或逐次执行令牌。直接 MCP 从本地进程环境读取绑定密钥；桥接通过安全标准输入读取，再仅放入 MCP 子进程环境，禁止进入 argv、URL、业务 JSON、产物和日志。
+
+P1-A 工具契约：`sop.execution.start` 使用真实 `title`、`brief`、`idempotencyKey` 启动；`expectedSopVersion` 为可选字段，提供时校验指定的已发布版本，不提供时按当前已发布版本启动。工具只返回运行元数据与 `runId`；`sop.execution.resume` 用 `runId`、`expectedVersion` 和 `idempotencyKey` 恢复原运行。开始或恢复遇到响应中断时，原样重试同一请求和幂等键；更改参数需使用新键。其余工具通过 `runId` 与业务字段操作，服务端根据当前绑定隐式授权并核对用户、run 归属、有效期、撤销状态与账号状态。请求不得包含调用方指定的 `userId` 或客户端身份。按 MCP 工具声明要求开启写操作；可用性以实际注册的工具为准。
+
+本机桥接从标准输入读取账号绑定密钥，再通过子进程环境提供；脚本参数和请求文件不传授权值。修改源码后先 `npm run build`；浏览器验收入口 `npm run test:e2e` 会先构建前后端。桥接业务请求按共享 schema 校验；实际工具缺少 start/resume/runId 时必须明确停止。P0 旧执行凭据仅为兼容历史验证运行而保留，不能作为新 Harness 流程的授权方式。
+
+`catalog.json` 是随 esbuild 内嵌的固定数据。不会在服务运行或节点执行时联网更新。每个条目的摘要是 UTF-8 `JSON.stringify({ instructions, resources })` 的 SHA-256，其中 resources 按 path 的序数顺序排序。修改正文、资源、来源说明或本地资源清单需要重新生成摘要并复核测试；运行已保存自己的快照，不受后续目录修改影响。`local-preflight.py` 在 UI 条目的资源中同步内嵌；执行器保存该固定脚本和清单到临时目录后，以当前 Python 运行并检查 JSON 的 available/问题列表，45 个本机文件校验通过且只读搜索成功后才继续。
+
+第三方原文、模板、示例、提交版本和上游文件 SHA-256 保存在各条目的 resources。superPM 适配有自己的名称、版本及依赖边界；它不是上游完整原生工作坊的等价实现。模板示例不能作为真实业务证据。
+
+Dean Peters Product-Manager-Skills 固定提交的许可证为 CC BY-NC-SA 4.0，完整许可证和归属随条目保留；适配文字沿用相同条款。本批包只用于内部非商业试用，不进入付费发行或对外发布流程。Matt Pocock grilling 使用 MIT，保留版权与许可证。本机 ui-ux-pro-max 是现有安装的固定快照：仅传递本地清单和原始说明，不打包或安装整套资源，也不保证在其他机器存在。后续付费分发前需单独解决第三方授权与替换方案。

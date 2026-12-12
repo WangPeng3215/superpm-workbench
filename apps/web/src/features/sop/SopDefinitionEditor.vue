@@ -1,0 +1,751 @@
+<script setup lang="ts">
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
+import { ElMessage, ElMessageBox } from "element-plus";
+import {
+  type SopNode,
+  type SopDefinitionInput,
+  type SopSkillSummary,
+  type SopTemplate,
+} from "@superpm/shared";
+import { sopApi } from "../../api/sop";
+import { ApiError, errorMessage } from "../../api/client";
+import { authStore } from "../../stores/auth";
+import {
+  cloneDefinition,
+  definitionIssues,
+  readDefinitionDraft,
+  removeDefinitionDraft,
+  saveDefinitionDraft,
+} from "./model";
+
+const props = defineProps<{
+  workflowId?: string;
+  template: SopTemplate;
+  skills: SopSkillSummary[];
+}>();
+const emit = defineEmits<{
+  saved: [value: SopTemplate];
+  dirty: [value: boolean];
+}>();
+const editableDefinition = (value: SopDefinitionInput): SopDefinitionInput => ({
+  ...cloneDefinition(value),
+  nodes: value.nodes.map(({ enabled: _enabled, ...item }) =>
+    JSON.parse(JSON.stringify(item)),
+  ),
+});
+const draft = ref<SopDefinitionInput>(editableDefinition(props.template.draft));
+const base = ref(JSON.stringify(draft.value));
+const baseVersion = ref(props.template.version);
+const selected = ref<string | undefined>(draft.value.nodes[0]?.id);
+const busy = ref(false);
+const error = ref("");
+const restored = ref(false);
+const storageFailed = ref(false);
+const showValidation = ref(false);
+const conflict = ref(false);
+const summary = ref<HTMLElement>();
+const workflowId = computed(
+  () => props.workflowId ?? props.template.workflowId,
+);
+let editorEpoch = 0;
+let disposed = false;
+const currentRequest = (id: string | undefined, epoch: number) =>
+  !disposed && id === workflowId.value && epoch === editorEpoch;
+const selectedIndex = computed(() =>
+  draft.value.nodes.findIndex((item) => item.id === selected.value),
+);
+const node = computed(() => draft.value.nodes[selectedIndex.value]);
+const dirty = computed(() => JSON.stringify(draft.value) !== base.value);
+const validationMode = ref<"draft" | "publish">("publish");
+const issues = computed(() =>
+  showValidation.value
+    ? definitionIssues(draft.value, props.skills, validationMode.value)
+    : [],
+);
+const fieldError = (field: string, nodeIndex?: number) =>
+  issues.value.find(
+    (item) => item.field === field && item.nodeIndex === nodeIndex,
+  )?.message ?? "";
+
+function restoreLocal() {
+  const account = authStore.user?.id;
+  if (account == null) return;
+  try {
+    const local = workflowId.value
+      ? readDefinitionDraft(
+          localStorage,
+          account,
+          workflowId.value,
+          baseVersion.value,
+        )
+      : readDefinitionDraft(localStorage, account, baseVersion.value);
+    if (local && JSON.stringify(local) !== base.value) {
+      draft.value = local;
+      restored.value = true;
+      selected.value = local.nodes[0]?.id;
+    }
+  } catch {
+    storageFailed.value = true;
+  }
+}
+restoreLocal();
+watch(
+  draft,
+  () => {
+    if (authStore.user?.id == null) return;
+    if (!dirty.value) {
+      clearStored(baseVersion.value);
+      return;
+    }
+    try {
+      storageFailed.value = !(workflowId.value
+        ? saveDefinitionDraft(
+            localStorage,
+            authStore.user.id,
+            workflowId.value,
+            baseVersion.value,
+            draft.value,
+          )
+        : saveDefinitionDraft(
+            localStorage,
+            authStore.user.id,
+            baseVersion.value,
+            draft.value,
+          ));
+    } catch {
+      storageFailed.value = true;
+    }
+  },
+  { deep: true },
+);
+watch(dirty, (value) => emit("dirty", value), { immediate: true });
+watch(
+  () => [workflowId.value, props.template] as const,
+  ([id, value], previous) => {
+    if (id && value.workflowId && value.workflowId !== id) return;
+    if (previous && previous[0] !== id) {
+      ++editorEpoch;
+      installTemplate(value);
+      restoreLocal();
+      busy.value = false;
+      error.value = "";
+      showValidation.value = false;
+      return;
+    }
+    // Refreshes update remote metadata, but never replace a live editor draft.
+    if (!dirty.value) installTemplate(value);
+  },
+);
+
+function installTemplate(value: SopTemplate) {
+  draft.value = editableDefinition(value.draft);
+  base.value = JSON.stringify(draft.value);
+  baseVersion.value = value.version;
+  if (!draft.value.nodes.some((item) => item.id === selected.value))
+    selected.value = draft.value.nodes[0]?.id;
+  conflict.value = false;
+  restored.value = false;
+}
+function acceptSavedTemplate(
+  value: SopTemplate,
+  expectedVersion: number,
+  submittedDraft: string,
+) {
+  if (value.version < Math.max(baseVersion.value, props.template.version)) {
+    conflict.value = true;
+    error.value =
+      "服务器配置已有更新。你的编辑已保留，请复制草稿留存，再载入服务器版本后重新核对。";
+    return false;
+  }
+  const pendingDraft =
+    JSON.stringify(draft.value) !== submittedDraft
+      ? cloneDefinition(draft.value)
+      : null;
+  clearStored(expectedVersion);
+  installTemplate(value);
+  if (pendingDraft) draft.value = pendingDraft;
+  emit("saved", value);
+  return true;
+}
+function clearStored(version: number) {
+  try {
+    if (authStore.user?.id != null)
+      removeDefinitionDraft(
+        localStorage,
+        authStore.user.id,
+        workflowId.value ?? version,
+        workflowId.value ? version : undefined,
+      );
+  } catch {
+    /* Optional storage. */
+  }
+}
+async function validate(mode: "draft" | "publish" = "publish") {
+  validationMode.value = mode;
+  showValidation.value = true;
+  const errors = definitionIssues(draft.value, props.skills, mode);
+  if (errors.length) {
+    if (errors[0]?.nodeIndex !== undefined)
+      selected.value = draft.value.nodes[errors[0].nodeIndex]?.id;
+    await nextTick();
+    summary.value?.focus();
+    return false;
+  }
+  return true;
+}
+async function check() {
+  if (await validate()) ElMessage.success("配置校验通过，可以保存并发布");
+}
+async function save() {
+  const id = workflowId.value;
+  const epoch = editorEpoch;
+  if (busy.value || !(await validate("draft")) || !currentRequest(id, epoch))
+    return;
+  const expectedVersion = baseVersion.value;
+  const submittedDraft = cloneDefinition(draft.value);
+  busy.value = true;
+  error.value = "";
+  try {
+    const value = id
+      ? (
+          await sopApi.saveWorkflow(id, {
+            expectedVersion,
+            definition: submittedDraft,
+          })
+        ).template
+      : await sopApi.saveDefinition(expectedVersion, submittedDraft);
+    if (!currentRequest(id, epoch)) return;
+    if (
+      acceptSavedTemplate(
+        value,
+        expectedVersion,
+        JSON.stringify(submittedDraft),
+      )
+    )
+      ElMessage.success("SOP 草稿已保存");
+  } catch (cause) {
+    if (!currentRequest(id, epoch)) return;
+    conflict.value = cause instanceof ApiError && cause.status === 409;
+    error.value = conflict.value
+      ? "服务器配置已有更新。你的编辑已保留，请复制草稿留存，再载入服务器版本后核对修改。"
+      : errorMessage(cause);
+  } finally {
+    if (currentRequest(id, epoch)) busy.value = false;
+  }
+}
+async function publish() {
+  if (dirty.value || busy.value) return;
+  const expectedVersion = baseVersion.value;
+  const id = workflowId.value;
+  const epoch = editorEpoch;
+  const reviewedDraft = JSON.stringify(draft.value);
+  if (!(await validate())) return;
+  const changed = () =>
+    busy.value ||
+    !currentRequest(id, epoch) ||
+    dirty.value ||
+    baseVersion.value !== expectedVersion ||
+    JSON.stringify(draft.value) !== reviewedDraft;
+  if (changed()) {
+    error.value = "配置已有更新，请重新核对并保存后发布。";
+    return;
+  }
+  try {
+    await ElMessageBox.confirm(
+      "发布后，新试跑会固定使用这份配置及当前 Skill 版本。已有试跑继续使用其原始快照。",
+      "发布 SOP 版本",
+      { confirmButtonText: "发布版本", cancelButtonText: "取消" },
+    );
+  } catch {
+    return;
+  }
+  if (changed()) {
+    error.value = "配置已有更新，请重新核对并保存后发布。";
+    return;
+  }
+  busy.value = true;
+  error.value = "";
+  try {
+    const value = id
+      ? (await sopApi.publishWorkflow(id, { expectedVersion })).template
+      : await sopApi.publishDefinition(expectedVersion);
+    if (!currentRequest(id, epoch)) return;
+    if (acceptSavedTemplate(value, expectedVersion, reviewedDraft))
+      ElMessage.success("SOP 版本已发布，可以开始试跑");
+  } catch (cause) {
+    if (!currentRequest(id, epoch)) return;
+    conflict.value = cause instanceof ApiError && cause.status === 409;
+    error.value = errorMessage(cause);
+  } finally {
+    if (currentRequest(id, epoch)) busy.value = false;
+  }
+}
+async function copyDraft() {
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(draft.value, null, 2));
+    ElMessage.success("配置草稿已复制");
+  } catch {
+    error.value = "无法写入剪贴板，请保留当前页面并检查浏览器剪贴板权限。";
+  }
+}
+async function reloadServer() {
+  if (busy.value) return;
+  try {
+    await ElMessageBox.confirm(
+      "当前编辑仍保留在原版本的本机草稿中。载入后，请对照已复制的草稿重新核对修改。",
+      "载入服务器配置",
+      { confirmButtonText: "载入", cancelButtonText: "继续编辑" },
+    );
+  } catch {
+    return;
+  }
+  busy.value = true;
+  const id = workflowId.value;
+  const epoch = editorEpoch;
+  try {
+    const value = id ? await sopApi.getWorkflow(id) : await sopApi.overview();
+    if (!currentRequest(id, epoch)) return;
+    installTemplate(value.template);
+    emit("saved", value.template);
+    error.value = "";
+    showValidation.value = false;
+  } catch (cause) {
+    if (!currentRequest(id, epoch)) return;
+    error.value = errorMessage(cause);
+  } finally {
+    if (currentRequest(id, epoch)) busy.value = false;
+  }
+}
+async function confirmLeave() {
+  if (!dirty.value) return true;
+  try {
+    await ElMessageBox.confirm(
+      storageFailed.value
+        ? "当前配置尚未保存，本机草稿存储也不可用。离开会丢失编辑。"
+        : "当前配置尚未保存到服务器，已保留为当前账号的本机草稿。确认离开？",
+      "配置尚未保存",
+      {
+        type: "warning",
+        confirmButtonText: "离开",
+        cancelButtonText: "继续编辑",
+      },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+const onBeforeUnload = (event: BeforeUnloadEvent) => {
+  if (dirty.value) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+};
+onMounted(() => window.addEventListener("beforeunload", onBeforeUnload));
+onBeforeUnmount(() => {
+  disposed = true;
+  ++editorEpoch;
+  window.removeEventListener("beforeunload", onBeforeUnload);
+});
+defineExpose({ confirmLeave, isDirty: () => dirty.value });
+
+function addNode() {
+  if (busy.value) return;
+  const item: SopNode = {
+    id: crypto.randomUUID(),
+    name: "",
+    goal: "",
+    prompt: "",
+    input: "",
+    output: "",
+    deliveryFormat: "markdown",
+    completion: "",
+    questions: "",
+    skillIds: [],
+    executionMode: "ai_review",
+    skippable: false,
+  };
+  draft.value.nodes.push(item);
+  selected.value = item.id;
+}
+function duplicateNode() {
+  if (busy.value || !node.value) return;
+  const item: SopNode = {
+    ...JSON.parse(JSON.stringify(node.value)),
+    id: crypto.randomUUID(),
+  };
+  draft.value.nodes.splice(selectedIndex.value + 1, 0, item);
+  selected.value = item.id;
+}
+function deleteNode() {
+  if (busy.value || !node.value) return;
+  const index = selectedIndex.value;
+  draft.value.nodes.splice(index, 1);
+  selected.value =
+    draft.value.nodes[Math.min(index, draft.value.nodes.length - 1)]?.id;
+}
+function moveNode(direction: -1 | 1) {
+  const index = selectedIndex.value;
+  const target = index + direction;
+  if (
+    busy.value ||
+    index < 0 ||
+    target < 0 ||
+    target >= draft.value.nodes.length
+  )
+    return;
+  const [item] = draft.value.nodes.splice(index, 1);
+  draft.value.nodes.splice(target, 0, item!);
+}
+const modes = [
+  {
+    value: "ai_auto",
+    label: "AI 自动执行",
+    hint: "Harness 自检通过后，按已发布配置显式确认并推进。",
+  },
+  {
+    value: "ai_review",
+    label: "AI 执行后人工确认",
+    hint: "提交后等待用户明确确认；可通过 Harness 或已授权管理操作确认。",
+  },
+  {
+    value: "human",
+    label: "人工执行",
+    hint: "等待用户完成工作并提供实际结果；Harness 不代替用户执行。",
+  },
+] as const;
+
+const fields: {
+  key: "goal" | "prompt" | "input" | "output" | "completion" | "questions";
+  label: string;
+  rows: number;
+  hint: string;
+}[] = [
+  {
+    key: "prompt",
+    label: "节点提示词",
+    rows: 4,
+    hint: "为 Harness 提供本节点执行要求",
+  },
+  {
+    key: "goal",
+    label: "节点目标",
+    rows: 2,
+    hint: "说明这一阶段需要解决什么问题",
+  },
+  {
+    key: "input",
+    label: "所需输入",
+    rows: 3,
+    hint: "说明需要哪些真实资料和前序结论",
+  },
+  {
+    key: "output",
+    label: "预期输出",
+    rows: 3,
+    hint: "说明本节点应提交哪些产物",
+  },
+  {
+    key: "completion",
+    label: "完成条件",
+    rows: 3,
+    hint: "写出用户可以据此确认通过的标准",
+  },
+  {
+    key: "questions",
+    label: "追问策略",
+    rows: 3,
+    hint: "资料不足时如何追问；每轮最多三个问题",
+  },
+];
+</script>
+
+<template>
+  <div class="sop-definition">
+    <div class="sop-banner">
+      <div>
+        <strong>自定义线性工作流</strong>
+        <p>
+          按列表顺序执行，共
+          {{ draft.nodes.length }} 个节点。草稿允许暂时为空，发布前请补全配置。
+        </p>
+      </div>
+      <div class="sop-tags">
+        <el-tag effect="plain">草稿 v{{ baseVersion }}</el-tag
+        ><el-tag
+          :type="template.published ? 'success' : 'info'"
+          effect="plain"
+          >{{
+            template.published
+              ? `已发布 v${template.published.version}`
+              : "尚未发布"
+          }}</el-tag
+        >
+      </div>
+    </div>
+    <div class="sop-toolbar">
+      <span class="sop-muted" aria-live="polite"
+        >{{ dirty ? "有未保存修改" : "配置已保存"
+        }}<span v-if="restored"> · 已恢复本机草稿</span></span
+      >
+      <div class="sop-actions">
+        <el-button :disabled="busy" @click="check">校验配置</el-button
+        ><el-button :disabled="!dirty || busy" :loading="busy" @click="save"
+          >保存草稿</el-button
+        ><el-button
+          type="primary"
+          :disabled="dirty || busy"
+          :loading="busy"
+          @click="publish"
+          >发布版本</el-button
+        >
+      </div>
+    </div>
+    <p v-if="dirty" class="sop-hint">
+      发布前请先保存草稿；修改不会影响已经开始的试跑。
+    </p>
+    <el-alert
+      v-if="storageFailed"
+      type="warning"
+      :closable="false"
+      title="本机草稿存储不可用，请及时保存配置。"
+      show-icon
+    />
+    <div v-if="error" class="sop-error" role="alert">
+      <p>{{ error }}</p>
+      <div v-if="conflict" class="sop-actions">
+        <el-button @click="copyDraft">复制我的草稿</el-button
+        ><el-button :disabled="busy" @click="reloadServer"
+          >载入服务器版本</el-button
+        >
+      </div>
+    </div>
+    <div
+      v-if="issues.length"
+      ref="summary"
+      class="sop-error"
+      role="alert"
+      tabindex="-1"
+    >
+      <strong>请先修正 {{ issues.length }} 项配置</strong>
+      <ul>
+        <li v-for="(issue, index) in issues" :key="index">
+          <button
+            class="sop-text-button"
+            @click="
+              issue.nodeIndex !== undefined &&
+              (selected = draft.nodes[issue.nodeIndex]?.id)
+            "
+          >
+            {{
+              issue.nodeIndex !== undefined
+                ? `第 ${issue.nodeIndex + 1} 步：`
+                : ""
+            }}{{ issue.message }}
+          </button>
+        </li>
+      </ul>
+    </div>
+    <div class="sop-config-grid">
+      <aside class="sop-panel sop-node-list" aria-label="SOP 节点">
+        <div class="sop-panel-title">
+          <strong>流程节点 · {{ draft.nodes.length }}</strong
+          ><el-button size="small" :disabled="busy" @click="addNode"
+            >添加节点</el-button
+          >
+        </div>
+        <ol>
+          <li v-for="(item, index) in draft.nodes" :key="item.id">
+            <button
+              class="sop-node-button"
+              :class="{ selected: selected === item.id }"
+              :aria-current="selected === item.id ? 'step' : undefined"
+              @click="selected = item.id"
+            >
+              <span class="sop-node-number">{{
+                String(index + 1).padStart(2, "0")
+              }}</span
+              ><span class="sop-node-copy"
+                ><strong>{{ item.name || "未命名节点" }}</strong
+                ><small>{{
+                  item.skippable ? "允许跳过" : "不可跳过"
+                }}</small></span
+              ><span
+                v-if="issues.some((issue) => issue.nodeIndex === index)"
+                class="sop-node-warning"
+                aria-label="配置待修正"
+                >!</span
+              >
+            </button>
+          </li>
+        </ol>
+        <p v-if="!draft.nodes.length" class="sop-node-empty sop-muted">
+          添加第一个节点，开始设计工作流。
+        </p>
+      </aside>
+      <section class="sop-panel sop-config-form" aria-label="工作流配置">
+        <el-form label-position="top" :disabled="busy" @submit.prevent="save">
+          <div class="sop-form-pair">
+            <el-form-item label="工作流名称" :error="fieldError('name')"
+              ><el-input
+                v-model="draft.name"
+                aria-label="工作流名称"
+                maxlength="100"
+                show-word-limit /></el-form-item
+            ><el-form-item label="工作流说明"
+              ><el-input
+                v-model="draft.description"
+                aria-label="工作流说明"
+                maxlength="5000"
+            /></el-form-item>
+          </div>
+          <template v-if="node">
+            <div class="sop-section-heading">
+              <div>
+                <span class="sop-eyebrow"
+                  >第 {{ selectedIndex + 1 }} /
+                  {{ draft.nodes.length }} 步</span
+                >
+                <h2>{{ node.name || "未命名节点" }}</h2>
+              </div>
+              <div class="sop-actions">
+                <el-button
+                  :disabled="busy || selectedIndex <= 0"
+                  aria-label="上移节点"
+                  @click="moveNode(-1)"
+                  >上移</el-button
+                ><el-button
+                  :disabled="busy || selectedIndex >= draft.nodes.length - 1"
+                  aria-label="下移节点"
+                  @click="moveNode(1)"
+                  >下移</el-button
+                ><el-button
+                  :disabled="busy"
+                  aria-label="复制节点"
+                  @click="duplicateNode"
+                  >复制</el-button
+                ><el-button
+                  type="danger"
+                  plain
+                  :disabled="busy"
+                  aria-label="删除节点"
+                  @click="deleteNode"
+                  >删除</el-button
+                >
+              </div>
+            </div>
+            <el-form-item
+              label="节点名称"
+              :error="fieldError('name', selectedIndex)"
+              ><el-input
+                v-model="node.name"
+                aria-label="节点名称"
+                maxlength="500"
+            /></el-form-item>
+            <el-form-item
+              v-for="field in fields"
+              :key="field.key"
+              :label="field.label"
+              :error="fieldError(field.key, selectedIndex)"
+              ><el-input
+                v-model="node[field.key]"
+                :aria-label="field.label"
+                type="textarea"
+                :rows="field.rows"
+                :maxlength="
+                  field.key === 'goal'
+                    ? 500
+                    : field.key === 'prompt'
+                      ? 10000
+                      : 5000
+                "
+                :placeholder="field.hint"
+                resize="vertical"
+            /></el-form-item>
+            <div class="sop-form-pair">
+              <el-form-item label="交付格式"
+                ><el-select v-model="node.deliveryFormat" aria-label="交付格式"
+                  ><el-option
+                    v-for="format in [
+                      'text',
+                      'markdown',
+                      'html',
+                      'docx',
+                      'xlsx',
+                    ]"
+                    :key="format"
+                    :value="format"
+                    :label="format.toUpperCase()"
+                /></el-select>
+                <p class="sop-hint">
+                  格式作为提示约束；运行继续提交文本内容。
+                </p></el-form-item
+              ><el-form-item label="执行模式"
+                ><el-select v-model="node.executionMode" aria-label="执行模式"
+                  ><el-option
+                    v-for="mode in modes"
+                    :key="mode.value"
+                    :value="mode.value"
+                    :label="mode.label" /></el-select
+              ></el-form-item>
+            </div>
+            <ul class="sop-mode-guide sop-muted">
+              <li v-for="mode in modes" :key="mode.value">
+                <strong>{{ mode.label }}：</strong>{{ mode.hint }}
+              </li>
+            </ul>
+            <el-form-item
+              label="调用 Skill"
+              :error="fieldError('skillIds', selectedIndex)"
+              ><el-select
+                v-model="node.skillIds"
+                aria-label="调用 Skill"
+                multiple
+                filterable
+                clearable
+                placeholder="可不选择 Skill"
+                style="width: 100%"
+                ><el-option
+                  v-for="skill in skills"
+                  :key="skill.id"
+                  :value="skill.id"
+                  :label="`${skill.name} · v${skill.version}`"
+                  ><span>{{ skill.name }}</span
+                  ><span class="sop-option-meta"
+                    >v{{ skill.version }} ·
+                    {{ skill.delivery === "managed" ? "内置" : "本机" }}</span
+                  ></el-option
+                ></el-select
+              >
+              <p class="sop-hint">
+                可不选择 Skill，也可引用目录中的多个能力；运行创建时固定版本。
+              </p></el-form-item
+            >
+            <el-form-item label="跳过规则"
+              ><el-switch
+                v-model="node.skippable"
+                aria-label="允许跳过节点"
+                active-text="允许跳过"
+              />
+              <p class="sop-hint">
+                允许跳过时，运行中仍须记录跳过原因。
+              </p></el-form-item
+            >
+          </template>
+          <el-empty
+            v-else
+            description="添加第一个节点，开始配置执行要求"
+            :image-size="72"
+          />
+        </el-form>
+      </section>
+    </div>
+  </div>
+</template>

@@ -88,6 +88,7 @@ const navigation = [
   { path: "/meetings", label: "会议记录", icon: TeamOutlined },
   { path: "/notes", label: "待办事项", icon: FileTextOutlined },
   { path: "/online-tools", label: "工具箱", icon: ToolOutlined },
+  { path: "/sop", label: "SOP 试验室", icon: ProjectOutlined },
 ];
 onMounted(async () => {
   try {

@@ -1,0 +1,138 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { defaultSopNodes } from "@superpm/shared";
+import { sopApi } from "../src/api/sop";
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("SOP API", () => {
+  it("addresses workflow lifecycle and immutable versions by stable ID", async () => {
+    const fetch = vi.fn(
+      async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const definition = { name: "", description: "", nodes: [] };
+    await sopApi.listWorkflows();
+    await sopApi.createWorkflow();
+    await sopApi.getWorkflow("workflow-a");
+    await sopApi.saveWorkflow("workflow-a", { expectedVersion: 2, definition });
+    await sopApi.publishWorkflow("workflow-a", { expectedVersion: 3 });
+    await sopApi.copyWorkflow("workflow-a");
+    await sopApi.setWorkflowStatus("workflow-a", {
+      expectedVersion: 4,
+      status: "inactive",
+    });
+    await sopApi.deleteWorkflow("workflow-a", { expectedVersion: 5 });
+    await sopApi.listWorkflowVersions("workflow-a");
+    await sopApi.getWorkflowVersion("workflow-a", 1);
+    await sopApi.restoreWorkflowVersion("workflow-a", 1, {
+      expectedVersion: 6,
+    });
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+      "/api/sop/workflows",
+      "/api/sop/workflows",
+      "/api/sop/workflows/workflow-a",
+      "/api/sop/workflows/workflow-a",
+      "/api/sop/workflows/workflow-a/publish",
+      "/api/sop/workflows/workflow-a/copy",
+      "/api/sop/workflows/workflow-a/status",
+      "/api/sop/workflows/workflow-a",
+      "/api/sop/workflows/workflow-a/versions",
+      "/api/sop/workflows/workflow-a/versions/1",
+      "/api/sop/workflows/workflow-a/versions/1/restore",
+    ]);
+    const options = fetch.mock.calls.map(([, init]) => init as RequestInit);
+    expect(options.map((option) => option?.method ?? "GET")).toEqual([
+      "GET",
+      "POST",
+      "GET",
+      "PATCH",
+      "POST",
+      "POST",
+      "PATCH",
+      "DELETE",
+      "GET",
+      "GET",
+      "POST",
+    ]);
+    expect(JSON.parse(String(options[3].body))).toEqual({
+      expectedVersion: 2,
+      definition,
+    });
+    expect(JSON.parse(String(options[6].body))).toEqual({
+      expectedVersion: 4,
+      status: "inactive",
+    });
+    expect(JSON.parse(String(options[7].body))).toEqual({ expectedVersion: 5 });
+    expect(JSON.parse(String(options[10].body))).toEqual({
+      expectedVersion: 6,
+    });
+  });
+  it("uses standalone SOP URLs and preserves optimistic versions and review revision", async () => {
+    const fetch = vi.fn(
+      async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const definition = {
+      name: "产品 SOP",
+      description: "",
+      nodes: defaultSopNodes,
+    };
+    await sopApi.overview();
+    await sopApi.saveDefinition(3, definition);
+    await sopApi.publishDefinition(4);
+    await sopApi.definitionVersions();
+    await sopApi.definitionVersion(2);
+    await sopApi.restoreDefinitionVersion(2, 5);
+    await sopApi.getRun(7);
+    await sopApi.harnessBindings();
+    await sopApi.createHarnessBinding({
+      name: "Local Codex",
+      expiresInDays: 30,
+    });
+    await sopApi.revokeHarnessBinding(12);
+    expect(sopApi).not.toHaveProperty("start");
+    expect(sopApi).not.toHaveProperty("approve");
+    expect(sopApi).not.toHaveProperty("lifecycle");
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+      "/api/sop",
+      "/api/sop/definition",
+      "/api/sop/definition/publish",
+      "/api/sop/definition/versions",
+      "/api/sop/definition/versions/2",
+      "/api/sop/definition/versions/2/restore",
+      "/api/sop/runs/7",
+      "/api/sop/harness-bindings",
+      "/api/sop/harness-bindings",
+      "/api/sop/harness-bindings/12",
+    ]);
+    const options = fetch.mock.calls.map(
+      ([, init]) => init as RequestInit | undefined,
+    );
+    expect(options.map((option) => option?.method ?? "GET")).toEqual([
+      "GET",
+      "PATCH",
+      "POST",
+      "GET",
+      "GET",
+      "POST",
+      "GET",
+      "GET",
+      "POST",
+      "DELETE",
+    ]);
+    expect(JSON.parse(String(options[1]?.body))).toEqual({
+      expectedVersion: 3,
+      definition,
+    });
+    expect(JSON.parse(String(options[2]?.body))).toEqual({
+      expectedVersion: 4,
+    });
+    expect(JSON.parse(String(options[5]?.body))).toEqual({
+      expectedVersion: 5,
+    });
+    expect(JSON.parse(String(options[8]?.body))).toEqual({
+      name: "Local Codex",
+      expiresInDays: 30,
+    });
+  });
+});

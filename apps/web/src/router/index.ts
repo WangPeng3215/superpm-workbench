@@ -82,6 +82,11 @@ export const router = createRouter({
       meta: { title: "工具箱" },
     },
     {
+      path: "/sop",
+      component: () => import("../pages/SopPage.vue"),
+      meta: { title: "SOP 试验室" },
+    },
+    {
       path: "/notifications",
       component: () => import("../pages/NotificationsPage.vue"),
       meta: { title: "系统通知", module: "notifications" },

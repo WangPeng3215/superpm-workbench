@@ -1,0 +1,1033 @@
+import {
+  test,
+  expect,
+  request,
+  type APIRequestContext,
+  type Page,
+} from "@playwright/test";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import type {
+  SopDefinitionInput,
+  SopExecutionPackage,
+  SopFeedback,
+  SopOverview,
+  SopRun,
+  SopSubmit,
+  SopTemplate,
+  SopWorkflowDetail,
+} from "@superpm/shared";
+
+// The browser and real MCP bridge share only a disposable data root.
+let server: ChildProcess;
+let api: APIRequestContext;
+let directory: string;
+let url: string;
+
+test.beforeAll(async () => {
+  directory = mkdtempSync(join(tmpdir(), "superpm-sop-browser-"));
+  const fixture = [
+    'import { createApp } from "./apps/server/src/app.ts";',
+    'import { join } from "node:path";',
+    "const root = process.env.SUPERPM_SOP_TEST_HOME;",
+    'const app = await createApp({databasePath:join(root,"data","superpm.sqlite"),workspacePath:join(root,"workspace"),logger:false,serveWeb:true});',
+    'console.log(await app.listen({host:"127.0.0.1",port:0}));',
+    'for(const signal of ["SIGINT","SIGTERM"]) process.on(signal,async()=>{await app.close();process.exit(0)});',
+  ].join("\n");
+  server = spawn(
+    process.execPath,
+    ["--import", "tsx", "--input-type=module", "-e", fixture],
+    {
+      cwd: process.cwd(),
+      env: { ...process.env, SUPERPM_SOP_TEST_HOME: directory },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  server.stderr?.resume();
+  url = await new Promise<string>((resolveUrl, reject) => {
+    const timeout = setTimeout(
+      () => reject(new Error("SOP fixture did not start")),
+      15000,
+    );
+    server.once("error", reject);
+    server.once("exit", () => {
+      clearTimeout(timeout);
+      reject(new Error("SOP fixture exited before startup"));
+    });
+    server.stdout?.on("data", (chunk) => {
+      const address = chunk.toString().match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+      if (address) {
+        clearTimeout(timeout);
+        resolveUrl(address);
+      }
+    });
+  });
+  api = await request.newContext({ baseURL: url });
+  expect(
+    (
+      await api.post("/api/auth/login", {
+        data: { username: "admin", password: "admin123" },
+      })
+    ).ok(),
+  ).toBe(true);
+});
+test.afterAll(async () => {
+  await api?.dispose();
+  if (server && server.exitCode === null) {
+    const stopped = new Promise<void>((resolveStopped) =>
+      server.once("exit", () => resolveStopped()),
+    );
+    server.kill();
+    await stopped;
+  }
+  if (directory) rmSync(directory, { recursive: true, force: true });
+});
+
+type HarnessCommand =
+  | "start"
+  | "resume"
+  | "get"
+  | "submit"
+  | "input"
+  | "confirm"
+  | "skip"
+  | "return"
+  | "lifecycle";
+async function bridge(
+  command: HarnessCommand,
+  token: string,
+  payload: Record<string, unknown>,
+) {
+  const file = join(directory, "request-" + command + ".json");
+  writeFileSync(file, JSON.stringify(payload));
+  const args = [
+    resolve("scripts/sop-executor.mjs"),
+    command,
+    "--home",
+    directory,
+    "--file",
+    file,
+  ];
+  return new Promise<{ code: number | null; data: any }>(
+    (resolveResult, reject) => {
+      const child = spawn(process.execPath, args, {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      const timeout = setTimeout(() => {
+        child.kill();
+        reject(new Error("SOP bridge timed out"));
+      }, 20000);
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk;
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk;
+      });
+      child.once("error", (error) => {
+        clearTimeout(timeout);
+        reject(error);
+      });
+      child.once("close", (code) => {
+        clearTimeout(timeout);
+        try {
+          resolveResult({ code, data: JSON.parse(stdout || stderr) });
+        } catch {
+          reject(new Error("SOP bridge did not return JSON"));
+        }
+      });
+      child.stdin.end(token + "\n");
+    },
+  );
+}
+async function run(id: number): Promise<SopRun> {
+  const response = await api.get("/api/sop/runs/" + id);
+  expect(response.status()).toBe(200);
+  return response.json();
+}
+async function execution(token: string, runId: number) {
+  const loaded = await bridge("get", token, { runId });
+  expect(loaded.code).toBe(0);
+  const value = loaded.data as SopExecutionPackage;
+  expect(value.run.id).toBe(runId);
+  return value;
+}
+async function submit(
+  token: string,
+  runId: number,
+  status: SopSubmit["status"],
+  content: string,
+  extra: Record<string, unknown> = {},
+) {
+  const loaded = await execution(token, runId);
+  expect(
+    loaded.skills.every(
+      (skill) => skill.instructions.length > 0 && skill.resources.length > 0,
+    ),
+  ).toBe(true);
+  const submission: SopSubmit = {
+    nodeId: loaded.node!.id,
+    expectedVersion: loaded.run.version,
+    content,
+    status,
+    skillReceipts: loaded.skills.map(({ id, digest }) => ({ id, digest })),
+    idempotencyKey:
+      "browser-" + runId + "-" + loaded.run.version + "-" + status,
+  };
+  const payload = { ...submission, runId, ...extra };
+  const saved = await bridge("submit", token, payload);
+  expect(saved.code).toBe(0);
+  expect(saved.data.currentNodeId).toBe(loaded.node!.id);
+  // A retry with the same idempotency key must not create another revision.
+  expect((await bridge("submit", token, payload)).data).toEqual(saved.data);
+  return loaded;
+}
+const current = (page: Page) => page.locator(".sop-step-detail h3");
+
+test("空白工作流编排十三节点，按模式执行并保持跨工作流快照", async ({
+  page,
+}) => {
+  test.setTimeout(180000);
+  page.setDefaultTimeout(15000);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.context().request.post(url + "/api/auth/login", {
+    data: { username: "admin", password: "admin123" },
+  });
+  await page.goto(url + "/sop");
+  await expect(page.getByText("尚无工作流", { exact: true })).toBeVisible();
+  await page
+    .getByRole("button", { name: "新建空白工作流", exact: true })
+    .click();
+  await page
+    .getByLabel("工作流名称", { exact: true })
+    .fill("E2E 自定义十三节点");
+  await expect(page).toHaveURL(/workflowId=/);
+  const workflowId = new URL(page.url()).searchParams.get("workflowId")!;
+  expect(workflowId).toBeTruthy();
+  const chooseMode = async (label: string) => {
+    await page
+      .locator(".el-select")
+      .filter({
+        has: page.getByRole("combobox", { name: "执行模式", exact: true }),
+      })
+      .click();
+    await page.getByRole("option", { name: label, exact: true }).click();
+  };
+  await page.getByRole("button", { name: "添加节点", exact: true }).click();
+  for (const [label, value] of [
+    ["节点名称", "自动准备"],
+    ["节点目标", "验证自定义流程"],
+    ["节点提示词", "按提供材料输出简明结论"],
+    ["所需输入", "本次自动化夹具数据"],
+    ["预期输出", "文本结论"],
+    ["完成条件", "结构完整且来源明确"],
+  ])
+    await page.getByLabel(label!, { exact: true }).fill(value!);
+  await chooseMode("AI 自动执行");
+  await page.getByRole("button", { name: "复制节点", exact: true }).click();
+  await page.getByLabel("节点名称", { exact: true }).fill("人工检查");
+  await chooseMode("人工执行");
+  await page.getByRole("button", { name: "复制节点", exact: true }).click();
+  await page.getByLabel("节点名称", { exact: true }).fill("用户评审");
+  await chooseMode("AI 执行后人工确认");
+  await page.getByRole("button", { name: "复制节点", exact: true }).click();
+  await page.getByLabel("节点名称", { exact: true }).fill("自动整理");
+  await chooseMode("AI 自动执行");
+  for (let index = 0; index < 10; index++)
+    await page.getByRole("button", { name: "复制节点", exact: true }).click();
+  await page.getByRole("button", { name: "删除节点", exact: true }).click();
+  await page.getByRole("button", { name: "上移节点", exact: true }).click();
+  await page.getByRole("button", { name: "下移节点", exact: true }).click();
+  await expect(page.locator(".sop-node-button")).toHaveCount(13);
+  await page.getByRole("button", { name: "保存草稿", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "保存草稿", exact: true }),
+  ).toBeDisabled();
+  const saved = (await (
+    await api.get("/api/sop/workflows/" + workflowId)
+  ).json()) as SopWorkflowDetail;
+  const ids = saved.template.draft.nodes.map((node) => node.id);
+  expect(new Set(ids).size).toBe(13);
+  expect(
+    saved.template.draft.nodes.every(
+      (node) => node.skillIds.length === 0 && node.enabled === undefined,
+    ),
+  ).toBe(true);
+  await page.reload();
+  await expect(page.locator(".sop-node-button")).toHaveCount(13);
+  expect(
+    (
+      (await (
+        await api.get("/api/sop/workflows/" + workflowId)
+      ).json()) as SopWorkflowDetail
+    ).template.draft.nodes.map((node) => node.id),
+  ).toEqual(ids);
+  await page.getByRole("button", { name: "发布版本", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "发布 SOP 版本" })
+    .getByRole("button", { name: "发布版本", exact: true })
+    .click();
+  await expect(
+    page.getByText("已发布 v3", { exact: true }).first(),
+  ).toBeVisible();
+  const published = (await (
+    await api.get("/api/sop/workflows/" + workflowId)
+  ).json()) as SopWorkflowDetail;
+  await page
+    .getByRole("button", { name: "签发 Harness 授权", exact: true })
+    .click();
+  const tokenLine = await page.locator(".sop-harness-token").textContent();
+  const token = tokenLine!.split("=")[1]!;
+  expect(token).toMatch(/^sop_harness_[A-Za-z0-9_-]{43}$/);
+  await page
+    .getByRole("dialog", { name: "保存 Harness 授权" })
+    .getByRole("button", { name: "已保存，关闭", exact: true })
+    .click();
+  expect(await page.locator(".sop-page").textContent()).not.toContain(token);
+  const payload = {
+    workflowId,
+    title: "自定义自动化演练",
+    brief: "本测试只验证产品流程，不代表真实业务验收",
+    startNodeId: ids[1],
+    expectedSopVersion: published.publishedVersion,
+    idempotencyKey: "e2e-custom-workflow-start",
+  };
+  const started = await bridge("start", token, payload);
+  expect(started.code, JSON.stringify(started.data)).toBe(0);
+  const id = started.data.runId as number;
+  expect((await bridge("start", token, payload)).data.runId).toBe(id);
+  let loaded = await execution(token, id);
+  expect(loaded.run).toMatchObject({
+    workflowId,
+    workflowName: published.name,
+  });
+  expect(loaded.run.steps[0].status).toBe("not_started");
+  expect(loaded.step?.status).toBe("waiting_external");
+  expect(loaded.acceptedArtifacts).toEqual([]);
+  await submit(token, id, "review", "自动化夹具：用户提供的实际检查记录", {
+    resultSource: "本次测试显式提供的用户结果夹具",
+  });
+  loaded = await execution(token, id);
+  const approve = async (reason?: string) => {
+    const value = await execution(token, id);
+    const result = await bridge("confirm", token, {
+      runId: id,
+      expectedVersion: value.run.version,
+      revision: value.step!.revision,
+      ...(reason ? { reason } : {}),
+    });
+    expect(result.code, JSON.stringify(result.data)).toBe(0);
+  };
+  await approve("自动化夹具：用户明确确认实际检查结果");
+  await submit(token, id, "review", "自动化夹具：待用户评审的成果");
+  const review = await execution(token, id);
+  expect(
+    (
+      await bridge("confirm", token, {
+        runId: id,
+        expectedVersion: review.run.version,
+        revision: review.step!.revision,
+      })
+    ).code,
+  ).toBe(1);
+  await approve("自动化夹具：用户已明确通过本版评审");
+  await submit(token, id, "review", "自动化夹具：Harness 自评通过的整理成果");
+  await approve();
+  const beforePause = await execution(token, id);
+  const paused = await bridge("lifecycle", token, {
+    runId: id,
+    expectedVersion: beforePause.run.version,
+    action: "pause",
+  });
+  expect(paused.code).toBe(0);
+  expect(
+    (
+      await api.patch("/api/sop/workflows/" + workflowId + "/status", {
+        data: { expectedVersion: published.draftVersion, status: "inactive" },
+      })
+    ).ok(),
+  ).toBe(true);
+  expect(
+    (
+      await bridge("resume", token, {
+        runId: id,
+        expectedVersion: paused.data.version,
+        idempotencyKey: "e2e-resume-inactive-workflow",
+      })
+    ).code,
+  ).toBe(0);
+  const resumed = await execution(token, id);
+  expect(
+    (
+      await bridge("return", token, {
+        runId: id,
+        expectedVersion: resumed.run.version,
+        nodeId: ids[1],
+        reason: "自动化夹具：验证动态节点返工",
+      })
+    ).code,
+  ).toBe(0);
+  const frozen = await run(id);
+  expect(frozen.steps[1].submissions).toHaveLength(1);
+  expect(frozen.steps.every((step) => step.acceptedRevision === null)).toBe(
+    true,
+  );
+  expect(frozen.events).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ source: "workflow_auto" }),
+      expect.objectContaining({ source: "user_harness" }),
+    ]),
+  );
+  // A clone and a later publication cannot alter the first run or copy its history.
+  const cloned = (await (
+    await api.post("/api/sop/workflows/" + workflowId + "/copy", {
+      data: { name: "第二个独立工作流" },
+    })
+  ).json()) as SopWorkflowDetail;
+  expect(cloned.id).not.toBe(workflowId);
+  expect(cloned).toMatchObject({
+    runCount: 0,
+    publishedVersion: null,
+    status: "active",
+  });
+  expect(
+    (
+      await api.post("/api/sop/workflows/" + cloned.id + "/publish", {
+        data: { expectedVersion: cloned.draftVersion },
+      })
+    ).ok(),
+  ).toBe(true);
+  expect(await run(id)).toEqual(frozen);
+  for (const endpoint of [
+    "/api/sop",
+    "/api/sop/runs/" + id,
+    "/api/sop/harness-bindings",
+    "/api/sop/feedback?workflowId=" + workflowId,
+  ])
+    expect(await (await api.get(endpoint)).text()).not.toContain(token);
+  await page.goto(url + "/sop?workflowId=" + workflowId + "&run=" + id);
+  await expect(current(page)).toHaveText("人工检查");
+  await expect(page.locator(".sop-run-header")).toContainText("13");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(current(page)).toBeVisible();
+  expect(
+    await page
+      .locator(".sop-page")
+      .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+  ).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test("Harness 驱动 SOP，superPM 管理版本、授权和只读运行记录", async ({
+  page,
+}) => {
+  test.setTimeout(120000);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.context().request.post(url + "/api/auth/login", {
+    data: { username: "admin", password: "admin123" },
+  });
+  // Explicitly seed the legacy adapter; a new account otherwise has no workflows.
+  const legacy = ((await (await api.get("/api/sop")).json()) as SopOverview)
+    .template;
+  expect(
+    (
+      await api.patch("/api/sop/definition", {
+        data: { expectedVersion: legacy.version, definition: legacy.draft },
+      })
+    ).ok(),
+  ).toBe(true);
+  await page.goto(url + "/sop?workflowId=legacy-1");
+  await expect(
+    page.getByRole("heading", { name: "SOP 试验室", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole("complementary", { name: "SOP 节点" })
+      .locator(".sop-node-button"),
+  ).toHaveCount(12);
+  await page.getByLabel("工作流名称", { exact: true }).fill("E2E 产品流程 v1");
+  await page.reload();
+  await expect(page.getByLabel("工作流名称", { exact: true })).toHaveValue(
+    "E2E 产品流程 v1",
+  );
+  await page.getByRole("button", { name: "保存草稿", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "保存草稿", exact: true }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "发布版本", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "发布 SOP 版本" })
+    .getByRole("button", { name: "发布版本", exact: true })
+    .click();
+
+  // Binding secrets are displayed once and then passed to the local bridge via stdin.
+  await page
+    .getByRole("button", { name: "签发 Harness 授权", exact: true })
+    .click();
+  const tokenLine = await page.locator(".sop-harness-token").textContent();
+  expect(tokenLine).toMatch(
+    /^SUPERPM_SOP_HARNESS_TOKEN=sop_harness_[A-Za-z0-9_-]{43}$/,
+  );
+  const token = tokenLine!.split("=")[1];
+  await page
+    .getByRole("dialog", { name: "保存 Harness 授权" })
+    .getByRole("button", { name: "已保存，关闭", exact: true })
+    .click();
+  await expect(page.locator(".sop-harness-token")).toHaveText("");
+  expect(await page.locator(".sop-page").textContent()).not.toContain(token);
+
+  const overviewResponse = await api.get("/api/sop");
+  expect(overviewResponse.status()).toBe(200);
+  const overview = await overviewResponse.json();
+  const publishedVersion = overview.template.published.version as number;
+  const startPayload = {
+    title: "演练：反馈收集",
+    brief: "这是自动化演练材料。帮助内部团队收集反馈；真实访谈结果尚待提供。",
+    expectedSopVersion: publishedVersion,
+    idempotencyKey: "browser-harness-start-feedback-v1",
+  };
+  const started = await bridge("start", token, startPayload);
+  expect(started.code).toBe(0);
+  expect(started.data).toMatchObject({
+    title: "演练：反馈收集",
+    status: "active",
+    currentNodeId: "intake",
+    sopVersion: publishedVersion,
+  });
+  const id = started.data.runId as number;
+  expect(id).toBeGreaterThan(0);
+  expect((await bridge("start", token, startPayload)).data.runId).toBe(id);
+
+  await page.getByRole("tab", { name: "试跑工作区" }).click();
+  await page.goto(url + "/sop?workflowId=legacy-1&run=" + id);
+  await expect(current(page)).toHaveText("需求接收与澄清");
+  await expect(
+    page.getByRole("button", { name: "复制 Harness 续接说明", exact: true }),
+  ).toBeVisible();
+  for (const removedControl of [
+    "确认并进入下一步",
+    "提交资料",
+    "暂停",
+    "恢复",
+    "退回修改",
+  ]) {
+    await expect(
+      page.getByRole("button", { name: removedControl, exact: true }),
+    ).toHaveCount(0);
+  }
+
+  await submit(
+    token,
+    id,
+    "waiting_input",
+    "# 演练草稿\n等待业务负责人补充目标用户。",
+  );
+  await page.reload();
+  await expect(page.locator(".sop-artifact")).toContainText("等待业务负责人");
+  const first = await execution(token, id);
+  const input = await bridge("input", token, {
+    runId: id,
+    expectedVersion: first.run.version,
+    content:
+      "演练输入：目标用户是内部产品经理。来源：本次自动化测试，不是真实访谈。",
+  });
+  expect(input.code).toBe(0);
+  const review = await submit(
+    token,
+    id,
+    "review",
+    "# 演练需求简报\n目标：内部反馈收集。范围：先手工整理反馈；待验证：用户规模。",
+  );
+  expect(review.step!.inputs.length).toBe(1);
+  const reviewed = await execution(token, id);
+  const confirmation = await bridge("confirm", token, {
+    runId: id,
+    expectedVersion: reviewed.run.version,
+    revision: reviewed.step!.revision,
+    reason: "自动化夹具：用户明确确认这一版成果",
+  });
+  expect(confirmation.code).toBe(0);
+  expect(confirmation.data.currentNodeId).toBe("research-plan");
+  await page.reload();
+  await expect(current(page)).toHaveText("用户研究准备");
+  const next = await execution(token, id);
+  expect(next.acceptedArtifacts).toHaveLength(1);
+  expect(next.acceptedArtifacts[0].nodeId).toBe("intake");
+
+  const paused = await bridge("lifecycle", token, {
+    runId: id,
+    expectedVersion: confirmation.data.version,
+    action: "pause",
+  });
+  expect(paused.code).toBe(0);
+  expect(paused.data.status).toBe("paused");
+  await page.reload();
+  await expect(page.locator(".sop-run-header")).toContainText("已暂停");
+  const resumed = await bridge("resume", token, {
+    runId: id,
+    expectedVersion: paused.data.version,
+    idempotencyKey: "browser-harness-resume-v1",
+  });
+  expect(resumed.code, JSON.stringify(resumed)).toBe(0);
+  expect(resumed.data.status).toBe("active");
+
+  await submit(
+    token,
+    id,
+    "waiting_external",
+    "# 演练研究计划\n等待真实访谈记录，不将提纲作为实际结果。",
+  );
+  await page.reload();
+  await expect(page.locator(".sop-step-detail")).toContainText("等待实际结果");
+  const beforeReturn = await execution(token, id);
+  const returned = await bridge("return", token, {
+    runId: id,
+    expectedVersion: beforeReturn.run.version,
+    nodeId: "intake",
+    reason: "演练：回看问题定义，保留已有历史",
+  });
+  expect(returned.code).toBe(0);
+  expect(returned.data.currentNodeId).toBe("intake");
+  const history = await run(id);
+  expect(history.steps[0].submissions).toHaveLength(2);
+  expect(history.steps.every((step) => step.acceptedRevision === null)).toBe(
+    true,
+  );
+  await page.reload();
+  await expect(page.locator(".sop-artifact")).toContainText("演练需求简报");
+
+  // A later publication cannot rewrite a running snapshot.
+  await page.getByRole("tab", { name: "SOP 配置", exact: true }).click();
+  await page.getByLabel("工作流名称", { exact: true }).fill("E2E 产品流程 v2");
+  await page.getByRole("button", { name: "保存草稿", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "保存草稿", exact: true }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "发布版本", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "发布 SOP 版本" })
+    .getByRole("button", { name: "发布版本", exact: true })
+    .click();
+  expect((await run(id)).definition.name).toBe("E2E 产品流程 v1");
+  const feedbackResponse = await api.get("/api/sop/feedback?runId=" + id);
+  expect(feedbackResponse.status()).toBe(200);
+  const feedback = await feedbackResponse.json();
+  expect(feedback.items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ type: "missing_context", runId: id }),
+      expect.objectContaining({ type: "rejection", runId: id }),
+    ]),
+  );
+  await page.getByRole("tab", { name: "干预反馈", exact: true }).click();
+  await expect(page.getByLabel("SOP 干预反馈")).toContainText(
+    "演练：回看问题定义",
+  );
+  await page.getByRole("tab", { name: "试跑工作区" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(current(page)).toBeVisible();
+  expect(
+    await page
+      .locator(".sop-page")
+      .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+  ).toBe(true);
+  await page.screenshot({
+    path: "test-results/sop-mobile.png",
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.screenshot({
+    path: "test-results/sop-desktop.png",
+    fullPage: true,
+  });
+  expect(errors).toEqual([]);
+});
+
+test("结构化干预反馈按运行和证据条件筛选并复制当前证据", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const overview = (await (await api.get("/api/sop")).json()) as SopOverview;
+  const firstPublication = await api.post("/api/sop/definition/publish", {
+    data: { expectedVersion: overview.template.version },
+  });
+  expect(firstPublication.ok()).toBe(true);
+  const firstTemplate = await firstPublication.json();
+  const createRun = async (title: string): Promise<SopRun> => {
+    const response = await api.post("/api/sop/runs", {
+      data: { title, brief: "自动化演练材料，仅用于验证反馈筛选与导出。" },
+    });
+    expect(response.status()).toBe(201);
+    return response.json();
+  };
+  const firstRun = await createRun("E2E 反馈筛选运行 A");
+  const inputReason = "E2E 筛选证据：补充内部产品经理的实际上下文";
+  const input = await api.post("/api/sop/runs/" + firstRun.id + "/input", {
+    data: { expectedVersion: firstRun.version, content: inputReason },
+  });
+  expect(input.ok()).toBe(true);
+  const promptReason = "E2E 筛选排除：研究计划提示词需要说明材料来源";
+  const prompt = await api.post("/api/sop/runs/" + firstRun.id + "/feedback", {
+    data: {
+      nodeId: "research-plan",
+      type: "prompt_change",
+      reason: promptReason,
+      context: "提示词变更证据，与需求接收节点的补充输入分开复盘。",
+    },
+  });
+  expect(prompt.status()).toBe(201);
+  const secondPublication = await api.post("/api/sop/definition/publish", {
+    data: { expectedVersion: firstTemplate.version },
+  });
+  expect(secondPublication.ok()).toBe(true);
+  const secondRun = await createRun("E2E 反馈筛选运行 B");
+  const otherRunReason = "E2E 筛选排除：另一运行的上下文";
+  expect(
+    (
+      await api.post("/api/sop/runs/" + secondRun.id + "/input", {
+        data: { expectedVersion: secondRun.version, content: otherRunReason },
+      })
+    ).ok(),
+  ).toBe(true);
+  const evidence = (
+    await (await api.get("/api/sop/feedback?runId=" + firstRun.id)).json()
+  ).items.find(
+    (item: SopFeedback) => item.type === "missing_context",
+  ) as SopFeedback;
+  expect(evidence.sourceEventType).toBe("input");
+  expect(evidence.sourceEventCreatedAt).toBeTruthy();
+
+  await page.context().request.post(url + "/api/auth/login", {
+    data: { username: "admin", password: "admin123" },
+  });
+  await page.goto(url + "/sop?workflowId=legacy-1");
+  await page.getByRole("tab", { name: "干预反馈", exact: true }).click();
+  const panel = page.getByLabel("SOP 干预反馈", { exact: true });
+  const items = panel.locator(".sop-feedback-list > li");
+  const choose = async (label: string, option: string) => {
+    await panel
+      .locator(".el-select")
+      .filter({ has: page.getByRole("combobox", { name: label, exact: true }) })
+      .click();
+    await page.getByRole("option", { name: option, exact: true }).click();
+    await expect(page.locator(".el-select-dropdown:visible")).toHaveCount(0);
+  };
+  const apply = async () => {
+    const response = page.waitForResponse(
+      (value) => new URL(value.url()).pathname === "/api/sop/feedback",
+    );
+    await panel.getByRole("button", { name: "应用筛选", exact: true }).click();
+    const loaded = await response;
+    expect(loaded.status()).toBe(200);
+    return new URL(loaded.url()).searchParams;
+  };
+
+  // Repeat is an explicit manual review record; the linear SOP has no repeat transition.
+  await choose("反馈关联运行", "#" + firstRun.id + " " + firstRun.title);
+  await choose("手动反馈类型", "重复执行");
+  const repeatReason = "E2E 筛选排除：人工记录再次核对需求";
+  await panel.getByLabel("反馈原因", { exact: true }).fill(repeatReason);
+  await panel
+    .getByLabel("反馈上下文", { exact: true })
+    .fill("第二轮澄清复用了同一节点，保留人工复盘证据。");
+  await panel.getByRole("button", { name: "记录反馈", exact: true }).click();
+  await expect(items.filter({ hasText: repeatReason })).toHaveCount(1);
+
+  await panel.getByLabel("运行筛选", { exact: true }).fill(String(firstRun.id));
+  expect((await apply()).get("runId")).toBe(String(firstRun.id));
+  await expect(items).toHaveCount(3);
+  await expect(items.filter({ hasText: otherRunReason })).toHaveCount(0);
+  const summary = panel.getByLabel("受影响节点统计", { exact: true });
+  await expect(summary).toContainText("需求接收与澄清：2");
+  await expect(summary).toContainText("用户研究准备：1");
+
+  await choose("反馈类型筛选", "缺少上下文");
+  await choose("节点筛选", "需求接收与澄清");
+  await choose("SOP 版本筛选", "SOP v" + firstRun.sopVersion);
+  const day = evidence.createdAt.slice(0, 10);
+  const dates = { from: day + "T00:00:00.000Z", to: day + "T23:59:59.999Z" };
+  const setDate = async (label: string, value: string) => {
+    const field = panel.getByLabel(label, { exact: true });
+    await field.fill(value);
+    await field.press("Enter");
+  };
+  await setDate("反馈开始日期", day);
+  await setDate("反馈结束日期", day);
+  const query = await apply();
+  expect(Object.fromEntries(query)).toEqual({
+    workflowId: "legacy-1",
+    runId: String(firstRun.id),
+    type: "missing_context",
+    nodeId: "intake",
+    sopVersion: String(firstRun.sopVersion),
+    ...dates,
+  });
+  await expect(items).toHaveCount(1);
+  await expect(items).toContainText(inputReason);
+  await expect(summary).toContainText("需求接收与澄清：1");
+  await expect(summary).not.toContainText("用户研究准备");
+  const sourceDate = await page.evaluate(
+    (value) => new Date(value).toLocaleString("zh-CN", { hour12: false }),
+    evidence.sourceEventCreatedAt!,
+  );
+  await expect(items.locator("small")).toContainText(
+    "来源事件：input · 已补充资料 · " + sourceDate,
+  );
+
+  await choose("节点筛选", "用户研究准备");
+  await apply();
+  await expect(items).toHaveCount(0);
+  await expect(
+    panel.getByText("暂时没有干预反馈", { exact: true }),
+  ).toBeVisible();
+  await choose("节点筛选", "需求接收与澄清");
+  await choose("SOP 版本筛选", "SOP v" + secondRun.sopVersion);
+  await apply();
+  await expect(items).toHaveCount(0);
+  await choose("SOP 版本筛选", "SOP v" + firstRun.sopVersion);
+  const futureDay = new Date(Date.parse(dates.from) + 2 * 86400000)
+    .toISOString()
+    .slice(0, 10);
+  await setDate("反馈开始日期", futureDay);
+  await setDate("反馈结束日期", futureDay);
+  await apply();
+  await expect(items).toHaveCount(0);
+  await setDate("反馈开始日期", day);
+  await setDate("反馈结束日期", day);
+  await apply();
+  await expect(items).toHaveCount(1);
+
+  const exportedResponse = page.waitForResponse(
+    (value) => new URL(value.url()).pathname === "/api/sop/feedback/export",
+  );
+  await panel.getByRole("button", { name: "复制证据", exact: true }).click();
+  const exported = await exportedResponse;
+  expect(exported.status()).toBe(200);
+  expect(Object.fromEntries(new URL(exported.url()).searchParams)).toEqual(
+    Object.fromEntries(query),
+  );
+  await expect
+    .poll(
+      async () =>
+        JSON.parse(await page.evaluate(() => navigator.clipboard.readText()))
+          .items,
+    )
+    .toEqual([evidence]);
+  const copied = JSON.parse(
+    await page.evaluate(() => navigator.clipboard.readText()),
+  );
+  expect(copied.exportedAt).toEqual(expect.any(String));
+  expect(copied.items).toEqual([evidence]);
+
+  await items
+    .getByRole("button", { name: "查看运行 #" + firstRun.id, exact: true })
+    .click();
+  await expect(page).toHaveURL(
+    url + "/sop?workflowId=legacy-1&run=" + firstRun.id,
+  );
+  await expect(
+    page.getByRole("tab", { name: "试跑工作区", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".sop-run-header")).toContainText(firstRun.title);
+});
+
+test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ page }) => {
+  const stamp = Date.now();
+  const current = (await (await api.get("/api/sop")).json()) as SopOverview;
+  const firstDefinition: SopDefinitionInput = {
+    ...current.template.draft,
+    name: "E2E 历史版本 " + stamp + " 第一版",
+    nodes: current.template.draft.nodes.map((node, index) => ({
+      ...node,
+      name: "历史第一版节点 " + (index + 1) + " · " + stamp,
+      goal: "历史第一版目标 " + (index + 1) + " · " + stamp,
+    })),
+  };
+  const firstSaveResponse = await api.patch("/api/sop/definition", {
+    data: {
+      expectedVersion: current.template.version,
+      definition: firstDefinition,
+    },
+  });
+  expect(firstSaveResponse.ok()).toBe(true);
+  const firstSavedTemplate = (await firstSaveResponse.json()) as SopTemplate;
+  const firstPublishResponse = await api.post("/api/sop/definition/publish", {
+    data: { expectedVersion: firstSavedTemplate.version },
+  });
+  expect(firstPublishResponse.ok()).toBe(true);
+  const firstTemplate = (await firstPublishResponse.json()) as SopTemplate;
+  const firstVersion = firstTemplate.published!.version;
+  const runResponse = await api.post("/api/sop/runs", {
+    data: {
+      title: `E2E 历史快照运行 ${Date.now()}`,
+      brief: "验证历史版本恢复不会改写已开始运行的固定快照。",
+    },
+  });
+  expect(runResponse.status()).toBe(201);
+  const frozenRun = (await runResponse.json()) as SopRun;
+  expect(frozenRun.sopVersion).toBe(firstVersion);
+  expect(frozenRun.definition).toEqual(firstDefinition);
+
+  const secondDefinition = JSON.parse(
+    JSON.stringify(firstDefinition),
+  ) as SopDefinitionInput;
+  secondDefinition.name = "E2E 历史版本 " + stamp + " 第二版";
+  secondDefinition.nodes.forEach(
+    (node: { name: string; goal: string }, index: number) => {
+      node.name = `${node.name} · 历史差异 ${index + 1}`;
+      node.goal = `${node.goal}（历史差异 ${index + 1}）`;
+    },
+  );
+  const saveResponse = await api.patch("/api/sop/definition", {
+    data: {
+      expectedVersion: firstTemplate.version,
+      definition: secondDefinition,
+    },
+  });
+  expect(saveResponse.ok()).toBe(true);
+  const savedTemplate = (await saveResponse.json()) as SopTemplate;
+  const secondPublishResponse = await api.post("/api/sop/definition/publish", {
+    data: { expectedVersion: savedTemplate.version },
+  });
+  expect(secondPublishResponse.ok()).toBe(true);
+  const secondTemplate = (await secondPublishResponse.json()) as SopTemplate;
+  const secondVersion = secondTemplate.published!.version;
+
+  await page.context().request.post(url + "/api/auth/login", {
+    data: { username: "admin", password: "admin123" },
+  });
+  await page.goto(url + "/sop?workflowId=legacy-1");
+  await page.getByRole("tab", { name: "SOP 配置", exact: true }).click();
+  const history = page.getByLabel("SOP 版本历史", { exact: true });
+  await expect(history).toBeVisible();
+  await expect(history.getByText("12 个节点", { exact: true })).toBeVisible();
+  await expect(history.getByRole("heading", { level: 3 })).toHaveText(
+    "SOP v" + secondVersion + " 与当前发布配置比较",
+  );
+  const versionList = history.locator("aside[aria-label='已发布版本']");
+  await expect(
+    versionList.getByRole("button").filter({
+      has: page.getByText("SOP v" + firstVersion, { exact: true }),
+    }),
+  ).toBeVisible();
+  await expect(
+    versionList.getByRole("button").filter({
+      has: page.getByText("SOP v" + secondVersion, { exact: true }),
+    }),
+  ).toContainText("当前发布版本");
+
+  const firstVersionResponse = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname ===
+      `/api/sop/workflows/legacy-1/versions/${firstVersion}`,
+  );
+  await versionList
+    .getByRole("button")
+    .filter({
+      has: page.getByText("SOP v" + firstVersion, { exact: true }),
+    })
+    .click();
+  expect((await firstVersionResponse).status()).toBe(200);
+  await expect(history.getByRole("heading", { level: 3 })).toHaveText(
+    "SOP v" + firstVersion + " 与当前发布配置比较",
+  );
+  const rows = history.locator(".sop-version-diff-list > li");
+  await expect(rows).toHaveCount(12);
+  for (let index = 0; index < 12; index += 1) {
+    const row = rows.nth(index);
+    await expect(row.locator("summary")).toContainText(
+      `${firstDefinition.nodes[index].name} → ${secondDefinition.nodes[index].name}`,
+    );
+    await row.locator("summary").click();
+    await expect(row).toContainText(`旧：${firstDefinition.nodes[index].goal}`);
+    await expect(row).toContainText(
+      `新：${secondDefinition.nodes[index].goal}`,
+    );
+  }
+
+  const editorName = page.getByLabel("工作流名称", { exact: true });
+  const unsavedName = secondTemplate.draft.name + " · 未保存历史草稿";
+  await editorName.fill(unsavedName);
+  await expect(
+    history.getByText(/未保存修改/, { exact: false }).first(),
+  ).toBeVisible();
+  const restoreButton = history.getByRole("button", {
+    name: "恢复为当前草稿",
+    exact: true,
+  });
+  await expect(restoreButton).toBeDisabled();
+  const refreshedVersion = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname ===
+      `/api/sop/workflows/legacy-1/versions/${firstVersion}`,
+  );
+  await history.getByRole("button", { name: "刷新版本", exact: true }).click();
+  expect((await refreshedVersion).status()).toBe(200);
+  await expect(restoreButton).toBeDisabled();
+  await expect(editorName).toHaveValue(unsavedName);
+  const stillPublished = (await (
+    await api.get("/api/sop")
+  ).json()) as SopOverview;
+  expect(stillPublished.template).toEqual(secondTemplate);
+  await editorName.fill(secondTemplate.draft.name);
+  await expect(restoreButton).toBeEnabled();
+
+  await restoreButton.click();
+  const restoreDialog = page.getByRole("dialog", { name: "恢复为 SOP 草稿" });
+  await expect(restoreDialog).toBeVisible();
+  await expect(restoreDialog).toContainText("不会自动发布");
+  await expect(restoreDialog).toContainText("已有试跑仍使用原版本");
+  const restoreResponse = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname ===
+      `/api/sop/workflows/legacy-1/versions/${firstVersion}/restore`,
+  );
+  await restoreDialog
+    .getByRole("button", { name: "恢复到草稿", exact: true })
+    .click();
+  expect((await restoreResponse).status()).toBe(200);
+  await expect(page.getByLabel("节点名称", { exact: true })).toHaveValue(
+    firstDefinition.nodes[0].name,
+  );
+  await expect(
+    page
+      .locator(".sop-banner")
+      .getByText(`已发布 v${secondVersion}`, { exact: true }),
+  ).toBeVisible();
+
+  const restored = (await (await api.get("/api/sop")).json()) as SopOverview;
+  expect(restored.template.version).toBe(secondTemplate.version + 1);
+  expect(restored.template.published).toEqual(secondTemplate.published);
+  expect(restored.template.draft).toEqual(firstDefinition);
+  await expect(
+    page
+      .locator(".sop-banner")
+      .getByText("草稿 v" + restored.template.version, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "保存草稿", exact: true }),
+  ).toBeDisabled();
+  // The comparison remains based on the current publication after draft restoration.
+  await expect(rows.nth(0).locator("summary")).toContainText(
+    `${firstDefinition.nodes[0].name} → ${secondDefinition.nodes[0].name}`,
+  );
+  for (const [version, definition] of [
+    [firstVersion, firstDefinition],
+    [secondVersion, secondDefinition],
+  ] as const) {
+    const historyResponse = await api.get(
+      "/api/sop/definition/versions/" + version,
+    );
+    expect(historyResponse.status()).toBe(200);
+    expect((await historyResponse.json()).definition).toEqual(definition);
+  }
+  const afterRestoreRun = await run(frozenRun.id);
+  expect(afterRestoreRun.sopVersion).toBe(firstVersion);
+  expect(afterRestoreRun.definition).toEqual(firstDefinition);
+  expect(afterRestoreRun.skills).toEqual(frozenRun.skills);
+});

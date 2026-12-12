@@ -51,6 +51,17 @@ export const SCOPED_TABLES: ReadonlySet<string> = new Set([
   "online_tools",
   "mcp_write_confirmations",
   "mcp_audit",
+  "sop_templates",
+  "sop_workflows",
+  "sop_workflow_versions",
+  "sop_runs",
+  "sop_submissions",
+  "sop_execution_grants",
+  "sop_harness_bindings",
+  "sop_harness_start_idempotency",
+  "sop_harness_resume_idempotency",
+  "sop_template_versions",
+  "sop_feedback",
 ]);
 
 /** 隔离语句无法自动改写时的错误：宁可整条语句失败，也不能放过潜在越权 */

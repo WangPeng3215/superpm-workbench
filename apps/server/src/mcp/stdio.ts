@@ -1,9 +1,16 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import Database from "better-sqlite3";
+import { statSync } from "node:fs";
 import {
   activeOperationLock,
   resolveConfigDir,
 } from "@superpm/shared/data-root";
-import { appHome, appVersion, homePath } from "../config/index.js";
+import {
+  appHome,
+  appVersion,
+  defaultPaths,
+  homePath,
+} from "../config/index.js";
 import { prepareHomeIfConfigured } from "../config/home-migration.js";
 import { appendFileLog } from "../config/logging.js";
 import { SCHEMA_VERSION } from "../db/migrate.js";
@@ -32,8 +39,42 @@ const version = appVersion;
 
 async function main() {
   try {
-    await prepareHomeIfConfigured();
+    if (process.env.SUPERPM_SOP_BRIDGE === "1") {
+      // A run credential can only target an existing SOP database. This bridge
+      // must never initialize a home or copy the legacy workspace/prototype.
+      const { databasePath, workspacePath } = defaultPaths();
+      if (
+        !statSync(databasePath).isFile() ||
+        !statSync(workspacePath).isDirectory()
+      )
+        throw new Error("SOP_HOME_UNAVAILABLE");
+      const existing = new Database(databasePath, {
+        readonly: true,
+        fileMustExist: true,
+      });
+      try {
+        for (const name of ["sop_runs", "sop_execution_grants"]) {
+          if (
+            !existing
+              .prepare(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+              )
+              .get(name)
+          )
+            throw new Error("SOP_HOME_UNAVAILABLE");
+        }
+      } finally {
+        existing.close();
+      }
+    } else {
+      await prepareHomeIfConfigured();
+    }
   } catch (error) {
+    if (process.env.SUPERPM_SOP_BRIDGE === "1") {
+      // Invalid bridge roots must stay untouched, including file logs.
+      console.error("SOP_HOME_UNAVAILABLE");
+      process.exit(1);
+    }
     log("数据迁移失败，MCP 未启动；旧数据未改动", error);
     process.exit(1);
   }
@@ -71,6 +112,8 @@ async function main() {
   const server = createMcpServer({
     version,
     getSystemInfo: systemInfo,
+    sop: container.sop,
+    sopHarnessToken: process.env.SUPERPM_SOP_HARNESS_TOKEN,
     gateway: buildMcpTools({
       requirements: container.requirements,
       issues: container.issues,

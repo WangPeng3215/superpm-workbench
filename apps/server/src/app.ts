@@ -35,6 +35,7 @@ import { registerNotificationRoutes } from "./routes/notifications.js";
 import { registerHomeRoutes } from "./routes/home.js";
 import { registerTodoRoutes } from "./routes/todos.js";
 import { registerPersonalItemRoutes } from "./routes/personal-items.js";
+import { registerSopRoutes } from "./routes/sop.js";
 import {
   createServiceContainer,
   type ServiceContainerOptions,
@@ -489,6 +490,7 @@ export async function createApp(
   registerHomeRoutes(app, container.home);
   registerTodoRoutes(app, container.todos);
   registerPersonalItemRoutes(app, container.personalItems);
+  registerSopRoutes(app, container.sop);
   app.post("/api/requirements", async (request, reply) => {
     // 建需与目录初始化走同一入口（优化点转换也调用它），
     // 初始化失败不阻断建需：状态落库为 failed 并记录阶段，前端可见并可重试。

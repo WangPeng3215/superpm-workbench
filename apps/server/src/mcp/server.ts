@@ -3,6 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { mcpToolContracts, mcpWritePrepareInput } from "@superpm/shared";
 import type { McpGateway } from "../services/mcp-gateway.js";
+import { registerSopTools, type SopExecutor } from "./sop.js";
 
 export const MCP_SERVER_NAME = "superpm";
 
@@ -21,6 +22,8 @@ export interface CreateMcpServerOptions {
   version: string;
   getSystemInfo: () => SystemInfo;
   gateway: McpGateway;
+  sop?: SopExecutor;
+  sopHarnessToken?: string;
   logError?: (message: string, error: unknown) => void;
 }
 
@@ -146,5 +149,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         runTool("write.prepare", input),
     );
   }
+  if (options.sop)
+    registerSopTools(server, options.sop, options.gateway.writeEnabled, options.sopHarnessToken);
   return server;
 }

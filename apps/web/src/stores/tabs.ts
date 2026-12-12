@@ -107,6 +107,7 @@ const FEATURE_TAB_LABELS: Record<string, string> = {
   "/tasks": "每日任务",
   "/notes": "待办事项",
   "/online-tools": "工具箱",
+  "/sop": "SOP 试验室",
   "/notifications": "系统通知",
   "/settings": "系统设置",
 };

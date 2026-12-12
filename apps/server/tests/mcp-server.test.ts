@@ -151,6 +151,36 @@ describe("MCP server（M2 只读）", () => {
     }
   });
 
+  it("配置 SOP 执行器后仅向只读连接增加执行包读取工具", async () => {
+    const container = createServiceContainer({
+      databasePath: ":memory:",
+      workspacePath: join(tempDir(), "workspace"),
+    });
+    const { client, close } = await connectedServer({
+      gateway: containerGateway(container),
+      sop: container.sop,
+    });
+    try {
+      const { tools } = await client.listTools();
+      expect(tools.map((tool) => tool.name).sort()).toEqual(
+        [
+          "system.info",
+          ...mcpToolContracts
+            .filter((contract) => contract.kind === "readonly")
+            .map((contract) => contract.name),
+          "sop.execution.get",
+        ].sort(),
+      );
+      expect(tools.every((tool) => tool.annotations?.readOnlyHint)).toBe(true);
+      expect(tools.some((tool) => tool.name === "sop.execution.submit")).toBe(
+        false,
+      );
+    } finally {
+      await close();
+      container.close();
+    }
+  });
+
   it("业务工具返回结构化数据与不可信内容提示", async () => {
     const container = createServiceContainer({
       databasePath: ":memory:",
@@ -355,7 +385,14 @@ describe("MCP server（M2 只读）", () => {
     try {
       await client.connect(transport);
       const listed = await client.listTools();
-      expect(listed.tools).toHaveLength(17);
+      expect(listed.tools).toHaveLength(18);
+      expect(
+        listed.tools.find((tool) => tool.name === "sop.execution.get")
+          ?.annotations,
+      ).toMatchObject({ readOnlyHint: true });
+      expect(
+        listed.tools.some((tool) => tool.name === "sop.execution.submit"),
+      ).toBe(false);
       const result = await client.callTool({
         name: "system.info",
         arguments: {},
