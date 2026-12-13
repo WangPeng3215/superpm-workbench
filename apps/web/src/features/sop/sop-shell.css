@@ -1,7 +1,7 @@
 /* The SOP workspace skin stays on its route wrapper so other pages keep their shell. */
 .is-sop-workspace {
   --sidebar-w: 208px;
-  --app-header-h: 64px;
+  --app-header-h: 52px;
   --sop-shell-page: #f5f8ff;
   --sop-shell-sidebar: #f7f9ff;
   --sop-shell-surface: #fffefd;

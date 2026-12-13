@@ -36,6 +36,7 @@ const api = {
 };
 const confirm = vi.fn();
 const message = { success: vi.fn(), warning: vi.fn() };
+const focusCanvasNode = vi.fn();
 const disposers: (() => void)[] = [];
 const route = vue.reactive({ query: {} as Record<string, string> });
 const definition = () => ({
@@ -189,6 +190,18 @@ function mount(
     if (name.endsWith("/stores/auth")) return auth;
     if (name === "./model" || name.endsWith("/sop/model")) return model;
     if (name.endsWith(".css")) return {};
+    if (name.endsWith("SopWorkflowCanvas.vue"))
+      return {
+        default: {
+          setup(
+            _props: unknown,
+            { expose }: { expose: (value: unknown) => void },
+          ) {
+            expose({ focusNode: focusCanvasNode });
+            return () => null;
+          },
+        },
+      };
     if (name.endsWith(".vue")) return { default: { render: () => null } };
     if (name.endsWith("/renderTodoMarkdown"))
       return { renderTodoMarkdown: (value: string) => value };
@@ -468,6 +481,121 @@ describe("custom workflow design interactions", () => {
     state.draft.value.name = "";
     await state.validate();
     expect(state.inspectorTab.value).toBe("workflow");
+  });
+
+  it("keeps validation results open until dismissed and can reopen a passing result", async () => {
+    const state = mount(
+      "SopDefinitionEditor.vue",
+      { template: template(), skills },
+      true,
+    );
+    await button(state, "校验配置").props.onClick();
+    await vue.nextTick();
+    const resultPanels = () =>
+      renderedNodes(
+        state.host,
+        (item) => item.props["aria-label"] === "配置校验结果",
+      );
+    expect(resultPanels()).toHaveLength(1);
+    expect(renderedText(resultPanels()[0]!)).toContain(
+      "配置校验通过，可以保存并发布",
+    );
+    expect(message.success).not.toHaveBeenCalled();
+    button(state, "关闭校验结果").props.onClick();
+    await vue.nextTick();
+    expect(resultPanels()).toHaveLength(0);
+    await button(state, "校验配置").props.onClick();
+    await vue.nextTick();
+    expect(resultPanels()).toHaveLength(1);
+  });
+
+  it("closes validation independently of field errors and reopens it on a failed publication", async () => {
+    const value = template();
+    value.draft.nodes[2]!.prompt = "";
+    const state = mount(
+      "SopDefinitionEditor.vue",
+      { template: value, skills },
+      true,
+    );
+    await state.check();
+    await vue.nextTick();
+    const issue = state.issues.value.find(
+      (item: model.DefinitionIssue) => item.nodeIndex === 2,
+    );
+    expect(issue).toBeDefined();
+    state.inspectorOpen.value = false;
+    focusCanvasNode.mockClear();
+    const issueButton = button(state, "第 3 步：" + issue.message);
+    await issueButton.props.onClick();
+    expect(state.selected.value).toBe(value.draft.nodes[2]!.id);
+    expect(state.inspectorOpen.value).toBe(true);
+    expect(state.inspectorTab.value).toBe("node");
+    expect(focusCanvasNode).toHaveBeenCalledWith(value.draft.nodes[2]!.id, 24);
+    focusCanvasNode.mockClear();
+    await issueButton.props.onClick();
+    expect(focusCanvasNode).toHaveBeenCalledWith(value.draft.nodes[2]!.id, 24);
+    button(state, "关闭校验结果").props.onClick();
+    await vue.nextTick();
+    expect(state.issues.value).toContainEqual(issue);
+    expect(
+      renderedNodes(
+        state.host,
+        (item) => item.props["aria-label"] === "配置校验结果",
+      ),
+    ).toHaveLength(0);
+    await state.publish();
+    await vue.nextTick();
+    expect(
+      renderedNodes(
+        state.host,
+        (item) => item.props["aria-label"] === "配置校验结果",
+      ),
+    ).toHaveLength(1);
+    expect(api.publishDefinition).not.toHaveBeenCalled();
+  });
+
+  it("keeps an open validation result accurate after reloading an incomplete server draft", async () => {
+    const state = mount(
+      "SopDefinitionEditor.vue",
+      { template: template(), skills },
+      true,
+    );
+    await button(state, "校验配置").props.onClick();
+    await vue.nextTick();
+    const resultPanel = () =>
+      renderedNodes(
+        state.host,
+        (item) => item.props["aria-label"] === "配置校验结果",
+      )[0];
+    expect(renderedText(resultPanel()!)).toContain(
+      "配置校验通过，可以保存并发布",
+    );
+
+    state.draft.value.description = "本机编辑";
+    api.saveDefinition.mockRejectedValueOnce(
+      new ApiError("conflict", "VERSION_CONFLICT", 409),
+    );
+    await state.save();
+    expect(state.conflict.value).toBe(true);
+    const server = template();
+    server.version = 2;
+    server.draft.nodes[2]!.prompt = "";
+    api.overview.mockResolvedValueOnce({ template: server, skills });
+    await vue.nextTick();
+    await button(state, "载入服务器版本").props.onClick();
+    await vue.nextTick();
+
+    expect(state.baseVersion.value).toBe(2);
+    expect(state.draft.value.nodes[2].prompt).toBe("");
+    expect(resultPanel()).toBeDefined();
+    expect(renderedText(resultPanel()!)).toContain("请先修正 1 项配置");
+    expect(renderedText(resultPanel()!)).not.toContain("配置校验通过");
+    const issue = state.issues.value.find(
+      (item: model.DefinitionIssue) =>
+        item.nodeIndex === 2 && item.field === "prompt",
+    );
+    expect(issue).toBeDefined();
+    expect(button(state, "第 3 步：" + issue.message)).toBeDefined();
   });
 
   it("saves incomplete draft with zero Skills and validates only publication", async () => {

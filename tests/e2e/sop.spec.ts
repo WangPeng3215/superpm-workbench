@@ -1087,6 +1087,230 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
   expect(afterRestoreRun.skills).toEqual(frozenRun.skills);
 });
 
+test("配置校验浮窗常驻且可关闭，点击异常可重复定位节点或工作流设置", async ({
+  page,
+}) => {
+  test.setTimeout(60000);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const overview = (await (await api.get("/api/sop")).json()) as SopOverview;
+  const createdResponse = await api.post("/api/sop/workflows", {
+    data: { name: "E2E 常驻配置校验" },
+  });
+  expect(createdResponse.status()).toBe(201);
+  const created = (await createdResponse.json()) as SopWorkflowDetail;
+  const definition: SopDefinitionInput = {
+    name: created.name,
+    description: "校验结果覆盖画布，不挤占工作空间。",
+    nodes: overview.template.draft.nodes.slice(0, 3).map((node, index) => ({
+      ...node,
+      id: "validation-" + index,
+      name: ["接收资料", "分析资料", "核对交付"][index]!,
+      prompt: index === 2 ? "" : node.prompt,
+      skillIds: [],
+    })),
+  };
+  expect(
+    (
+      await api.patch("/api/sop/workflows/" + created.id, {
+        data: { expectedVersion: created.draftVersion, definition },
+      })
+    ).ok(),
+  ).toBe(true);
+  await page.context().request.post(url + "/api/auth/login", {
+    data: { username: "admin", password: "admin123" },
+  });
+  await page.goto(url + "/sop?workflowId=" + created.id);
+  const canvas = page.locator(".sop-workflow-canvas");
+  const viewport = canvas.locator(".sop-canvas-viewport");
+  const target = canvas.locator(
+    '.sop-canvas-node[data-node-id="validation-2"]',
+  );
+  const validation = page.getByRole("region", {
+    name: "配置校验结果",
+    exact: true,
+  });
+  const check = page.getByRole("button", { name: "校验配置", exact: true });
+  await expect(canvas.locator(".sop-canvas-node")).toHaveCount(3);
+  await page.getByRole("button", { name: "适应画布", exact: true }).click();
+  const before = (await canvas.boundingBox())!;
+  await check.click();
+  await expect(validation).toBeVisible();
+  await expect(validation).toContainText("请先修正 1 项配置");
+  const after = (await canvas.boundingBox())!;
+  expect(after.y).toBeCloseTo(before.y, 0);
+  expect(after.height).toBeCloseTo(before.height, 0);
+
+  const nodeIssue = validation.getByRole("button", { name: /^第 3 步/ });
+  const targetIsInCanvas = async () => {
+    const bounds = (await viewport.boundingBox())!;
+    const nodeBounds = (await target.boundingBox())!;
+    return (
+      nodeBounds.x >= bounds.x &&
+      nodeBounds.y >= bounds.y &&
+      nodeBounds.x + nodeBounds.width <= bounds.x + bounds.width &&
+      nodeBounds.y + nodeBounds.height <= bounds.y + bounds.height
+    );
+  };
+  await page.getByRole("button", { name: "关闭配置面板", exact: true }).click();
+  await nodeIssue.click();
+  await expect(page.getByLabel("节点名称", { exact: true })).toHaveValue(
+    "核对交付",
+  );
+  await expect.poll(targetIsInCanvas).toBe(true);
+
+  // A repeated issue click must locate the same selected node after real panning.
+  const bounds = (await viewport.boundingBox())!;
+  await page.mouse.move(bounds.x + 25, bounds.y + bounds.height - 90);
+  await page.mouse.wheel(2500, 0);
+  await expect.poll(targetIsInCanvas).toBe(false);
+  await nodeIssue.click();
+  await expect.poll(targetIsInCanvas).toBe(true);
+  await expect(target).toHaveClass(/is-selected/);
+
+  // Both result states remain beyond the transient message timeout.
+  await page.waitForTimeout(4000);
+  await expect(validation).toBeVisible();
+  await validation
+    .getByRole("button", { name: "关闭校验结果", exact: true })
+    .click();
+  await expect(validation).toBeHidden();
+  await check.click();
+  await expect(validation).toBeVisible();
+  await page
+    .getByLabel("节点提示词", { exact: true })
+    .fill("核对实际交付结果。");
+  await check.click();
+  await expect(validation).toContainText("配置校验通过，可以保存并发布");
+  await page.waitForTimeout(4000);
+  await expect(validation).toBeVisible();
+  await validation
+    .getByRole("button", { name: "关闭校验结果", exact: true })
+    .click();
+  await expect(validation).toBeHidden();
+
+  // Definition-level errors target workflow settings instead of a node.
+  await page.getByRole("button", { name: "工作流设置", exact: true }).click();
+  await page.getByLabel("工作流名称", { exact: true }).fill("");
+  await check.click();
+  await expect(validation).toContainText("工作流名称不能为空");
+  await page.getByRole("button", { name: "节点配置", exact: true }).click();
+  await validation.getByRole("button", { name: /工作流名称不能为空/ }).click();
+  await expect(page.getByLabel("工作流名称", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "工作流设置", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+
+  // On phones the result and its close button stay usable above the inspector.
+  await page.getByLabel("工作流名称", { exact: true }).fill(created.name);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.getByRole("button", { name: "关闭配置面板", exact: true }).click();
+  for (const name of ["添加节点", "校验配置", "保存草稿", "发布版本"]) {
+    const action = page.getByRole("button", { name, exact: true });
+    await expect(action).toBeVisible();
+    const actionBounds = (await action.boundingBox())!;
+    expect(actionBounds.x).toBeGreaterThanOrEqual(0);
+    expect(actionBounds.y).toBeGreaterThanOrEqual(0);
+    expect(actionBounds.x + actionBounds.width).toBeLessThanOrEqual(375);
+    expect(actionBounds.y + actionBounds.height).toBeLessThanOrEqual(812);
+    if (await action.isEnabled()) await action.click({ trial: true });
+  }
+  await check.click();
+  await expect(validation).toContainText("配置校验通过，可以保存并发布");
+  await validation
+    .getByRole("button", { name: "关闭校验结果", exact: true })
+    .click();
+  await expect(validation).toBeHidden();
+  await page.getByRole("button", { name: "打开配置面板", exact: true }).click();
+  await page.getByRole("button", { name: "节点配置", exact: true }).click();
+  await page.getByLabel("节点提示词", { exact: true }).fill("");
+  await page.getByRole("button", { name: "关闭配置面板", exact: true }).click();
+  await check.click();
+  await nodeIssue.click();
+  await expect(page.getByLabel("节点名称", { exact: true })).toHaveValue(
+    "核对交付",
+  );
+  await expect(page.getByLabel("节点名称", { exact: true })).toBeVisible();
+  await validation
+    .getByRole("button", { name: "关闭校验结果", exact: true })
+    .click();
+  await expect(validation).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test("短画布多项校验异常定位后节点完整显示且不被浮窗遮挡", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 650 });
+  const overview = (await (await api.get("/api/sop")).json()) as SopOverview;
+  const createdResponse = await api.post("/api/sop/workflows", {
+    data: { name: "E2E 短画布异常定位" },
+  });
+  expect(createdResponse.status()).toBe(201);
+  const created = (await createdResponse.json()) as SopWorkflowDetail;
+  const definition: SopDefinitionInput = {
+    name: created.name,
+    description: "多项校验结果展开时，定位节点仍完整显示。",
+    nodes: overview.template.draft.nodes.slice(0, 3).map((node, index) => ({
+      ...node,
+      id: "short-validation-" + index,
+      name: ["接收资料", "分析资料", "核对交付"][index]!,
+      goal: "",
+      prompt: "",
+      input: "",
+      output: "",
+      completion: "",
+      skillIds: [],
+    })),
+  };
+  expect(
+    (
+      await api.patch("/api/sop/workflows/" + created.id, {
+        data: { expectedVersion: created.draftVersion, definition },
+      })
+    ).ok(),
+  ).toBe(true);
+  await page.context().request.post(url + "/api/auth/login", {
+    data: { username: "admin", password: "admin123" },
+  });
+  await page.goto(url + "/sop?workflowId=" + created.id);
+  const canvas = page.locator(".sop-workflow-canvas");
+  const target = canvas.locator(
+    '.sop-canvas-node[data-node-id="short-validation-2"]',
+  );
+  const validation = page.getByRole("region", {
+    name: "配置校验结果",
+    exact: true,
+  });
+  await expect(canvas.locator(".sop-canvas-node")).toHaveCount(3);
+  await page.getByRole("button", { name: "适应画布", exact: true }).click();
+  await page.getByRole("button", { name: "校验配置", exact: true }).click();
+  await expect(validation).toContainText("请先修正 15 项配置");
+  expect((await validation.boundingBox())!.height).toBeGreaterThan(240);
+  await validation
+    .getByRole("button", { name: /^第 3 步/ })
+    .first()
+    .click();
+  await expect(page.getByLabel("节点名称", { exact: true })).toHaveValue(
+    "核对交付",
+  );
+  await expect
+    .poll(async () => {
+      const panelBounds = (await validation.boundingBox())!;
+      const nodeBounds = (await target.boundingBox())!;
+      return panelBounds.y - (nodeBounds.y + nodeBounds.height);
+    })
+    .toBeGreaterThan(0);
+  const canvasBounds = (await canvas.boundingBox())!;
+  const targetBounds = (await target.boundingBox())!;
+  expect(targetBounds.x).toBeGreaterThanOrEqual(canvasBounds.x);
+  expect(targetBounds.y).toBeGreaterThanOrEqual(canvasBounds.y);
+  expect(targetBounds.x + targetBounds.width).toBeLessThanOrEqual(
+    canvasBounds.x + canvasBounds.width,
+  );
+  expect(targetBounds.y + targetBounds.height).toBeLessThanOrEqual(
+    canvasBounds.y + canvasBounds.height,
+  );
+});
+
 test("无限画布可拖动、平移缩放并按连线保存执行顺序", async ({ page }) => {
   test.setTimeout(90000);
   const errors: string[] = [];

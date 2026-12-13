@@ -448,14 +448,28 @@ function keyup(event: KeyboardEvent) {
 function resetSpace() {
   spaceHeld.value = false;
 }
-function focusSelected() {
-  const point = props.selectedId && positions.value[props.selectedId];
+function focusNode(id: string, bottomInset = 0) {
+  const point = positions.value[id];
   if (!point) return;
+  const bounds = viewportElement.value?.getBoundingClientRect();
+  if (bounds)
+    surfaceSize.value = { width: bounds.width, height: bounds.height };
+  const availableHeight = Math.max(64, surfaceSize.value.height - bottomInset);
+  const zoom = Math.min(
+    viewport.value.zoom,
+    1,
+    Math.max(0.2, (surfaceSize.value.width - 48) / CANVAS_NODE_WIDTH),
+    Math.max(0.2, (availableHeight - 32) / CANVAS_NODE_HEIGHT),
+  );
   viewport.value = {
-    x: surfaceSize.value.width / 2 - (point.x + 120) * viewport.value.zoom,
-    y: surfaceSize.value.height / 2 - (point.y + 74) * viewport.value.zoom,
-    zoom: viewport.value.zoom,
+    x: surfaceSize.value.width / 2 - (point.x + CANVAS_NODE_WIDTH / 2) * zoom,
+    y: availableHeight / 2 - (point.y + CANVAS_NODE_HEIGHT / 2) * zoom,
+    zoom,
   };
+}
+defineExpose({ focusNode });
+function focusSelected() {
+  if (props.selectedId) focusNode(props.selectedId);
 }
 watch(
   () => props.selectedId,

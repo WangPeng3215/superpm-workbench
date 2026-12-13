@@ -1,0 +1,100 @@
+.sop-validation-panel {
+  position: absolute;
+  right: 14px;
+  bottom: 76px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  width: min(360px, calc(100% - 28px));
+  max-height: min(280px, calc(100% - 130px));
+  overflow: hidden;
+  color: var(--sop-ink);
+  background: var(--sop-surface);
+  border: 1px solid var(--sop-line);
+  border-radius: var(--sop-radius-panel);
+  box-shadow: 0 6px 24px rgb(28 55 105 / 16%);
+  font-size: 13px;
+}
+.sop-validation-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex: none;
+  padding: 8px 10px 8px 14px;
+}
+.sop-validation-heading strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  font-weight: 600;
+}
+.sop-validation-heading strong::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--el-color-success);
+}
+.sop-validation-panel.has-issues .sop-validation-heading strong::before {
+  background: var(--el-color-danger);
+}
+.sop-validation-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: var(--sop-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  font-size: 21px;
+  cursor: pointer;
+}
+.sop-validation-close:hover {
+  color: var(--sop-primary);
+  background: var(--sop-primary-soft);
+}
+.sop-validation-list {
+  margin: 0;
+  padding: 4px 6px 8px;
+  overflow: auto;
+  border-top: 1px solid var(--sop-line);
+  list-style: none;
+  scrollbar-width: thin;
+}
+.sop-validation-issue {
+  width: 100%;
+  display: block;
+  padding: 8px;
+  color: var(--sop-ink);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  line-height: 1.6;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.sop-validation-issue:hover {
+  color: var(--sop-primary);
+  background: var(--sop-primary-soft);
+}
+@media (max-width: 760px) {
+  .sop-validation-panel {
+    right: 10px;
+    bottom: 70px;
+    width: calc(100% - 20px);
+    max-height: min(220px, calc(100% - 115px));
+  }
+  .sop-validation-close {
+    width: 36px;
+    height: 36px;
+  }
+}

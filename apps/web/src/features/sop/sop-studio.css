@@ -48,8 +48,8 @@ html.dark .sop-studio {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: 62px;
-  padding: 10px 16px;
+  min-height: 50px;
+  padding: 6px 14px;
   color: var(--sop-ink);
   background: var(--sop-surface);
 }
@@ -63,8 +63,8 @@ html.dark .sop-studio {
   display: grid;
   flex: none;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   color: var(--sop-icon-ink);
   background: var(--sop-primary);
   border: 1px solid var(--sop-primary);
@@ -139,6 +139,9 @@ html.dark .sop-studio {
 .sop-studio-heading-actions .el-button + .el-button {
   margin-left: 0;
 }
+.sop-studio-heading-actions .el-button {
+  height: 32px;
+}
 .sop-studio-button-icon {
   width: 16px;
   height: 16px;
@@ -169,7 +172,7 @@ html.dark .sop-studio {
   display: none;
 }
 .sop-studio-tabs > .el-tabs__header .el-tabs__item {
-  height: 44px;
+  height: 36px;
   font-size: 13px;
   color: var(--sop-ink);
   padding-inline: 17px;
@@ -246,12 +249,12 @@ html.dark .sop-studio {
     top: 0;
     left: 354px;
     right: 222px;
-    height: 62px;
+    height: 50px;
     padding: 0;
     border: 0;
   }
   .sop-studio-tabs > .el-tabs__header .el-tabs__item {
-    height: 62px;
+    height: 50px;
     padding-inline: 14px;
   }
 }
@@ -354,8 +357,8 @@ html.dark .sop-studio {
 @media (max-width: 560px) {
   .sop-studio-heading {
     flex-wrap: wrap;
-    gap: 4px;
-    padding: 8px 10px;
+    gap: 2px;
+    padding: 4px 10px;
   }
   .sop-studio-identity {
     width: 100%;

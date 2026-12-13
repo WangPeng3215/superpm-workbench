@@ -16,6 +16,7 @@ import {
 } from "@superpm/shared";
 import SopWorkflowCanvas from "./SopWorkflowCanvas.vue";
 import "./sop-editor.css";
+import "./sop-validation.css";
 import { sopApi } from "../../api/sop";
 import { ApiError, errorMessage } from "../../api/client";
 import { authStore } from "../../stores/auth";
@@ -59,8 +60,10 @@ const error = ref("");
 const restored = ref(false);
 const storageFailed = ref(false);
 const showValidation = ref(false);
+const validationOpen = ref(false);
 const conflict = ref(false);
 const summary = ref<HTMLElement>();
+const canvas = ref<InstanceType<typeof SopWorkflowCanvas>>();
 const workflowId = computed(
   () => props.workflowId ?? props.template.workflowId,
 );
@@ -147,6 +150,7 @@ watch(
       busy.value = false;
       error.value = "";
       showValidation.value = false;
+      validationOpen.value = false;
       return;
     }
     // Refreshes update remote metadata, but never replace a live editor draft.
@@ -198,11 +202,12 @@ function clearStored(version: number) {
   }
 }
 async function validate(mode: "draft" | "publish" = "publish") {
-  validationMode.value = mode;
+  validationMode.value = "publish";
   showValidation.value = true;
   const errors = definitionIssues(draft.value, props.skills, mode);
+  if (mode === "publish" || errors.length) validationOpen.value = true;
   if (errors.length) {
-    revealIssue(errors[0]?.nodeIndex);
+    await revealIssue(errors[0]?.nodeIndex);
     await nextTick();
     summary.value?.focus();
     return false;
@@ -210,7 +215,7 @@ async function validate(mode: "draft" | "publish" = "publish") {
   return true;
 }
 async function check() {
-  if (await validate()) ElMessage.success("配置校验通过，可以保存并发布");
+  await validate();
 }
 async function save() {
   const id = workflowId.value;
@@ -324,7 +329,7 @@ async function reloadServer() {
     installTemplate(value.template);
     emit("saved", value.template);
     error.value = "";
-    showValidation.value = false;
+    showValidation.value = validationOpen.value;
   } catch (cause) {
     if (!currentRequest(id, epoch)) return;
     error.value = errorMessage(cause);
@@ -388,10 +393,18 @@ function showInspector(tab: "node" | "workflow") {
   inspectorTab.value = tab;
   inspectorOpen.value = true;
 }
-function revealIssue(nodeIndex?: number) {
+async function revealIssue(nodeIndex?: number) {
   if (nodeIndex !== undefined) {
     const id = draft.value.nodes[nodeIndex]?.id;
-    if (id) selectNode(id);
+    if (id) {
+      selectNode(id);
+      await nextTick();
+      const panel = summary.value;
+      const obscuredHeight = panel?.parentElement
+        ? panel.parentElement.clientHeight - panel.offsetTop
+        : 0;
+      canvas.value?.focusNode(id, obscuredHeight + 24);
+    }
   } else showInspector("workflow");
 }
 function addNode() {
@@ -510,7 +523,9 @@ const fields: {
     <div class="sop-banner sop-editor-toolbar">
       <div class="sop-editor-title">
         <span class="sop-editor-overline">WORKFLOW</span>
-        <strong>{{ draft.name || "未命名工作流" }}</strong>
+        <strong :title="draft.name || '未命名工作流'">{{
+          draft.name || "未命名工作流"
+        }}</strong>
         <span class="sop-editor-count"
           >{{ draft.nodes.length }} 个节点 · 线性流程</span
         >
@@ -584,31 +599,12 @@ const fields: {
       </div>
     </div>
     <div
-      v-if="issues.length"
-      ref="summary"
-      class="sop-error sop-editor-validation"
-      role="alert"
-      tabindex="-1"
-    >
-      <strong>请先修正 {{ issues.length }} 项配置</strong>
-      <ul>
-        <li v-for="(issue, index) in issues" :key="index">
-          <button class="sop-text-button" @click="revealIssue(issue.nodeIndex)">
-            {{
-              issue.nodeIndex !== undefined
-                ? "第 " + (issue.nodeIndex + 1) + " 步："
-                : ""
-            }}{{ issue.message }}
-          </button>
-        </li>
-      </ul>
-    </div>
-    <div
       class="sop-editor-workspace"
       :class="{ 'inspector-closed': !inspectorOpen }"
     >
       <div class="sop-editor-canvas-area">
         <SopWorkflowCanvas
+          ref="canvas"
           :nodes="draft.nodes"
           :selected-id="selected"
           :workflow-id="workflowId"
@@ -625,6 +621,46 @@ const fields: {
           @add="addNode"
           @reorder="reorderNodes"
         />
+        <section
+          v-if="validationOpen"
+          ref="summary"
+          class="sop-validation-panel"
+          :class="{ 'has-issues': issues.length }"
+          role="region"
+          aria-label="配置校验结果"
+          tabindex="-1"
+        >
+          <div class="sop-validation-heading">
+            <strong aria-live="polite">{{
+              issues.length
+                ? `请先修正 ${issues.length} 项配置`
+                : "配置校验通过，可以保存并发布"
+            }}</strong>
+            <button
+              type="button"
+              class="sop-validation-close"
+              aria-label="关闭校验结果"
+              @click="validationOpen = false"
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </div>
+          <ol v-if="issues.length" class="sop-validation-list">
+            <li v-for="(issue, index) in issues" :key="index">
+              <button
+                type="button"
+                class="sop-validation-issue"
+                @click="revealIssue(issue.nodeIndex)"
+              >
+                {{
+                  issue.nodeIndex !== undefined
+                    ? "第 " + (issue.nodeIndex + 1) + " 步："
+                    : "工作流："
+                }}{{ issue.message }}
+              </button>
+            </li>
+          </ol>
+        </section>
         <button
           v-if="!inspectorOpen"
           class="sop-editor-open-inspector"
