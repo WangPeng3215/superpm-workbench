@@ -1,5 +1,6 @@
 import { z } from "zod";
 export * from "./sop.js";
+export * from "./sop-library.js";
 import { dateSchema } from "./dates.js";
 export { dateSchema } from "./dates.js";
 import type { DataRootSystemInfo } from "./data-root-contract.js";

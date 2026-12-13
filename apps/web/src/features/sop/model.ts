@@ -1,6 +1,5 @@
 import {
   sopDefinitionDraftSchema,
-  sopDefinitionDraftSchemaForSkills,
   sopDefinitionPublishSchemaForSkills,
   type SopDefinitionInput,
   type SopNode,
@@ -110,7 +109,7 @@ export function definitionIssues(
 ): DefinitionIssue[] {
   const schema =
     mode === "draft"
-      ? sopDefinitionDraftSchemaForSkills(skills.map((skill) => skill.id))
+      ? sopDefinitionDraftSchema
       : sopDefinitionPublishSchemaForSkills(skills.map((skill) => skill.id));
   const normalized = {
     ...value,

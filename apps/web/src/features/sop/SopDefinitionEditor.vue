@@ -9,6 +9,10 @@ import {
 } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
+  toSopNodeConfig,
+  toSopWorkflowConfig,
+  type SopConfigFile,
+  type SopNodeConfigFile,
   type SopNode,
   type SopDefinitionInput,
   type SopSkillSummary,
@@ -32,10 +36,14 @@ const props = defineProps<{
   workflowId?: string;
   template: SopTemplate;
   skills: SopSkillSummary[];
+  lifecycleBusy?: boolean;
 }>();
 const emit = defineEmits<{
   saved: [value: SopTemplate];
   dirty: [value: boolean];
+  "save-template": [value: SopConfigFile];
+  "export-config": [value: SopConfigFile];
+  "open-node-library": [];
 }>();
 const editableDefinition = (value: SopDefinitionInput): SopDefinitionInput => ({
   ...cloneDefinition(value),
@@ -56,6 +64,7 @@ const inspectorTab = ref<"node" | "workflow">(
   draft.value.nodes.length ? "node" : "workflow",
 );
 const busy = ref(false);
+const editingBusy = computed(() => busy.value || props.lifecycleBusy);
 const error = ref("");
 const restored = ref(false);
 const storageFailed = ref(false);
@@ -75,6 +84,12 @@ const selectedIndex = computed(() =>
   draft.value.nodes.findIndex((item) => item.id === selected.value),
 );
 const node = computed(() => draft.value.nodes[selectedIndex.value]);
+const missingNodeSkills = computed(
+  () =>
+    node.value?.skillIds.filter(
+      (id) => !props.skills.some((skill) => skill.id === id),
+    ) ?? [],
+);
 const dirty = computed(() => JSON.stringify(draft.value) !== base.value);
 const validationMode = ref<"draft" | "publish">("publish");
 const issues = computed(() =>
@@ -215,12 +230,18 @@ async function validate(mode: "draft" | "publish" = "publish") {
   return true;
 }
 async function check() {
+  if (editingBusy.value) return;
   await validate();
 }
 async function save() {
   const id = workflowId.value;
   const epoch = editorEpoch;
-  if (busy.value || !(await validate("draft")) || !currentRequest(id, epoch))
+  if (
+    editingBusy.value ||
+    !(await validate("draft")) ||
+    !currentRequest(id, epoch) ||
+    editingBusy.value
+  )
     return;
   const expectedVersion = baseVersion.value;
   const submittedDraft = cloneDefinition(draft.value);
@@ -255,14 +276,14 @@ async function save() {
   }
 }
 async function publish() {
-  if (dirty.value || busy.value) return;
+  if (dirty.value || editingBusy.value) return;
   const expectedVersion = baseVersion.value;
   const id = workflowId.value;
   const epoch = editorEpoch;
   const reviewedDraft = JSON.stringify(draft.value);
   if (!(await validate())) return;
   const changed = () =>
-    busy.value ||
+    editingBusy.value ||
     !currentRequest(id, epoch) ||
     dirty.value ||
     baseVersion.value !== expectedVersion ||
@@ -310,7 +331,7 @@ async function copyDraft() {
   }
 }
 async function reloadServer() {
-  if (busy.value) return;
+  if (editingBusy.value) return;
   try {
     await ElMessageBox.confirm(
       "当前编辑仍保留在原版本的本机草稿中。载入后，请对照已复制的草稿重新核对修改。",
@@ -320,6 +341,7 @@ async function reloadServer() {
   } catch {
     return;
   }
+  if (editingBusy.value || disposed) return;
   busy.value = true;
   const id = workflowId.value;
   const epoch = editorEpoch;
@@ -368,7 +390,49 @@ onBeforeUnmount(() => {
   ++editorEpoch;
   window.removeEventListener("beforeunload", onBeforeUnload);
 });
-defineExpose({ confirmLeave, isDirty: () => dirty.value });
+defineExpose({
+  confirmLeave,
+  isDirty: () => dirty.value,
+  isBusy: () => Boolean(editingBusy.value),
+  getContext: () => editorEpoch,
+  getDraftFingerprint: () => JSON.stringify(draft.value),
+  insertTemplateNode,
+});
+
+function requestSnapshot(
+  kind: "node" | "workflow",
+  action: "save-template" | "export-config" = "save-template",
+) {
+  if (editingBusy.value || (kind === "node" && !node.value)) return;
+  try {
+    const config =
+      kind === "node"
+        ? toSopNodeConfig(node.value!)
+        : toSopWorkflowConfig(draft.value);
+    if (action === "save-template") emit("save-template", config);
+    else emit("export-config", config);
+  } catch {
+    error.value = "当前配置结构不完整，请检查字段后重试。";
+  }
+}
+function insertTemplateNode(config: SopNodeConfigFile, context = editorEpoch) {
+  if (editingBusy.value || disposed || context !== editorEpoch) return false;
+  const item = {
+    ...JSON.parse(JSON.stringify(config.content)),
+    id: crypto.randomUUID(),
+  } as SopNode;
+  const index =
+    selectedIndex.value < 0
+      ? draft.value.nodes.length
+      : selectedIndex.value + 1;
+  draft.value.nodes.splice(index, 0, item);
+  selectNode(item.id);
+  return true;
+}
+function removeMissingSkill(id: string) {
+  if (editingBusy.value || !node.value) return;
+  node.value.skillIds = node.value.skillIds.filter((value) => value !== id);
+}
 
 function selectNode(id: string, openInspector = true) {
   if (!draft.value.nodes.some((item) => item.id === id)) return;
@@ -380,7 +444,7 @@ function selectNode(id: string, openInspector = true) {
 }
 function reorderNodes(ids: string[]) {
   if (
-    busy.value ||
+    editingBusy.value ||
     ids.length !== draft.value.nodes.length ||
     new Set(ids).size !== ids.length
   )
@@ -408,7 +472,7 @@ async function revealIssue(nodeIndex?: number) {
   } else showInspector("workflow");
 }
 function addNode() {
-  if (busy.value) return;
+  if (editingBusy.value) return;
   const item: SopNode = {
     id: crypto.randomUUID(),
     name: "",
@@ -427,7 +491,7 @@ function addNode() {
   selectNode(item.id);
 }
 function duplicateNode() {
-  if (busy.value || !node.value) return;
+  if (editingBusy.value || !node.value) return;
   const item: SopNode = {
     ...JSON.parse(JSON.stringify(node.value)),
     id: crypto.randomUUID(),
@@ -436,7 +500,7 @@ function duplicateNode() {
   selectNode(item.id);
 }
 function deleteNode() {
-  if (busy.value || !node.value) return;
+  if (editingBusy.value || !node.value) return;
   const index = selectedIndex.value;
   draft.value.nodes.splice(index, 1);
   selected.value =
@@ -446,7 +510,7 @@ function moveNode(direction: -1 | 1) {
   const index = selectedIndex.value;
   const target = index + direction;
   if (
-    busy.value ||
+    editingBusy.value ||
     index < 0 ||
     target < 0 ||
     target >= draft.value.nodes.length
@@ -531,7 +595,11 @@ const fields: {
         >
       </div>
       <div class="sop-editor-actions">
-        <el-button :disabled="busy" aria-label="添加节点" @click="addNode">
+        <el-button
+          :disabled="editingBusy"
+          aria-label="添加节点"
+          @click="addNode"
+        >
           <svg
             width="15"
             height="15"
@@ -545,13 +613,47 @@ const fields: {
           </svg>
           添加节点
         </el-button>
-        <el-button :disabled="busy" @click="check">校验配置</el-button>
-        <el-button :disabled="!dirty || busy" :loading="busy" @click="save"
+        <el-dropdown trigger="click" :disabled="editingBusy">
+          <el-button
+            class="sop-compact-menu"
+            :disabled="editingBusy"
+            aria-label="更多添加节点选项"
+            >⌄</el-button
+          >
+          <template #dropdown
+            ><el-dropdown-menu
+              ><el-dropdown-item @click="emit('open-node-library')"
+                >从节点模板插入</el-dropdown-item
+              ></el-dropdown-menu
+            ></template
+          >
+        </el-dropdown>
+        <el-button :disabled="editingBusy" @click="check">校验配置</el-button>
+        <el-dropdown trigger="click" :disabled="editingBusy">
+          <el-button :disabled="editingBusy" aria-label="更多操作"
+            >更多</el-button
+          >
+          <template #dropdown
+            ><el-dropdown-menu>
+              <el-dropdown-item @click="requestSnapshot('workflow')"
+                >保存为工作流模板</el-dropdown-item
+              >
+              <el-dropdown-item
+                @click="requestSnapshot('workflow', 'export-config')"
+                >导出当前配置</el-dropdown-item
+              >
+            </el-dropdown-menu></template
+          >
+        </el-dropdown>
+        <el-button
+          :disabled="!dirty || editingBusy"
+          :loading="busy"
+          @click="save"
           >保存草稿</el-button
         >
         <el-button
           type="primary"
-          :disabled="dirty || busy"
+          :disabled="dirty || editingBusy"
           :loading="busy"
           @click="publish"
           >发布版本</el-button
@@ -593,7 +695,7 @@ const fields: {
       <p>{{ error }}</p>
       <div v-if="conflict" class="sop-actions">
         <el-button @click="copyDraft">复制我的草稿</el-button>
-        <el-button :disabled="busy" @click="reloadServer"
+        <el-button :disabled="editingBusy" @click="reloadServer"
           >载入服务器版本</el-button
         >
       </div>
@@ -609,7 +711,7 @@ const fields: {
           :selected-id="selected"
           :workflow-id="workflowId"
           :account-id="authStore.user?.id"
-          :disabled="busy"
+          :disabled="editingBusy"
           :invalid-node-ids="
             issues.flatMap((issue) =>
               issue.nodeIndex !== undefined && draft.nodes[issue.nodeIndex]
@@ -727,7 +829,11 @@ const fields: {
           </button>
         </div>
         <div class="sop-editor-inspector-scroll">
-          <el-form label-position="top" :disabled="busy" @submit.prevent="save">
+          <el-form
+            label-position="top"
+            :disabled="editingBusy"
+            @submit.prevent="save"
+          >
             <div
               v-show="inspectorTab === 'workflow'"
               class="sop-editor-workflow-settings"
@@ -774,7 +880,13 @@ const fields: {
                   <div class="sop-editor-node-actions">
                     <el-button
                       size="small"
-                      :disabled="busy || selectedIndex <= 0"
+                      :disabled="editingBusy"
+                      @click="requestSnapshot('node')"
+                      >保存为节点模板</el-button
+                    >
+                    <el-button
+                      size="small"
+                      :disabled="editingBusy || selectedIndex <= 0"
                       aria-label="上移节点"
                       @click="moveNode(-1)"
                       >前移</el-button
@@ -782,7 +894,7 @@ const fields: {
                     <el-button
                       size="small"
                       :disabled="
-                        busy || selectedIndex >= draft.nodes.length - 1
+                        editingBusy || selectedIndex >= draft.nodes.length - 1
                       "
                       aria-label="下移节点"
                       @click="moveNode(1)"
@@ -790,7 +902,7 @@ const fields: {
                     >
                     <el-button
                       size="small"
-                      :disabled="busy"
+                      :disabled="editingBusy"
                       aria-label="复制节点"
                       @click="duplicateNode"
                       >复制</el-button
@@ -799,7 +911,7 @@ const fields: {
                       size="small"
                       type="danger"
                       text
-                      :disabled="busy"
+                      :disabled="editingBusy"
                       aria-label="删除节点"
                       @click="deleteNode"
                       >删除</el-button
@@ -908,6 +1020,26 @@ const fields: {
                   <p class="sop-hint">
                     可不选择 Skill，也可引用多个能力；运行创建时固定版本。
                   </p>
+                  <div
+                    v-if="missingNodeSkills.length"
+                    class="sop-missing-skills"
+                    role="status"
+                  >
+                    <p>
+                      存在缺失
+                      Skill，保存草稿后仍会保留引用；发布前请移除或选择替代项。
+                    </p>
+                    <div v-for="id in missingNodeSkills" :key="id">
+                      <span>缺失 Skill：{{ id }}</span
+                      ><el-button
+                        size="small"
+                        :disabled="editingBusy"
+                        :aria-label="`移除缺失 Skill ${id}`"
+                        @click="removeMissingSkill(id)"
+                        >移除</el-button
+                      >
+                    </div>
+                  </div>
                 </el-form-item>
                 <el-form-item label="跳过规则">
                   <el-switch

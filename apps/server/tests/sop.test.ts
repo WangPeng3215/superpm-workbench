@@ -630,7 +630,7 @@ describe("standalone SOP execution", () => {
     );
   });
 
-  it("rejects stale templates and unknown or forged skill configuration", () => {
+  it("rejects stale publications while keeping unknown Skills editable until publication", () => {
     own(() => {
       const template = service.overview().template;
       service.saveDefinition({
@@ -641,19 +641,12 @@ describe("standalone SOP execution", () => {
         expect.objectContaining({ code: "VERSION_CONFLICT", status: 409 }),
       );
       template.draft.nodes[0].skillIds = ["unknown-skill"];
-      expect(() =>
-        service.saveDefinition({
-          expectedVersion: 2,
-          definition: template.draft,
-        }),
-      ).toThrow();
-      template.draft.nodes[0].enabled = false;
-      expect(() =>
-        service.saveDefinition({
-          expectedVersion: 2,
-          definition: template.draft,
-        }),
-      ).toThrow();
+      const saved = service.saveDefinition({
+        expectedVersion: 2,
+        definition: template.draft,
+      });
+      expect(saved.draft.nodes[0].skillIds).toEqual(["unknown-skill"]);
+      expect(() => service.publish({ expectedVersion: 3 })).toThrow();
     });
   });
 

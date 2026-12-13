@@ -5,7 +5,7 @@ import {
   sopApproveSchema,
   sopDefinitionUpdateSchema,
   sopDefinitionInputSchema,
-  sopDefinitionDraftSchemaForSkills,
+  sopDefinitionDraftSchema,
   sopDefinitionPublishSchemaForSkills,
   sopWorkflowCreateSchema,
   sopWorkflowSaveSchema,
@@ -30,6 +30,8 @@ import {
   sopSkipSchema,
   sopStartSchema,
   sopRunSchema,
+  sopConfigFileSchema,
+  instantiateSopWorkflow,
   sopSubmitSchema,
   sopVersionSchema,
   type SopDefinitionInput,
@@ -56,6 +58,7 @@ import {
 import { currentUserScope } from "../db/scope.js";
 import { DomainError } from "./domain-error.js";
 import { getSopSkills } from "./sop-skills.js";
+import { SopLibraryService } from "./sop-library.js";
 
 interface TemplateRow {
   version: number;
@@ -125,7 +128,11 @@ const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 /** Explicit ownership is mandatory even for administrators and local MCP callers. */
 export class SopService {
-  constructor(private readonly db: Database.Database) {}
+  readonly library: SopLibraryService;
+
+  constructor(private readonly db: Database.Database) {
+    this.library = new SopLibraryService(db, this);
+  }
 
   overview(): SopOverview {
     const userId = this.owner();
@@ -192,6 +199,20 @@ export class SopService {
     const userId = this.owner();
     const parsed = sopWorkflowCreateSchema.parse(input);
     return this.insertWorkflow(userId, { ...parsed, nodes: [] });
+  }
+
+  createWorkflowFromConfig(input: unknown): SopWorkflowDetail {
+    const userId = this.owner();
+    const config = sopConfigFileSchema.parse(input);
+    if (config.kind !== "workflow")
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        "仅工作流配置可以创建工作流草稿",
+      );
+    const draft = instantiateSopWorkflow(config.content, randomUUID);
+    return this.db
+      .transaction(() => this.insertWorkflow(userId, draft))
+      .immediate();
   }
 
   getWorkflow(workflowId: string): SopWorkflowDetail {
@@ -1718,9 +1739,8 @@ export class SopService {
   }
 
   private draftDefinition(input: unknown): SopDefinitionInput {
-    return sopDefinitionDraftSchemaForSkills(
-      getSopSkills().map((skill) => skill.id),
-    ).parse(input);
+    // Missing catalog dependencies remain editable; publication/execution validate them.
+    return sopDefinitionDraftSchema.parse(input);
   }
 
   private skillsFor(definition: SopDefinitionInput): SopSkill[] {

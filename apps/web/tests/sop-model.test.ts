@@ -25,6 +25,14 @@ const skills = defaultSopNodes
   })) as SopSkillSummary[];
 
 describe("SOP editing and review boundaries", () => {
+  it("preserves missing Skill references in drafts and rejects them only for publication", () => {
+    const value = definition();
+    value.nodes[0].skillIds = ["missing-imported-skill"];
+    expect(definitionIssues(value, [], "draft")).toEqual([]);
+    expect(
+      definitionIssues(value, []).some((issue) => issue.field === "skillIds"),
+    ).toBe(true);
+  });
   it("compares arbitrary stable IDs including added removed moved and new node fields", () => {
     const a = { ...definition().nodes[0], id: "custom-a", name: "旧名称" };
     const b = { ...definition().nodes[1], id: "custom-b" };

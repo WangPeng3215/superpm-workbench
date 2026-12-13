@@ -149,16 +149,12 @@ describe("account-scoped workflow lifecycle", () => {
     ).toThrowError(expect.objectContaining({ status: 404 }));
   });
 
-  it("validates draft node IDs and catalog references without weakening publish fields", () => {
+  it("validates draft structure and preserves missing dependencies for correction before publication", () => {
     const workflow = own(() => service.createWorkflow());
     for (const invalid of [
       {
         ...definition(),
         nodes: [definition().nodes[0], definition().nodes[0]],
-      },
-      {
-        ...definition(),
-        nodes: [{ ...definition().nodes[0], skillIds: ["missing-skill"] }],
       },
       { ...definition(), nodes: [{ ...definition().nodes[0], enabled: true }] },
     ]) {
@@ -172,6 +168,20 @@ describe("account-scoped workflow lifecycle", () => {
       ).toThrow();
     }
     expect(own(() => service.getWorkflow(workflow.id)).draftVersion).toBe(1);
+    const missing = {
+      ...definition(),
+      nodes: [{ ...definition().nodes[0], skillIds: ["missing-skill"] }],
+    };
+    const saved = own(() =>
+      service.saveWorkflow(workflow.id, {
+        expectedVersion: 1,
+        definition: missing,
+      }),
+    );
+    expect(saved.template.draft).toEqual(missing);
+    expect(() =>
+      own(() => service.publishWorkflow(workflow.id, { expectedVersion: 2 })),
+    ).toThrow();
   });
 
   it("copies only editable draft content into a fresh active workflow", () => {

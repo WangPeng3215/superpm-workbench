@@ -1,0 +1,122 @@
+.sop-library-drawer .el-drawer__header {
+  margin-bottom: 0;
+}
+.sop-library-tabs {
+  display: flex;
+  gap: 6px;
+}
+.sop-library-tabs button {
+  padding: 8px 12px;
+  border: 1px solid var(--border-base);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.sop-library-tabs button[aria-pressed="true"] {
+  color: var(--brand);
+  background: var(--bg-brand-soft);
+  border-color: var(--brand);
+}
+.sop-library-layout {
+  display: grid;
+  grid-template-columns: minmax(180px, 0.8fr) minmax(0, 1.2fr);
+  gap: 20px;
+}
+.sop-library-list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.sop-library-list button {
+  display: grid;
+  width: 100%;
+  gap: 6px;
+  text-align: left;
+  padding: 12px;
+  border: 1px solid var(--border-base);
+  border-radius: 9px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.sop-library-list button.selected {
+  border-color: var(--brand);
+  background: var(--bg-brand-soft);
+}
+.sop-library-list span,
+.sop-library-list small {
+  color: var(--text-secondary);
+}
+.sop-library-detail {
+  min-width: 0;
+}
+.sop-library-detail .el-form-item {
+  margin-bottom: 14px;
+}
+.sop-library-preview {
+  padding-left: 22px;
+}
+.sop-library-preview li {
+  margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
+.sop-library-preview p {
+  margin: 6px 0;
+}
+.sop-library-preview dl {
+  white-space: pre-wrap;
+  font-size: 12px;
+  max-height: 300px;
+  overflow: auto;
+}
+.sop-library-preview dd {
+  margin: 4px 0 10px;
+  color: var(--text-secondary);
+}
+.sop-library-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 18px;
+}
+.sop-library-actions .el-button + .el-button {
+  margin-left: 0;
+}
+.sop-missing-skills {
+  padding: 10px;
+  margin-top: 10px;
+  border: 1px solid var(--el-color-warning);
+  border-radius: 8px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.sop-missing-skills p {
+  margin: 0 0 6px;
+}
+.sop-missing-skills > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+.sop-library-import-preview {
+  max-height: 45vh;
+  overflow: auto;
+  margin-top: 18px;
+}
+.sop-editor-actions .sop-compact-menu {
+  padding-inline: 8px;
+}
+@media (max-width: 600px) {
+  .sop-library-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sop-library-detail {
+    border-top: 1px solid var(--border-base);
+    padding-top: 14px;
+  }
+}

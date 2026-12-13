@@ -5,6 +5,52 @@ import { sopApi } from "../src/api/sop";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("SOP API", () => {
+  it("addresses private library templates and portable config endpoints with source versions", async () => {
+    const fetch = vi.fn(async () => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    const config = {
+      format: "superpm.sop-config",
+      formatVersion: 1,
+      kind: "workflow",
+      content: { name: "导入", description: "", nodes: [] },
+    } as const;
+    await sopApi.listLibraryTemplates();
+    await sopApi.createLibraryTemplate({
+      name: "模板",
+      description: "说明",
+      config,
+    });
+    await sopApi.getLibraryTemplate("a:b");
+    await sopApi.updateLibraryTemplate("a:b", {
+      expectedVersion: 2,
+      name: "新名称",
+    });
+    await sopApi.deleteLibraryTemplate("a:b", { expectedVersion: 3 });
+    await sopApi.applyLibraryTemplate("a:b", { expectedVersion: 4 });
+    await sopApi.createWorkflowFromTemplate("a:b", { expectedVersion: 4 });
+    await sopApi.exportLibraryTemplate("a:b");
+    await sopApi.previewConfig(config);
+    await sopApi.importConfig(config);
+    await sopApi.exportConfig(config);
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+      "/api/sop/library-templates",
+      "/api/sop/library-templates",
+      "/api/sop/library-templates/a%3Ab",
+      "/api/sop/library-templates/a%3Ab",
+      "/api/sop/library-templates/a%3Ab",
+      "/api/sop/library-templates/a%3Ab/apply",
+      "/api/sop/library-templates/a%3Ab/create-workflow",
+      "/api/sop/library-templates/a%3Ab/export",
+      "/api/sop/config/preview",
+      "/api/sop/config/import",
+      "/api/sop/config/export",
+    ]);
+    const options = fetch.mock.calls.map(([, init]) => init as RequestInit);
+    expect(options[3].method).toBe("PATCH");
+    expect(options[4].method).toBe("DELETE");
+    expect(JSON.parse(String(options[5].body))).toEqual({ expectedVersion: 4 });
+    expect(JSON.parse(String(options[9].body))).toEqual(config);
+  });
   it("addresses workflow lifecycle and immutable versions by stable ID", async () => {
     const fetch = vi.fn(
       async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),

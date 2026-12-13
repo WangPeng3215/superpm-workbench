@@ -151,6 +151,11 @@ html.dark .sop-studio {
   width: 34px;
   padding: 8px;
 }
+.sop-studio-heading-actions .sop-studio-new-options {
+  width: 26px;
+  padding-inline: 4px;
+  margin-left: -5px;
+}
 .sop-studio-refresh svg {
   width: 18px;
   height: 18px;
@@ -248,7 +253,7 @@ html.dark .sop-studio {
     position: absolute;
     top: 0;
     left: 354px;
-    right: 222px;
+    right: 324px;
     height: 50px;
     padding: 0;
     border: 0;

@@ -147,12 +147,14 @@ function snapshotLegacyDatabase(db: Database.Database) {
 
 describe("SOP account-scoped workflow migration", () => {
   let directory: string;
+  let migrationsDir: string;
   let db: Database.Database;
   let legacy: ReturnType<typeof snapshotLegacyDatabase>;
 
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), "superpm-sop-workflows-migration-"));
     const oldMigrations = join(directory, "migrations");
+    migrationsDir = oldMigrations;
     mkdirSync(oldMigrations);
     for (const file of readdirSync(sourceMigrations).filter(
       (name) => /^\d+_.*\.sql$/.test(name) && Number(name.split("_")[0]) <= 38,
@@ -174,7 +176,12 @@ describe("SOP account-scoped workflow migration", () => {
   });
 
   function upgrade() {
-    migrate(db);
+    // Keep this historical migration test pinned to 0039 as later schemas are added.
+    copyFileSync(
+      workflowMigration,
+      join(migrationsDir, "0039_sop_workflows.sql"),
+    );
+    migrate(db, migrationsDir);
     expect(
       db
         .prepare(
@@ -279,7 +286,7 @@ describe("SOP account-scoped workflow migration", () => {
     const sql = readFileSync(workflowMigration, "utf8");
     db.exec(sql);
     db.exec(sql);
-    migrate(db);
+    migrate(db, migrationsDir);
     expect(db.prepare("SELECT * FROM sop_workflows ORDER BY id").all()).toEqual(
       destination,
     );

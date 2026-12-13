@@ -289,6 +289,32 @@
   outline: 2px solid var(--el-color-primary);
   outline-offset: 2px;
 }
+@media (min-width: 1180px) {
+  .sop-editor .sop-editor-toolbar {
+    flex-wrap: nowrap;
+  }
+  .sop-editor-title {
+    flex: 1 1 0;
+    max-width: none;
+  }
+  .sop-editor-state {
+    flex: none;
+    flex-wrap: nowrap;
+  }
+  .sop-editor-save-state {
+    white-space: nowrap;
+  }
+  .sop-editor-actions {
+    flex: none;
+  }
+}
+@media (min-width: 1180px) and (max-width: 1399px) {
+  .sop-editor-overline,
+  .sop-editor-count,
+  .sop-editor-save-hint {
+    display: none;
+  }
+}
 @media (max-width: 1180px) {
   .sop-editor-workspace {
     grid-template-columns: minmax(0, 1fr) 320px;
@@ -351,9 +377,16 @@
 @media (max-width: 560px) {
   .sop-editor-actions {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .sop-editor-actions > .el-dropdown {
+    display: flex;
+    min-width: 0;
+    width: 100%;
   }
   .sop-editor-actions .el-button {
+    min-width: 0;
     width: 100%;
+    padding-inline: 6px;
   }
 }

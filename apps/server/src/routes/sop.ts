@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { sopWorkflowIdSchema } from "@superpm/shared";
 import type { SopService } from "../services/sop.js";
+import { registerSopLibraryRoutes } from "./sop-library.js";
 
 const params = z.object({
   id: z
@@ -25,6 +26,7 @@ export function registerSopRoutes(
   app: FastifyInstance,
   service: SopService,
 ): void {
+  registerSopLibraryRoutes(app, service.library);
   app.get("/api/sop", async () => service.overview());
   app.get("/api/sop/workflows", async () => service.listWorkflows());
   app.post("/api/sop/workflows", async (request, reply) =>

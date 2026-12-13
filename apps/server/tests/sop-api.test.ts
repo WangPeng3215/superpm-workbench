@@ -131,16 +131,17 @@ describe("standalone SOP API", () => {
     expect(missing.statusCode).toBe(404);
     expect(missing.json().error.code).toBe("NOT_FOUND");
     expect((await request("GET", `${base}/versions/0`)).statusCode).toBe(400);
+    const unavailableDependency = await request("PATCH", base, {
+      expectedVersion: 6,
+      definition: {
+        ...definition,
+        nodes: [{ ...node, skillIds: ["unknown-skill"] }],
+      },
+    });
+    expect(unavailableDependency.statusCode).toBe(200);
     expect(
-      (
-        await request("PATCH", base, {
-          expectedVersion: 6,
-          definition: {
-            ...definition,
-            nodes: [{ ...node, skillIds: ["unknown-skill"] }],
-          },
-        })
-      ).statusCode,
+      (await request("POST", `${base}/publish`, { expectedVersion: 7 }))
+        .statusCode,
     ).toBe(400);
     expect((await request("GET", "/api/sop")).json().template.draft.name).toBe(
       "产品工作 SOP",

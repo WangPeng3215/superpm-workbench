@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
 import {
   onBeforeRouteLeave,
   onBeforeRouteUpdate,
@@ -15,6 +22,8 @@ import {
   type SopWorkflowDetail,
   type SopWorkflowSummary,
   type SopWorkflowStatus,
+  type SopConfigFile,
+  type SopLibraryTemplate,
 } from "@superpm/shared";
 import { sopApi } from "../api/sop";
 import { errorMessage } from "../api/client";
@@ -24,6 +33,7 @@ import SopRunDetail from "../features/sop/SopRunDetail.vue";
 import SopVersionHistory from "../features/sop/SopVersionHistory.vue";
 import SopFeedbackPanel from "../features/sop/SopFeedbackPanel.vue";
 import SopWorkflowList from "../features/sop/SopWorkflowList.vue";
+import SopTemplateLibrary from "../features/sop/SopTemplateLibrary.vue";
 import { formatSopDate, runStatusLabels } from "../features/sop/model";
 import "../features/sop/sop.css";
 import "../features/sop/sop-studio.css";
@@ -37,6 +47,8 @@ const runLoading = ref(false);
 const runError = ref("");
 const selectedRun = ref<SopRun | null>(null);
 const definitionEditor = ref<InstanceType<typeof SopDefinitionEditor>>();
+const templateLibrary = ref<InstanceType<typeof SopTemplateLibrary>>();
+const lifecyclePending = ref(false);
 const configurationDirty = ref(false);
 const activeTab = ref(route.query.run ? "runs" : "configuration");
 const workflowPickerOpen = ref(false);
@@ -53,6 +65,115 @@ let workflowRequest = 0;
 let overviewRequest = 0;
 let runRequest = 0;
 let disposed = false;
+let workflowContext = 0;
+watch(
+  selectedId,
+  () => {
+    ++workflowContext;
+  },
+  { flush: "sync" },
+);
+const editorBusy = () => definitionEditor.value?.isBusy?.() ?? false;
+async function prepareLifecycle() {
+  if (workflowBusy.value || lifecyclePending.value || editorBusy())
+    return false;
+  const context = workflowContext;
+  const editor = definitionEditor.value;
+  const fingerprint = editor?.getDraftFingerprint?.();
+  lifecyclePending.value = true;
+  try {
+    if (!(await (editor?.confirmLeave() ?? true))) return false;
+    return (
+      !disposed &&
+      context === workflowContext &&
+      editor === definitionEditor.value &&
+      fingerprint === editor?.getDraftFingerprint?.() &&
+      !workflowBusy.value &&
+      !editorBusy()
+    );
+  } finally {
+    lifecyclePending.value = false;
+  }
+}
+async function useLibraryTemplate(source: SopLibraryTemplate) {
+  if (source.kind === "workflow") {
+    if (!(await prepareLifecycle())) return;
+    const context = workflowContext;
+    workflowBusy.value = true;
+    workflowError.value = "";
+    try {
+      const value = await sopApi.createWorkflowFromTemplate(source.id, {
+        expectedVersion: source.version,
+      });
+      if (disposed || context !== workflowContext) return;
+      templateLibrary.value?.close();
+      await installWorkflow(value);
+    } catch (cause) {
+      if (!disposed && context === workflowContext) {
+        workflowError.value = errorMessage(cause);
+        templateLibrary.value?.reportError(workflowError.value);
+      }
+    } finally {
+      workflowBusy.value = false;
+    }
+    return;
+  }
+  if (workflowBusy.value || lifecyclePending.value || editorBusy()) return;
+  const editor = definitionEditor.value;
+  if (!editor) return;
+  const context = workflowContext;
+  const epoch = editor.getContext?.();
+  workflowBusy.value = true;
+  workflowError.value = "";
+  try {
+    const value = await sopApi.applyLibraryTemplate(source.id, {
+      expectedVersion: source.version,
+    });
+    if (
+      disposed ||
+      context !== workflowContext ||
+      editor !== definitionEditor.value ||
+      value.config.kind !== "node"
+    )
+      return;
+    workflowBusy.value = false;
+    await nextTick();
+    if (
+      disposed ||
+      context !== workflowContext ||
+      editor !== definitionEditor.value
+    )
+      return;
+    if (editor.insertTemplateNode(value.config, epoch))
+      templateLibrary.value?.close();
+  } catch (cause) {
+    if (!disposed && context === workflowContext) {
+      workflowError.value = errorMessage(cause);
+      templateLibrary.value?.reportError(workflowError.value);
+    }
+  } finally {
+    workflowBusy.value = false;
+  }
+}
+async function importWorkflowConfig(config: SopConfigFile) {
+  if (config.kind !== "workflow" || !(await prepareLifecycle())) return;
+  const context = workflowContext;
+  workflowBusy.value = true;
+  workflowError.value = "";
+  try {
+    const value = await sopApi.importConfig(config);
+    if (disposed || context !== workflowContext) return;
+    templateLibrary.value?.close();
+    await installWorkflow(value);
+  } catch (cause) {
+    if (!disposed && context === workflowContext) {
+      workflowError.value = errorMessage(cause);
+      templateLibrary.value?.reportError(workflowError.value);
+    }
+  } finally {
+    workflowBusy.value = false;
+  }
+}
 const runIdFromQuery = computed(() => {
   const value = Number(route.query.run);
   return Number.isSafeInteger(value) && value > 0 ? value : null;
@@ -169,12 +290,12 @@ function clearRunSelection() {
   runError.value = "";
 }
 async function selectWorkflow(id: string) {
-  if (workflowBusy.value) return;
+  if (workflowBusy.value || lifecyclePending.value || editorBusy()) return;
   if (id === selectedId.value) {
     workflowPickerOpen.value = false;
     return;
   }
-  if (!(await (definitionEditor.value?.confirmLeave() ?? true))) return;
+  if (!(await prepareLifecycle())) return;
   if (disposed) return;
   workflowPickerOpen.value = false;
   selectedId.value = id;
@@ -211,11 +332,7 @@ async function installWorkflow(value: SopWorkflowDetail) {
   activeTab.value = "configuration";
 }
 async function createWorkflow() {
-  if (
-    workflowBusy.value ||
-    !(await (definitionEditor.value?.confirmLeave() ?? true))
-  )
-    return;
+  if (!(await prepareLifecycle())) return;
   if (disposed) return;
   workflowBusy.value = true;
   workflowError.value = "";
@@ -228,11 +345,7 @@ async function createWorkflow() {
   }
 }
 async function copyWorkflow(id: string) {
-  if (
-    workflowBusy.value ||
-    !(await (definitionEditor.value?.confirmLeave() ?? true))
-  )
-    return;
+  if (!(await prepareLifecycle())) return;
   if (disposed) return;
   workflowBusy.value = true;
   workflowError.value = "";
@@ -492,6 +605,33 @@ onMounted(async () => {
           </svg>
           新建空白工作流
         </el-button>
+        <el-dropdown
+          trigger="click"
+          :disabled="!overview || workflowBusy || lifecyclePending"
+        >
+          <el-button
+            class="sop-studio-new-options"
+            aria-label="更多新建选项"
+            :disabled="!overview || workflowBusy || lifecyclePending"
+            >⌄</el-button
+          >
+          <template #dropdown
+            ><el-dropdown-menu>
+              <el-dropdown-item
+                @click="templateLibrary?.openLibrary('workflow')"
+                >从模板新建</el-dropdown-item
+              >
+              <el-dropdown-item @click="templateLibrary?.openImport()"
+                >导入配置</el-dropdown-item
+              >
+            </el-dropdown-menu></template
+          >
+        </el-dropdown>
+        <el-button
+          :disabled="!overview || workflowBusy || lifecyclePending"
+          @click="templateLibrary?.openLibrary('workflow')"
+          >模板库</el-button
+        >
         <el-button
           class="sop-studio-refresh"
           :loading="loading"
@@ -513,6 +653,14 @@ onMounted(async () => {
         </el-button>
       </div>
     </header>
+    <SopTemplateLibrary
+      v-if="overview"
+      ref="templateLibrary"
+      :skills="overview.skills"
+      :busy="workflowBusy || lifecyclePending"
+      @use="useLibraryTemplate"
+      @import="importWorkflowConfig"
+    />
     <el-drawer
       v-model="workflowPickerOpen"
       title="我的工作流"
@@ -594,8 +742,12 @@ onMounted(async () => {
           :workflow-id="selectedWorkflow.id"
           :template="selectedWorkflow.template"
           :skills="overview.skills"
+          :lifecycle-busy="workflowBusy"
           @saved="acceptTemplate"
           @dirty="configurationDirty = $event"
+          @save-template="templateLibrary?.openSnapshot($event)"
+          @export-config="templateLibrary?.exportCurrent($event)"
+          @open-node-library="templateLibrary?.openLibrary('node')"
         />
       </el-tab-pane>
       <el-tab-pane name="history" label="版本历史">

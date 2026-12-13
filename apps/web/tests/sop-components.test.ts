@@ -9,6 +9,17 @@ import * as auth from "../src/stores/auth";
 import { ApiError, errorMessage } from "../src/api/client";
 
 const api = {
+  listLibraryTemplates: vi.fn(),
+  createLibraryTemplate: vi.fn(),
+  getLibraryTemplate: vi.fn(),
+  updateLibraryTemplate: vi.fn(),
+  deleteLibraryTemplate: vi.fn(),
+  applyLibraryTemplate: vi.fn(),
+  createWorkflowFromTemplate: vi.fn(),
+  exportLibraryTemplate: vi.fn(),
+  previewConfig: vi.fn(),
+  importConfig: vi.fn(),
+  exportConfig: vi.fn(),
   listWorkflows: vi.fn(),
   createWorkflow: vi.fn(),
   getWorkflow: vi.fn(),
@@ -285,6 +296,13 @@ function mount(
   });
   for (const name of [
     "ElButton",
+    "ElDropdown",
+    "ElDropdownMenu",
+    "ElDropdownItem",
+    "ElDrawer",
+    "ElDialog",
+    "ElRadioGroup",
+    "ElRadio",
     "ElTag",
     "ElSelect",
     "ElOption",
@@ -329,6 +347,7 @@ beforeEach(() => {
     workflows: [],
   });
   api.listWorkflows.mockResolvedValue({ workflows: [] });
+  api.listLibraryTemplates.mockResolvedValue({ templates: [] });
   confirm.mockResolvedValue(true);
   auth.setAuthUser({
     id: 8,
@@ -353,6 +372,454 @@ afterEach(() => {
 });
 
 describe("custom workflow design interactions", () => {
+  it.each(["cancel", "success"])(
+    "clears the retained file input after import %s so the same file can be selected again",
+    async (completion) => {
+      const config = shared.toSopNodeConfig(definition().nodes[0]);
+      api.previewConfig.mockResolvedValue({ config, missingSkills: [] });
+      api.createLibraryTemplate.mockResolvedValue({
+        id: "imported-node",
+        kind: "node",
+        name: config.content.name,
+        description: "",
+        version: 1,
+        config,
+      });
+      const state = mount("SopTemplateLibrary.vue", { skills }, true);
+      state.openImport();
+      await vue.nextTick();
+      const input = renderedNodes(
+        state.host,
+        (node) => node.type === "input" && node.props.type === "file",
+      )[0] as RenderNode & { value: string; files: unknown[] };
+      const file = {
+        size: 20,
+        text: vi.fn().mockResolvedValue(JSON.stringify(config)),
+      };
+      input.value = "C:\\fakepath\\same.sop.json";
+      input.files = [file];
+      await state.readFile({ target: input });
+      await state.previewImport();
+      if (completion === "success") await state.confirmImport();
+      else state.close();
+      expect(state.importOpen.value).toBe(false);
+      expect(input.value).toBe("");
+      state.openImport();
+      await vue.nextTick();
+      expect(state.importText.value).toBe("");
+      expect(input.value).toBe("");
+      input.value = "C:\\fakepath\\same.sop.json";
+      input.files = [file];
+      await state.readFile({ target: input });
+      await state.previewImport();
+      expect(file.text).toHaveBeenCalledTimes(2);
+      expect(state.importPreview.value.config).toEqual(config);
+    },
+  );
+  it("ends the file loading state when a pending read is superseded by an oversized file", async () => {
+    const state = mount("SopTemplateLibrary.vue", { skills });
+    state.openImport();
+    let resolve!: (value: string) => void;
+    const reading = state.readFile({
+      target: {
+        files: [
+          {
+            size: 20,
+            text: () =>
+              new Promise<string>((done) => {
+                resolve = done;
+              }),
+          },
+        ],
+      },
+    });
+    expect(state.fileReading.value).toBe(true);
+    await state.readFile({
+      target: {
+        files: [{ size: shared.SOP_CONFIG_MAX_BYTES + 1, text: vi.fn() }],
+      },
+    });
+    expect(state.fileReading.value).toBe(false);
+    resolve("obsolete");
+    await reading;
+    expect(state.importText.value).toBe("");
+    expect(state.error.value).toContain("2 MiB");
+  });
+  it("keeps edited library metadata and the selected template when an update conflicts", async () => {
+    const config = shared.toSopNodeConfig(definition().nodes[0]);
+    const item = {
+      id: "library-a",
+      kind: "node",
+      name: "节点模板",
+      description: "说明",
+      version: 2,
+      config,
+    };
+    api.getLibraryTemplate.mockResolvedValue(item);
+    api.updateLibraryTemplate.mockRejectedValue(
+      new ApiError("模板已更新，请重新预览", "VERSION_CONFLICT", 409),
+    );
+    const state = mount("SopTemplateLibrary.vue", { skills });
+    await state.openLibrary("node");
+    await state.selectTemplate(item);
+    state.metadataName.value = "未提交成功的新名称";
+    state.metadataDescription.value = "未提交成功的新说明";
+    await state.saveMetadata();
+    expect(state.metadataName.value).toBe("未提交成功的新名称");
+    expect(state.metadataDescription.value).toBe("未提交成功的新说明");
+    expect(state.detail.value.version).toBe(2);
+    expect(state.error.value).toContain("重新预览");
+    expect(state.working.value).toBe(false);
+  });
+  it("cancels deleting a template and does not allow a changed source through confirmation", async () => {
+    const config = shared.toSopNodeConfig(definition().nodes[0]);
+    const item = {
+      id: "library-a",
+      kind: "node",
+      name: "节点模板",
+      description: "说明",
+      version: 2,
+      config,
+    };
+    api.getLibraryTemplate.mockResolvedValue(item);
+    const state = mount("SopTemplateLibrary.vue", { skills });
+    await state.openLibrary("node");
+    await state.selectTemplate(item);
+    confirm.mockRejectedValueOnce("cancel");
+    await state.deleteTemplate();
+    expect(api.deleteLibraryTemplate).not.toHaveBeenCalled();
+    let resolve!: () => void;
+    confirm.mockReturnValueOnce(
+      new Promise<void>((done) => {
+        resolve = done;
+      }),
+    );
+    const deleting = state.deleteTemplate();
+    state.close();
+    resolve();
+    await deleting;
+    expect(api.deleteLibraryTemplate).not.toHaveBeenCalled();
+  });
+  it("creates a new workflow from a reviewed library source only after leaving confirmation", async () => {
+    const source = {
+      id: "library-a",
+      version: 3,
+      kind: "workflow",
+      config: shared.toSopWorkflowConfig(definition()),
+    };
+    const first = workflow();
+    const created = workflow("new-from-template");
+    api.getWorkflow.mockResolvedValue(first);
+    api.overview.mockResolvedValue({
+      template: template(),
+      skills,
+      runs: [],
+      workflows: [first],
+    });
+    api.createWorkflowFromTemplate.mockResolvedValue(created);
+    const state = mount("../../pages/SopPage.vue", {});
+    await state.loadOverview();
+    state.definitionEditor.value = {
+      isBusy: () => false,
+      confirmLeave: vi
+        .fn()
+        .mockResolvedValueOnce(false)
+        .mockResolvedValue(true),
+    };
+    await state.useLibraryTemplate(source);
+    expect(api.createWorkflowFromTemplate).not.toHaveBeenCalled();
+    await state.useLibraryTemplate(source);
+    expect(api.createWorkflowFromTemplate).toHaveBeenCalledWith(source.id, {
+      expectedVersion: 3,
+    });
+    expect(state.selectedWorkflow.value.id).toBe(created.id);
+    expect(route.query).toEqual({ workflowId: created.id });
+  });
+  it("rejects an async node template result after the selected workflow changes", async () => {
+    const first = workflow();
+    const config = shared.toSopNodeConfig(definition().nodes[0]);
+    let resolve!: (value: shared.SopConfigPreview) => void;
+    api.applyLibraryTemplate.mockReturnValue(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    api.getWorkflow.mockResolvedValue(first);
+    api.overview.mockResolvedValue({
+      template: template(),
+      skills,
+      runs: [],
+      workflows: [first],
+    });
+    const state = mount("../../pages/SopPage.vue", {});
+    await state.loadOverview();
+    const insert = vi.fn();
+    state.definitionEditor.value = {
+      isBusy: () => false,
+      getContext: () => 0,
+      insertTemplateNode: insert,
+    };
+    const applying = state.useLibraryTemplate({
+      id: "library-a",
+      version: 1,
+      kind: "node",
+      config,
+    });
+    state.selectedId.value = "elsewhere";
+    resolve({ config, missingSkills: [] });
+    await applying;
+    expect(insert).not.toHaveBeenCalled();
+  });
+  it("refuses import creation if leaving confirmation resolves in another workflow context", async () => {
+    const first = workflow();
+    api.getWorkflow.mockResolvedValue(first);
+    api.overview.mockResolvedValue({
+      template: template(),
+      skills,
+      runs: [],
+      workflows: [first],
+    });
+    const state = mount("../../pages/SopPage.vue", {});
+    await state.loadOverview();
+    let resolve!: (value: boolean) => void;
+    state.definitionEditor.value = {
+      isBusy: () => false,
+      confirmLeave: () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    };
+    const importing = state.importWorkflowConfig(
+      shared.toSopWorkflowConfig(definition()),
+    );
+    state.selectedId.value = "different";
+    resolve(true);
+    await importing;
+    expect(api.importConfig).not.toHaveBeenCalled();
+  });
+  it("refuses a leaving decision reviewed before the draft changed", async () => {
+    const state = mount("../../pages/SopPage.vue", {});
+    let resolve!: (value: boolean) => void;
+    let fingerprint = "before";
+    state.definitionEditor.value = {
+      isBusy: () => false,
+      getDraftFingerprint: () => fingerprint,
+      confirmLeave: () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    };
+    const creating = state.createWorkflow();
+    fingerprint = "after";
+    resolve(true);
+    await creating;
+    expect(api.createWorkflow).not.toHaveBeenCalled();
+  });
+  it("blocks every editor mutation and save during an external workflow operation", async () => {
+    const state = mount("SopDefinitionEditor.vue", {
+      template: template(),
+      skills,
+      lifecycleBusy: true,
+    });
+    const initial = model.cloneDefinition(state.draft.value);
+    state.addNode();
+    state.duplicateNode();
+    state.deleteNode();
+    state.moveNode(1);
+    state.reorderNodes(initial.nodes.map((item) => item.id).reverse());
+    await state.save();
+    await state.publish();
+    expect(state.draft.value).toEqual(initial);
+    expect(api.saveDefinition).not.toHaveBeenCalled();
+    expect(api.publishDefinition).not.toHaveBeenCalled();
+  });
+  it("saves a current snapshot to a new or explicitly selected same-kind library template", async () => {
+    const config = shared.toSopNodeConfig(definition().nodes[0]);
+    const item = {
+      id: "library-a",
+      kind: "node",
+      name: "节点模板",
+      description: "",
+      version: 2,
+      createdAt: "now",
+      updatedAt: "now",
+      config,
+    };
+    api.listLibraryTemplates.mockResolvedValue({
+      templates: [item, { ...item, id: "flow", kind: "workflow" }],
+    });
+    api.createLibraryTemplate.mockResolvedValue(item);
+    api.updateLibraryTemplate.mockResolvedValue({ ...item, version: 3 });
+    const state = mount("SopTemplateLibrary.vue", { skills });
+    await state.openSnapshot(config);
+    expect(
+      state.updateCandidates.value.map(
+        (value: shared.SopLibraryTemplateSummary) => value.id,
+      ),
+    ).toEqual(["library-a"]);
+    state.snapshotName.value = "当前快照";
+    await state.saveSnapshot();
+    expect(api.createLibraryTemplate).toHaveBeenCalledWith({
+      name: "当前快照",
+      description: "",
+      config,
+    });
+    await state.openSnapshot(config);
+    state.snapshotMode.value = "update";
+    state.updateId.value = "library-a";
+    await state.saveSnapshot();
+    expect(api.updateLibraryTemplate).toHaveBeenCalledWith("library-a", {
+      expectedVersion: 2,
+      config,
+    });
+    expect(state.snapshotOpen.value).toBe(false);
+  });
+  it("previews imports without writing and refuses oversized or obsolete file reads", async () => {
+    const config = shared.toSopWorkflowConfig(definition());
+    api.previewConfig.mockResolvedValue({ config, missingSkills: [] });
+    const state = mount("SopTemplateLibrary.vue", { skills });
+    state.openImport();
+    state.importText.value = JSON.stringify(config);
+    await state.previewImport();
+    expect(state.importPreview.value.config).toEqual(config);
+    expect(api.importConfig).not.toHaveBeenCalled();
+    expect(api.createLibraryTemplate).not.toHaveBeenCalled();
+    state.openImport();
+    expect(state.importPreview.value).toBeNull();
+    state.importText.value = JSON.stringify(config);
+    await state.readFile({
+      target: {
+        files: [{ size: shared.SOP_CONFIG_MAX_BYTES + 1, text: vi.fn() }],
+      },
+    });
+    expect(state.error.value).toContain("2 MiB");
+    expect(state.importText.value).toBe("");
+    let resolve!: (value: string) => void;
+    const reading = state.readFile({
+      target: {
+        files: [
+          {
+            size: 20,
+            text: () =>
+              new Promise<string>((done) => {
+                resolve = done;
+              }),
+          },
+        ],
+      },
+    });
+    expect(state.importText.value).toBe("");
+    state.close();
+    resolve(JSON.stringify(config));
+    await reading;
+    expect(state.importPreview.value).toBeNull();
+  });
+  it("discards obsolete library details and keeps missing dependencies visible in previews", async () => {
+    const config = shared.toSopNodeConfig(definition().nodes[0]);
+    config.content.skillIds = ["unknown"];
+    const item = {
+      id: "library-a",
+      kind: "node",
+      name: "节点模板",
+      description: "说明",
+      version: 1,
+      config,
+    };
+    let resolve!: (value: unknown) => void;
+    api.getLibraryTemplate.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const state = mount("SopTemplateLibrary.vue", { skills });
+    await state.openLibrary("node");
+    const loading = state.selectTemplate(item);
+    state.close();
+    resolve(item);
+    await loading;
+    expect(state.detail.value).toBeNull();
+    api.getLibraryTemplate.mockResolvedValue(item);
+    await state.openLibrary("node");
+    await state.selectTemplate(item);
+    expect(state.detailMissing.value).toEqual([
+      { nodeIndex: 0, missingSkillIds: ["unknown"] },
+    ]);
+  });
+  it("shows a source conflict in the active library without clearing the reviewed snapshot", async () => {
+    const config = shared.toSopNodeConfig(definition().nodes[0]);
+    const item = {
+      id: "library-a",
+      kind: "node",
+      name: "节点模板",
+      description: "说明",
+      version: 1,
+      config,
+    };
+    api.getLibraryTemplate.mockResolvedValue(item);
+    const state = mount("SopTemplateLibrary.vue", { skills }, true);
+    await state.openLibrary("node");
+    await state.selectTemplate(item);
+    state.reportError("来源版本已变化，请重新预览");
+    await vue.nextTick();
+    expect(renderedText(state.host)).toContain("来源版本已变化，请重新预览");
+    expect(state.detail.value.config).toEqual(config);
+  });
+  it("inserts independent template snapshots after selection and preserves unsaved edits", async () => {
+    const value = workflow();
+    value.template.draft.nodes = definition().nodes.slice(0, 2);
+    const state = mount("SopDefinitionEditor.vue", {
+      workflowId: value.id,
+      template: value.template,
+      skills,
+    });
+    state.draft.value.name = "尚未保存";
+    const config = shared.toSopNodeConfig(definition().nodes[2]);
+    const first = state.insertTemplateNode(config);
+    const second = state.insertTemplateNode(config);
+    expect(first).toBe(true);
+    expect(second).toBe(true);
+    expect(
+      state.draft.value.nodes.map((item: shared.SopNode) => item.name),
+    ).toEqual([
+      definition().nodes[0].name,
+      config.content.name,
+      config.content.name,
+      definition().nodes[1].name,
+    ]);
+    expect(
+      new Set(state.draft.value.nodes.map((item: shared.SopNode) => item.id))
+        .size,
+    ).toBe(4);
+    state.node.value.goal = "单独编辑";
+    expect(config.content.goal).not.toBe("单独编辑");
+    expect(state.draft.value.nodes[1].goal).not.toBe("单独编辑");
+    expect(state.draft.value.name).toBe("尚未保存");
+    expect(state.dirty.value).toBe(true);
+    state.busy.value = true;
+    expect(state.insertTemplateNode(config)).toBe(false);
+  });
+  it("takes portable current snapshots and makes missing Skills removable without publishing", async () => {
+    const state = mount(
+      "SopDefinitionEditor.vue",
+      { template: template(), skills },
+      true,
+    );
+    state.draft.value.name = "当前未保存快照";
+    state.node.value.skillIds = ["missing"];
+    state.requestSnapshot("workflow");
+    state.requestSnapshot("node");
+    const snapshots = state.emitted.filter(
+      (entry: unknown[]) => entry[0] === "save-template",
+    );
+    expect(snapshots[0][1].content.name).toBe("当前未保存快照");
+    expect(snapshots[1][1].content).not.toHaveProperty("id");
+    await vue.nextTick();
+    expect(renderedText(state.host)).toContain("缺失 Skill：missing");
+    state.removeMissingSkill("missing");
+    expect(state.node.value.skillIds).toEqual([]);
+    expect(state.dirty.value).toBe(true);
+    expect(api.saveWorkflow).not.toHaveBeenCalled();
+  });
   const button = (state: any, label: string) =>
     renderedNodes(
       state.host,

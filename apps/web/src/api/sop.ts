@@ -11,6 +11,12 @@ import type {
   SopWorkflowStatus,
   SopWorkflowVersionSummary,
   SopWorkflowVersion,
+  SopConfigFile,
+  SopConfigPreview,
+  SopLibraryCreate,
+  SopLibraryUpdate,
+  SopLibraryTemplate,
+  SopLibraryTemplateSummary,
 } from "@superpm/shared";
 import { request } from "./client";
 
@@ -43,6 +49,8 @@ const post = <T>(path: string, payload?: unknown) =>
   });
 const runPath = (id: number) => `/sop/runs/${id}`;
 const workflowPath = (id: string) => `/sop/workflows/${encodeURIComponent(id)}`;
+const libraryPath = (id: string) =>
+  `/sop/library-templates/${encodeURIComponent(id)}`;
 const queryString = (query: SopFeedbackList = {}) => {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query))
@@ -52,6 +60,38 @@ const queryString = (query: SopFeedbackList = {}) => {
 };
 
 export const sopApi = {
+  listLibraryTemplates: () =>
+    request<{ templates: SopLibraryTemplateSummary[] }>(
+      "/sop/library-templates",
+    ),
+  createLibraryTemplate: (payload: SopLibraryCreate) =>
+    post<SopLibraryTemplate>("/sop/library-templates", payload),
+  getLibraryTemplate: (id: string) =>
+    request<SopLibraryTemplate>(libraryPath(id)),
+  updateLibraryTemplate: (id: string, payload: SopLibraryUpdate) =>
+    request<SopLibraryTemplate>(libraryPath(id), {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteLibraryTemplate: (id: string, payload: { expectedVersion: number }) =>
+    request<void>(libraryPath(id), {
+      method: "DELETE",
+      body: JSON.stringify(payload),
+    }),
+  applyLibraryTemplate: (id: string, payload: { expectedVersion: number }) =>
+    post<SopConfigPreview>(`${libraryPath(id)}/apply`, payload),
+  createWorkflowFromTemplate: (
+    id: string,
+    payload: { expectedVersion: number },
+  ) => post<SopWorkflowDetail>(`${libraryPath(id)}/create-workflow`, payload),
+  exportLibraryTemplate: (id: string) =>
+    request<SopConfigFile>(`${libraryPath(id)}/export`),
+  previewConfig: (config: SopConfigFile) =>
+    post<SopConfigPreview>("/sop/config/preview", config),
+  importConfig: (config: SopConfigFile) =>
+    post<SopWorkflowDetail>("/sop/config/import", config),
+  exportConfig: (config: SopConfigFile) =>
+    post<SopConfigFile>("/sop/config/export", config),
   overview: () => request<SopOverview>("/sop"),
   listWorkflows: () =>
     request<{ workflows: SopWorkflowSummary[] }>("/sop/workflows"),
