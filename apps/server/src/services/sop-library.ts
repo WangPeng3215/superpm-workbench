@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import {
   getSopMissingSkills,
+  getSopMissingMcps,
   sopConfigFileSchema,
   sopLibraryCreateSchema,
   sopLibraryUpdateSchema,
@@ -15,7 +16,6 @@ import {
 } from "@superpm/shared";
 import { currentUserScope } from "../db/scope.js";
 import { DomainError } from "./domain-error.js";
-import { getSopSkills } from "./sop-skills.js";
 import type { SopService } from "./sop.js";
 
 interface LibrarySummaryRow {
@@ -29,9 +29,10 @@ interface LibrarySummaryRow {
 }
 interface LibraryRow extends LibrarySummaryRow {
   content_json: string;
+  format_version: number;
 }
 const summaryColumns = "id,kind,name,description,version,created_at,updated_at";
-const columns = `${summaryColumns},content_json`;
+const columns = `${summaryColumns},content_json,format_version`;
 
 /** The library has the same strict private ownership as SOP management, including admins. */
 export class SopLibraryService {
@@ -63,7 +64,7 @@ export class SopLibraryService {
       .transaction(() => {
         this.db
           .prepare(
-            "INSERT INTO sop_library_templates(id,user_id,kind,name,description,version,content_json,created_at,updated_at) VALUES (?,?,?,?,?,1,?,?,?)",
+            "INSERT INTO sop_library_templates(id,user_id,kind,name,description,version,content_json,created_at,updated_at,format_version) VALUES (?,?,?,?,?,1,?,?,?,?)",
           )
           .run(
             id,
@@ -74,6 +75,7 @@ export class SopLibraryService {
             JSON.stringify(parsed.config.content),
             timestamp,
             timestamp,
+            parsed.config.formatVersion,
           );
         return this.forOwner(userId, id);
       })
@@ -91,12 +93,13 @@ export class SopLibraryService {
           throw new DomainError("VALIDATION_ERROR", "模板类型不能更改");
         const result = this.db
           .prepare(
-            "UPDATE sop_library_templates SET name=?,description=?,content_json=?,version=version+1,updated_at=? WHERE user_id=? AND id=? AND version=?",
+            "UPDATE sop_library_templates SET name=?,description=?,content_json=?,format_version=?,version=version+1,updated_at=? WHERE user_id=? AND id=? AND version=?",
           )
           .run(
             parsed.name ?? previous.name,
             parsed.description ?? previous.description,
             JSON.stringify((parsed.config ?? previous.config).content),
+            (parsed.config ?? previous.config).formatVersion,
             new Date().toISOString(),
             userId,
             id,
@@ -166,12 +169,21 @@ export class SopLibraryService {
   }
 
   private previewConfig(config: SopConfigFile): SopConfigPreview {
+    const userId = this.owner();
     return {
       config,
       missingSkills: getSopMissingSkills(
         config,
-        getSopSkills().map((skill) => skill.id),
+        this.sop.capabilities.skillsForOwner(userId).map((skill) => skill.id),
       ),
+      ...(config.formatVersion === 2
+        ? {
+            missingMcps: getSopMissingMcps(
+              config,
+              this.sop.capabilities.mcpsForOwner(userId).map((mcp) => mcp.id),
+            ),
+          }
+        : {}),
     };
   }
 
@@ -197,7 +209,7 @@ export class SopLibraryService {
     if (!row) throw new DomainError("NOT_FOUND", "模板不存在", 404);
     const config = sopConfigFileSchema.parse({
       format: "superpm.sop-config",
-      formatVersion: 1,
+      formatVersion: row.format_version,
       kind: row.kind,
       content: JSON.parse(row.content_json),
     });

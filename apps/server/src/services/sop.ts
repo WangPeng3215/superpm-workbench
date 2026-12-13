@@ -25,6 +25,8 @@ import {
   sopHarnessSkipSchema,
   sopHarnessStartSchema,
   sopHarnessSubmitSchema,
+  sopCapabilityReportSchema,
+  sopHarnessCapabilityReportSchema,
   sopReturnSchema,
   sopRestorePublishedVersionSchema,
   sopSkipSchema,
@@ -54,11 +56,15 @@ import {
   type SopWorkflowVersion,
   type SopWorkflowVersionSummary,
   type SopActionSource,
+  type SopCapabilityReport,
+  type SopCapabilityCheck,
+  type SopCapabilityRequirement,
 } from "@superpm/shared";
 import { currentUserScope } from "../db/scope.js";
 import { DomainError } from "./domain-error.js";
 import { getSopSkills } from "./sop-skills.js";
 import { SopLibraryService } from "./sop-library.js";
+import { SopCapabilityService } from "./sop-capabilities.js";
 
 interface TemplateRow {
   version: number;
@@ -75,6 +81,8 @@ interface RunRow {
 interface GrantRow {
   run_id: number;
   user_id: number;
+  authorization_id?: number;
+  harness_binding_id?: number | null;
 }
 interface HarnessBindingRow {
   id: number;
@@ -129,8 +137,10 @@ const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 /** Explicit ownership is mandatory even for administrators and local MCP callers. */
 export class SopService {
   readonly library: SopLibraryService;
+  readonly capabilities: SopCapabilityService;
 
   constructor(private readonly db: Database.Database) {
+    this.capabilities = new SopCapabilityService(db);
     this.library = new SopLibraryService(db, this);
   }
 
@@ -144,10 +154,17 @@ export class SopService {
     return {
       workflows: this.listWorkflows().workflows,
       template: this.template(userId),
-      skills: getSopSkills().map(
-        ({ instructions: _instructions, resources: _resources, ...summary }) =>
-          summary,
-      ),
+      skills: this.capabilities
+        .skillsForOwner(userId)
+        .map(
+          ({
+            instructions: _instructions,
+            resources: _resources,
+            sourceDirectory: _sourceDirectory,
+            ...summary
+          }) => summary,
+        ),
+      mcps: this.capabilities.mcpsForOwner(userId),
       runs: runs.map((row) => {
         const run = this.normalizeRun(row.document_json, userId);
         const {
@@ -1109,6 +1126,92 @@ export class SopService {
       .immediate();
   }
 
+  reportCapabilitiesForHarness(token: string, input: unknown): SopRun {
+    const { runId, ...report } = sopHarnessCapabilityReportSchema.parse(input);
+    this.assertNoCredentialDisclosure(token, report);
+    return this.db
+      .transaction(() =>
+        this.reportCapabilitiesAuthorized(
+          this.harnessAuthorization(token, runId),
+          report,
+        ),
+      )
+      .immediate();
+  }
+
+  reportCapabilitiesExecution(token: string, input: unknown): SopRun {
+    const report = sopCapabilityReportSchema.parse(input);
+    this.assertNoCredentialDisclosure(token, report);
+    return this.db
+      .transaction(() =>
+        this.reportCapabilitiesAuthorized(this.authorization(token), report),
+      )
+      .immediate();
+  }
+
+  private reportCapabilitiesAuthorized(
+    grant: GrantRow,
+    report: SopCapabilityReport,
+  ): SopRun {
+    const run = this.run(grant.run_id, grant.user_id);
+    const step = this.activeStep(run);
+    this.version(run.version, report.expectedVersion);
+    if (run.currentNodeId !== report.nodeId)
+      throw new DomainError(
+        "NODE_CONFLICT",
+        "执行节点已变更，请重新读取执行包",
+        409,
+      );
+    const requirements = this.capabilityRequirements(run);
+    const keys = report.results.map((result) => `${result.kind}:${result.id}`);
+    if (
+      !requirements.length ||
+      report.results.length !== requirements.length ||
+      new Set(keys).size !== keys.length ||
+      requirements.some(
+        (requirement) =>
+          !report.results.some(
+            (result) =>
+              result.kind === requirement.kind &&
+              result.id === requirement.id &&
+              result.digest === requirement.digest,
+          ),
+      )
+    )
+      throw new DomainError(
+        "CAPABILITY_CHECK_MISMATCH",
+        "能力检查必须完整匹配当前节点全部冻结要求与摘要",
+        409,
+      );
+    const available = report.results.every(
+      (result) => result.status === "available",
+    );
+    const check: SopCapabilityCheck = {
+      nodeId: report.nodeId,
+      environmentId: report.environmentId,
+      checkedAt: new Date().toISOString(),
+      generation: this.capabilityGeneration(run),
+      authorizationId: this.authorizationId(grant),
+      ...(grant.harness_binding_id
+        ? { bindingId: grant.harness_binding_id }
+        : {}),
+      results: copy(report.results),
+    };
+    (run.capabilityChecks ??= []).push(check);
+    if (!available) step.status = "waiting_external";
+    else if (step.status === "waiting_external")
+      step.status = this.nodeWorkingStatus(run, step.nodeId);
+    this.event(
+      run,
+      "capabilities_checked",
+      `${report.environmentId}：${available ? "能力可用" : "等待外部能力"}`,
+      report.nodeId,
+      "user_harness",
+    );
+    this.write(run, grant.user_id);
+    return run;
+  }
+
   revokeGrants(id: number): void {
     const userId = this.owner();
     this.run(id, userId);
@@ -1135,12 +1238,28 @@ export class SopService {
     const node = run.definition.nodes.find(
       (item) => item.id === run.currentNodeId,
     )!;
-    const { skills, ...executionRun } = run;
+    const {
+      skills,
+      mcps,
+      capabilityChecks: _capabilityChecks,
+      ...executionRun
+    } = run;
+    const requirements = this.capabilityRequirements(run);
+    const capabilityCheck = this.latestCapabilityCheck(run, grant);
     return {
       run: executionRun,
       node,
       step,
       skills: skills.filter((skill) => node.skillIds.includes(skill.id)),
+      ...(mcps
+        ? { mcps: mcps.filter((mcp) => node.mcpIds?.includes(mcp.id)) }
+        : {}),
+      ...(requirements.length
+        ? {
+            capabilityRequirements: requirements,
+            ...(capabilityCheck ? { capabilityCheck } : {}),
+          }
+        : {}),
       acceptedArtifacts: run.steps
         .filter(
           (item) =>
@@ -1162,10 +1281,15 @@ export class SopService {
         "return",
         "pause",
         "cancel",
+        ...(requirements.length ? ["check_capabilities" as const] : []),
         ...(node.skippable ? ["skip" as const] : []),
         ...(step.status === "review" ? ["confirm" as const] : []),
       ],
-      instruction: this.executionInstruction(node.executionMode),
+      instruction:
+        this.executionInstruction(node.executionMode) +
+        (requirements.length
+          ? "当前节点含外部能力：先读取冻结 Skill 正文，再检查源目录、依赖、资源以及 MCP 指定工具实际可用，调用 superpm_sop_check_capabilities 逐项上报。不可用时直接上报原因并等待，不伪造 Skill 已读回执；review 必须使用本授权、本节点轮次及相同 environmentId 的最新通过报告。登记存在不代表连接或执行成功。"
+          : ""),
     };
   }
 
@@ -1242,6 +1366,20 @@ export class SopService {
         "人工执行节点须提交用户提供的实际结果并说明来源",
         409,
       );
+    if (parsed.status === "review" && this.capabilityRequirements(run).length) {
+      const check = this.latestCapabilityCheck(run, grant);
+      if (
+        !parsed.environmentId ||
+        !check ||
+        check.environmentId !== parsed.environmentId ||
+        check.results.some((result) => result.status !== "available")
+      )
+        throw new DomainError(
+          "CAPABILITY_CHECK_REQUIRED",
+          "请先在当前授权环境完整检查当前节点能力，并使用相同 environmentId 提交",
+          409,
+        );
+    }
     const receipts = parsed.skillReceipts;
     if (
       receipts.length !== node.skillIds.length ||
@@ -1266,6 +1404,7 @@ export class SopService {
       revision: step.revision + 1,
       content: parsed.content,
       ...(parsed.resultSource ? { resultSource: parsed.resultSource } : {}),
+      ...(parsed.environmentId ? { environmentId: parsed.environmentId } : {}),
       source,
       status: parsed.status,
       skillReceipts: parsed.skillReceipts,
@@ -1351,6 +1490,11 @@ export class SopService {
         409,
       );
     const timestamp = new Date().toISOString();
+    const capabilities = this.capabilities.publicationSnapshot(
+      userId,
+      workflowId,
+      published.version,
+    );
     const run: SopRun = {
       id: 0,
       workflowId,
@@ -1361,7 +1505,14 @@ export class SopService {
       sopVersion: published.version,
       status: "active",
       definition: copy(published.definition),
-      skills: this.skillsFor(published.definition),
+      skills: capabilities
+        ? copy(capabilities.skills)
+        : this.skillsFor(published.definition),
+      ...(capabilities &&
+      (capabilities.mcps.length ||
+        capabilities.skills.some((skill) => skill.origin === "local_directory"))
+        ? { mcps: copy(capabilities.mcps), capabilityChecks: [] }
+        : {}),
       currentNodeId: null,
       steps: published.definition.nodes.map((node, index) => ({
         nodeId: node.id,
@@ -1414,7 +1565,7 @@ export class SopService {
     const binding = this.harnessBinding(token);
     const grant = this.db
       .prepare(
-        "SELECT g.run_id,g.user_id FROM sop_execution_grants g JOIN sop_runs r ON r.id=g.run_id AND r.user_id=g.user_id JOIN users u ON u.id=g.user_id WHERE g.harness_binding_id=? AND g.run_id=? AND g.user_id=? AND g.revoked_at IS NULL AND g.expires_at>? AND r.status='active' AND u.status='active'",
+        "SELECT g.rowid AS authorization_id,g.run_id,g.user_id,g.harness_binding_id FROM sop_execution_grants g JOIN sop_runs r ON r.id=g.run_id AND r.user_id=g.user_id JOIN users u ON u.id=g.user_id WHERE g.harness_binding_id=? AND g.run_id=? AND g.user_id=? AND g.revoked_at IS NULL AND g.expires_at>? AND r.status='active' AND u.status='active' ORDER BY g.rowid DESC LIMIT 1",
       )
       .get(binding.id, runId, binding.user_id, new Date().toISOString()) as
       GrantRow | undefined;
@@ -1704,14 +1855,19 @@ export class SopService {
       ? this.template(userId).draft
       : workflow.template.draft;
     const definition = sopDefinitionPublishSchemaForSkills(
-      getSopSkills().map((skill) => skill.id),
+      this.capabilities.skillsForOwner(userId).map((skill) => skill.id),
     ).parse(legacy ? this.editableDefinition(draft) : draft);
-    this.skillsFor(definition);
     const published = {
       version: expectedVersion + 1,
       publishedAt: new Date().toISOString(),
       definition: legacy ? draft : definition,
     };
+    this.capabilities.freezePublication(
+      userId,
+      workflowId,
+      published.version,
+      definition,
+    );
     this.updateWorkflow(userId, workflowId, expectedVersion, { published });
     this.db
       .prepare(
@@ -1760,6 +1916,48 @@ export class SopService {
         );
       return copy(skill);
     });
+  }
+  private capabilityGeneration(run: SopRun): number {
+    return run.events.filter((event) => event.type === "returned").length;
+  }
+  private authorizationId(grant: GrantRow): string | undefined {
+    return grant.authorization_id === undefined
+      ? undefined
+      : `grant:${grant.authorization_id}`;
+  }
+  private capabilityRequirements(run: SopRun): SopCapabilityRequirement[] {
+    const node = run.definition.nodes.find(
+      (item) => item.id === run.currentNodeId,
+    );
+    if (!node) return [];
+    return [
+      ...run.skills
+        .filter(
+          (skill) =>
+            node.skillIds.includes(skill.id) &&
+            skill.origin === "local_directory",
+        )
+        .map(({ id, digest }) => ({ kind: "skill" as const, id, digest })),
+      ...(run.mcps ?? [])
+        .filter((mcp) => node.mcpIds?.includes(mcp.id))
+        .map(({ id, digest }) => ({ kind: "mcp" as const, id, digest })),
+    ];
+  }
+  private latestCapabilityCheck(
+    run: SopRun,
+    grant: GrantRow,
+  ): SopCapabilityCheck | undefined {
+    const authorizationId = this.authorizationId(grant);
+    if (!authorizationId) return undefined;
+    return [...(run.capabilityChecks ?? [])]
+      .reverse()
+      .find(
+        (check) =>
+          check.nodeId === run.currentNodeId &&
+          check.generation === this.capabilityGeneration(run) &&
+          check.authorizationId === authorizationId &&
+          check.bindingId === (grant.harness_binding_id ?? undefined),
+      );
   }
   private run(id: number, userId: number): SopRun {
     if (!Number.isSafeInteger(id) || id <= 0)
@@ -2031,7 +2229,7 @@ export class SopService {
       this.unauthorized();
     const grant = this.db
       .prepare(
-        "SELECT g.run_id,g.user_id FROM sop_execution_grants g JOIN users u ON u.id=g.user_id JOIN sop_runs r ON r.id=g.run_id AND r.user_id=g.user_id WHERE g.token_hash=? AND g.revoked_at IS NULL AND g.expires_at>? AND u.status='active' AND r.status='active'",
+        "SELECT g.rowid AS authorization_id,g.run_id,g.user_id,g.harness_binding_id FROM sop_execution_grants g JOIN users u ON u.id=g.user_id JOIN sop_runs r ON r.id=g.run_id AND r.user_id=g.user_id WHERE g.token_hash=? AND g.revoked_at IS NULL AND g.expires_at>? AND u.status='active' AND r.status='active'",
       )
       .get(hash(token), new Date().toISOString()) as GrantRow | undefined;
     if (!grant) this.unauthorized();

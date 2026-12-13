@@ -23,7 +23,7 @@ describe("portable SOP configuration and library contracts", () => {
     const file = toSopWorkflowConfig(source);
     expect(file).toMatchObject({
       format: "superpm.sop-config",
-      formatVersion: 1,
+      formatVersion: 2,
       kind: "workflow",
       content: { name: source.name, description: source.description },
     });
@@ -41,7 +41,7 @@ describe("portable SOP configuration and library contracts", () => {
   it("rejects unsupported versions and forbidden fields at every boundary", () => {
     const file = toSopWorkflowConfig(definition());
     for (const invalid of [
-      { ...file, formatVersion: 2 },
+      { ...file, formatVersion: 3 },
       { ...file, format: "other" },
       { ...file, token: "secret" },
       { ...file, content: { ...file.content, userId: 1 } },

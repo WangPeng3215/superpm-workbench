@@ -9,6 +9,11 @@ import * as auth from "../src/stores/auth";
 import { ApiError, errorMessage } from "../src/api/client";
 
 const api = {
+  listCapabilities: vi.fn(),
+  getCapability: vi.fn(),
+  previewSkill: vi.fn(),
+  createCapability: vi.fn(),
+  updateCapability: vi.fn(),
   listLibraryTemplates: vi.fn(),
   createLibraryTemplate: vi.fn(),
   getLibraryTemplate: vi.fn(),
@@ -372,6 +377,450 @@ afterEach(() => {
 });
 
 describe("custom workflow design interactions", () => {
+  it("keeps the complete initial directory when a capability is saved before the first list finishes", async () => {
+    const builtin = {
+      id: "builtin",
+      kind: "skill",
+      name: "内置",
+      revision: 1,
+      builtin: true,
+      enabled: true,
+    };
+    const accepted = {
+      id: "lookup",
+      kind: "mcp",
+      name: "新登记",
+      description: "",
+      version: "1",
+      revision: 1,
+      builtin: false,
+      enabled: true,
+    };
+    let resolve!: (value: unknown) => void;
+    api.listCapabilities.mockReturnValue(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    api.createCapability.mockResolvedValue(accepted);
+    const state = mount("SopCapabilityCenter.vue", {});
+    const loading = state.openCenter();
+    state.beginCreate("mcp");
+    Object.assign(state.form, {
+      id: "lookup",
+      name: "新登记",
+      serverKey: "local",
+      toolNames: "read",
+    });
+    await state.saveCapability();
+    resolve({ capabilities: [builtin] });
+    await loading;
+    expect(state.capabilities.value).toEqual([builtin, accepted]);
+  });
+  it("updates a reopened directory when a save from the previous drawer context succeeds", async () => {
+    const accepted = {
+      id: "lookup",
+      kind: "mcp",
+      name: "新登记",
+      description: "",
+      version: "1",
+      revision: 1,
+      builtin: false,
+      enabled: true,
+    };
+    let resolve!: (value: unknown) => void;
+    api.listCapabilities.mockResolvedValue({ capabilities: [] });
+    api.createCapability.mockReturnValue(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const state = mount("SopCapabilityCenter.vue", {});
+    await state.openCenter();
+    state.beginCreate("mcp");
+    Object.assign(state.form, {
+      id: "lookup",
+      name: "新登记",
+      serverKey: "local",
+      toolNames: "read",
+    });
+    const saving = state.saveCapability();
+    state.close();
+    await state.openCenter();
+    state.beginCreate("skill");
+    resolve(accepted);
+    await saving;
+    expect(state.capabilities.value).toEqual([accepted]);
+    expect(state.detail.value).toBeNull();
+    expect(state.form.kind).toBe("skill");
+  });
+  it.each(["create", "update"])(
+    "keeps an accepted capability %s when an older list request finishes later",
+    async (operation) => {
+      const original = {
+        id: "lookup",
+        kind: "mcp",
+        name: "旧名称",
+        description: "",
+        version: "1",
+        revision: 1,
+        enabled: true,
+        builtin: false,
+        digest: "a".repeat(64),
+        mcp: {
+          id: "lookup",
+          name: "旧名称",
+          description: "",
+          version: "1",
+          digest: "a".repeat(64),
+          serverKey: "local",
+          toolNames: ["read"],
+        },
+      };
+      const accepted = {
+        ...original,
+        name: "保存的新名称",
+        revision: operation === "create" ? 1 : 2,
+      };
+      let resolve!: (value: unknown) => void;
+      api.listCapabilities.mockReturnValueOnce(
+        new Promise((done) => {
+          resolve = done;
+        }),
+      );
+      api.getCapability.mockResolvedValue(original);
+      api.createCapability.mockResolvedValue(accepted);
+      api.updateCapability.mockResolvedValue(accepted);
+      const state = mount("SopCapabilityCenter.vue", {});
+      const loading = state.openCenter();
+      if (operation === "create") {
+        state.beginCreate("mcp");
+        Object.assign(state.form, {
+          id: "lookup",
+          serverKey: "local",
+          toolNames: "read",
+        });
+      } else await state.selectCapability(original);
+      state.form.name = "保存的新名称";
+      await state.saveCapability();
+      expect(state.capabilities.value).toEqual([accepted]);
+      resolve({ capabilities: operation === "create" ? [] : [original] });
+      await loading;
+      expect(state.capabilities.value).toEqual([accepted]);
+      expect(state.loading.value).toBe(false);
+      expect(state.detail.value.name).toBe("保存的新名称");
+    },
+  );
+  it("refreshes directory options when an accepted save finishes after its drawer closes", async () => {
+    api.listCapabilities.mockResolvedValue({ capabilities: [] });
+    let resolve!: (value: unknown) => void;
+    api.createCapability.mockReturnValue(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const state = mount("SopCapabilityCenter.vue", {});
+    await state.openCenter();
+    state.beginCreate("mcp");
+    Object.assign(state.form, {
+      id: "bridge",
+      name: "工具",
+      serverKey: "local",
+      toolNames: "read",
+    });
+    const saving = state.saveCapability();
+    state.close();
+    resolve({
+      id: "bridge",
+      kind: "mcp",
+      name: "工具",
+      description: "",
+      version: "1",
+      revision: 1,
+      enabled: true,
+      builtin: false,
+    });
+    await saving;
+    expect(state.emitted).toContainEqual(["changed"]);
+    expect(state.detail.value).toBeNull();
+    expect(state.open.value).toBe(false);
+  });
+  it("keeps a normalized Skill preview and requires a new preview after a reread save conflict", async () => {
+    const capability = {
+      id: "review",
+      kind: "skill",
+      name: "评审",
+      description: "",
+      version: "1",
+      revision: 2,
+      enabled: true,
+      builtin: false,
+      digest: "a".repeat(64),
+      skill: { sourceDirectory: "C:\\skills\\review", instructions: "old" },
+    };
+    api.listCapabilities.mockResolvedValue({ capabilities: [capability] });
+    api.getCapability.mockResolvedValue(capability);
+    api.previewSkill.mockResolvedValue({
+      directory: "C:\\skills\\review",
+      instructions: "new",
+      digest: "b".repeat(64),
+    });
+    api.updateCapability.mockRejectedValueOnce(
+      new ApiError("文件已变化，请重新预览", "PREVIEW_CONFLICT", 409),
+    );
+    const state = mount("SopCapabilityCenter.vue", {});
+    await state.openCenter();
+    await state.selectCapability(capability);
+    state.form.directory = "C:/skills/review";
+    await state.previewLocalSkill();
+    await vue.nextTick();
+    expect(state.preview.value?.instructions).toBe("new");
+    await state.saveCapability();
+    expect(api.updateCapability).toHaveBeenCalledTimes(1);
+    await state.saveCapability();
+    expect(api.updateCapability).toHaveBeenCalledTimes(1);
+    expect(state.error.value).toContain("预览");
+  });
+  it("does not let an older overview overwrite a newer capability refresh", async () => {
+    const state = mount("../../pages/SopPage.vue", {});
+    await state.loadOverview();
+    let resolve!: (value: unknown) => void;
+    api.overview.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const older = state.loadOverview();
+    api.overview.mockResolvedValueOnce({
+      template: template(),
+      skills: [],
+      mcps: [{ id: "fresh" }],
+      runs: [],
+      workflows: [],
+    });
+    await state.refreshCapabilities();
+    resolve({
+      template: template(),
+      skills,
+      mcps: [],
+      runs: [],
+      workflows: [],
+    });
+    await older;
+    expect(state.overview.value.mcps).toEqual([{ id: "fresh" }]);
+    expect(state.overview.value.skills).toEqual([]);
+  });
+  it("shows frozen MCP requirements and the selected node's reported environment checks", () => {
+    const value = run();
+    value.definition.nodes[0].mcpIds = ["frozen-mcp"];
+    value.mcps = [
+      {
+        id: "frozen-mcp",
+        name: "冻结工具",
+        description: "",
+        version: "2",
+        digest: "b".repeat(64),
+        serverKey: "configured-bridge",
+        toolNames: ["search_exact"],
+      },
+    ];
+    value.capabilityChecks = [
+      {
+        nodeId: value.definition.nodes[0].id,
+        environmentId: "codex-local",
+        checkedAt: "2026-12-13T12:00:00Z",
+        generation: 1,
+        bindingId: 12,
+        authorizationId: "auth-one",
+        results: [
+          {
+            kind: "mcp",
+            id: "frozen-mcp",
+            digest: "b".repeat(64),
+            status: "unavailable",
+            reason: "连接中缺少 search_exact 工具",
+          },
+        ],
+      },
+    ];
+    const state = mount("SopRunDetail.vue", { run: value }, true);
+    const text = renderedText(state.host);
+    expect(text).toContain("冻结工具");
+    expect(text).toContain("configured-bridge");
+    expect(text).toContain("codex-local");
+    expect(text).toContain("绑定 #12");
+    expect(text).toContain("连接中缺少 search_exact 工具");
+    expect(text).toContain("等待外部条件");
+    state.selectStep(value.definition.nodes[1].id);
+    expect(state.selectedChecks.value).toEqual([]);
+  });
+  it("shows missing MCP references for portable templates without removing them", async () => {
+    const config = shared.toSopNodeConfig({
+      ...definition().nodes[0],
+      mcpIds: ["unknown-mcp"],
+    });
+    const item = {
+      id: "node-mcp",
+      kind: "node",
+      name: "工具节点",
+      description: "",
+      version: 1,
+      config,
+    };
+    api.getLibraryTemplate.mockResolvedValue(item);
+    const state = mount("SopTemplateLibrary.vue", { skills, mcps: [] }, true);
+    await state.openLibrary("node");
+    await state.selectTemplate(item);
+    expect(renderedText(state.host)).toContain("unknown-mcp");
+    expect(state.detailMissingMcps.value).toEqual([
+      expect.objectContaining({ missingMcpIds: ["unknown-mcp"] }),
+    ]);
+    expect(state.detail.value.config.content.mcpIds).toEqual(["unknown-mcp"]);
+  });
+  it("requires a current local Skill preview before registration and retains changed-file errors", async () => {
+    api.listCapabilities.mockResolvedValue({ capabilities: [] });
+    api.previewSkill.mockResolvedValue({
+      directory: "C:\\skills\\review",
+      instructions: "# Review\nRead carefully",
+      digest: "a".repeat(64),
+    });
+    const state = mount("SopCapabilityCenter.vue", {});
+    await state.openCenter();
+    state.beginCreate("skill");
+    state.form.id = "my-review";
+    state.form.name = "我的评审";
+    state.form.directory = "C:\\skills\\review";
+    await state.saveCapability();
+    expect(api.createCapability).not.toHaveBeenCalled();
+    await state.previewLocalSkill();
+    expect(state.preview.value.instructions).toContain("Read carefully");
+    api.createCapability.mockRejectedValueOnce(
+      new ApiError("文件已变化，请重新预览", "SKILL_CHANGED", 409),
+    );
+    await state.saveCapability();
+    expect(api.createCapability).toHaveBeenCalledWith(
+      expect.objectContaining({
+        directory: "C:\\skills\\review",
+        expectedDigest: "a".repeat(64),
+      }),
+    );
+    expect(state.error.value).toContain("重新预览");
+    expect(state.preview.value).toBeNull();
+    expect(state.form.name).toBe("我的评审");
+  });
+  it("updates and disables a private MCP with its reviewed revision", async () => {
+    const capability = {
+      id: "my-mcp",
+      kind: "mcp",
+      name: "工具",
+      description: "说明",
+      version: "1",
+      revision: 3,
+      enabled: true,
+      builtin: false,
+      digest: "b".repeat(64),
+      mcp: {
+        id: "my-mcp",
+        name: "工具",
+        version: "1",
+        description: "说明",
+        serverKey: "local",
+        toolNames: ["read"],
+        digest: "b".repeat(64),
+      },
+    };
+    api.listCapabilities.mockResolvedValue({ capabilities: [capability] });
+    api.getCapability.mockResolvedValue(capability);
+    api.updateCapability.mockResolvedValue({
+      ...capability,
+      revision: 4,
+      enabled: false,
+    });
+    const state = mount("SopCapabilityCenter.vue", {});
+    await state.openCenter();
+    await state.selectCapability(capability);
+    await state.setEnabled(false);
+    expect(api.updateCapability).toHaveBeenCalledWith("my-mcp", {
+      expectedRevision: 3,
+      enabled: false,
+    });
+    expect(state.emitted).toContainEqual(["changed"]);
+  });
+  it("ignores obsolete local previews after another capability is selected", async () => {
+    api.listCapabilities.mockResolvedValue({ capabilities: [] });
+    let resolve!: (value: unknown) => void;
+    api.previewSkill.mockReturnValue(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const state = mount("SopCapabilityCenter.vue", {});
+    await state.openCenter();
+    state.beginCreate("skill");
+    state.form.directory = "C:\\skills";
+    const reading = state.previewLocalSkill();
+    state.beginCreate("mcp");
+    resolve({
+      directory: "C:\\skills",
+      instructions: "obsolete",
+      digest: "a".repeat(64),
+    });
+    await reading;
+    expect(state.preview.value).toBeNull();
+    expect(state.form.kind).toBe("mcp");
+    expect(state.working.value).toBe(false);
+  });
+  it("refreshes selectable capabilities without replacing the selected unsaved workflow", async () => {
+    const first = workflow();
+    api.getWorkflow.mockResolvedValue(first);
+    api.overview.mockResolvedValue({
+      template: template(),
+      skills,
+      runs: [],
+      workflows: [first],
+    });
+    const state = mount("../../pages/SopPage.vue", {});
+    await state.loadOverview();
+    const selected = state.selectedWorkflow.value;
+    state.configurationDirty.value = true;
+    api.overview.mockResolvedValue({
+      template: template(),
+      skills: [],
+      mcps: [{ id: "new-mcp" }],
+      runs: [],
+      workflows: [],
+    });
+    await state.refreshCapabilities();
+    expect(state.selectedWorkflow.value).toBe(selected);
+    expect(state.configurationDirty.value).toBe(true);
+    expect(state.overview.value.mcps).toEqual([{ id: "new-mcp" }]);
+    expect(state.overview.value.skills).toEqual([]);
+  });
+  it("retains missing node MCPs in draft save and locates the MCP publish issue", async () => {
+    const value = template();
+    value.draft.nodes[0].mcpIds = ["unknown-mcp"];
+    api.saveDefinition.mockResolvedValue({ ...value, version: 2 });
+    const state = mount("SopDefinitionEditor.vue", {
+      template: value,
+      skills,
+      mcps: [],
+    });
+    await state.save();
+    expect(api.saveDefinition).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({
+        nodes: expect.arrayContaining([
+          expect.objectContaining({ mcpIds: ["unknown-mcp"] }),
+        ]),
+      }),
+    );
+    await state.check();
+    expect(state.issues.value).toContainEqual(
+      expect.objectContaining({ nodeIndex: 0, field: "mcpIds" }),
+    );
+    expect(state.selected.value).toBe(value.draft.nodes[0].id);
+    expect(state.validationOpen.value).toBe(true);
+  });
   it.each(["cancel", "success"])(
     "clears the retained file input after import %s so the same file can be selected again",
     async (completion) => {

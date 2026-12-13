@@ -90,6 +90,7 @@ type HarnessCommand =
   | "resume"
   | "get"
   | "submit"
+  | "check-capabilities"
   | "input"
   | "confirm"
   | "skip"
@@ -438,6 +439,209 @@ test("空白工作流编排十三节点，按模式执行并保持跨工作流�
       .locator(".sop-page")
       .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
   ).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test("真实 bridge 检查 MCP 阻断评审、回报等待并在同一环境重试成功", async ({
+  page,
+}) => {
+  test.setTimeout(90000);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.context().request.post(url + "/api/auth/login", {
+    data: { username: "admin", password: "admin123" },
+  });
+  const unique = Date.now().toString();
+  const mcpId = `browser-check-mcp-${unique}`;
+  const nodeId = `browser-check-node-${unique}`;
+  const environmentId = `browser-local-${unique}`;
+  const unavailableReason =
+    "自动化夹具：当前连接缺少 evidence.search 工具，等待外部配置";
+  const availableReason =
+    "自动化夹具：已核对当前环境的 evidence.search 工具名称";
+  const registered = await api.post("/api/sop/capabilities", {
+    data: {
+      id: mcpId,
+      kind: "mcp",
+      name: "浏览器检查连接",
+      description: "独立测试夹具",
+      version: "1",
+      serverKey: "browser_evidence",
+      toolNames: ["evidence.search"],
+    },
+  });
+  expect(registered.status()).toBe(201);
+  const capability = await registered.json();
+  const created = await api.post("/api/sop/workflows", {
+    data: { name: `环境检查流程 ${unique}` },
+  });
+  expect(created.status()).toBe(201);
+  let workflow = (await created.json()) as SopWorkflowDetail;
+  const saved = await api.patch(`/api/sop/workflows/${workflow.id}`, {
+    data: {
+      expectedVersion: workflow.draftVersion,
+      definition: {
+        name: workflow.name,
+        description: "能力检查到执行提交的独立闭环",
+        nodes: [
+          {
+            id: nodeId,
+            name: "真实材料检查",
+            goal: "核对提供的资料",
+            prompt: "只使用实际提供的证据",
+            input: "自动化测试材料",
+            output: "有来源的核对结论",
+            completion: "结论可以回溯到输入",
+            questions: "缺少材料时等待",
+            deliveryFormat: "markdown",
+            skillIds: [],
+            mcpIds: [mcpId],
+            executionMode: "ai_review",
+            skippable: false,
+          },
+        ],
+      },
+    },
+  });
+  expect(saved.status()).toBe(200);
+  workflow = (await saved.json()) as SopWorkflowDetail;
+  const published = await api.post(
+    `/api/sop/workflows/${workflow.id}/publish`,
+    { data: { expectedVersion: workflow.draftVersion } },
+  );
+  expect(published.status()).toBe(200);
+  workflow = (await published.json()) as SopWorkflowDetail;
+  await page.goto(`${url}/sop?workflowId=${workflow.id}`);
+  await page.getByRole("tab", { name: "Harness 授权", exact: true }).click();
+  await page
+    .getByRole("button", { name: "签发 Harness 授权", exact: true })
+    .click();
+  const tokenLine = await page.locator(".sop-harness-token").textContent();
+  const token = tokenLine!.split("=")[1]!;
+  expect(token).toMatch(/^sop_harness_[A-Za-z0-9_-]{43}$/);
+  await page
+    .getByRole("dialog", { name: "保存 Harness 授权" })
+    .getByRole("button", { name: "已保存，关闭", exact: true })
+    .click();
+  const started = await bridge("start", token, {
+    workflowId: workflow.id,
+    title: "环境能力检查演练",
+    brief: "本测试只验证能力回报流程，不代表第三方连接实际执行",
+    expectedSopVersion: workflow.publishedVersion,
+    idempotencyKey: `browser-capability-start-${unique}`,
+  });
+  expect(started.code, JSON.stringify(started.data)).toBe(0);
+  const runId = started.data.runId as number;
+  let loaded = await execution(token, runId);
+  expect(loaded.mcps).toEqual([
+    expect.objectContaining({
+      id: mcpId,
+      serverKey: "browser_evidence",
+      toolNames: ["evidence.search"],
+    }),
+  ]);
+  expect(loaded.capabilityRequirements).toEqual([
+    { kind: "mcp", id: mcpId, digest: capability.digest },
+  ]);
+  const blocked = await bridge("submit", token, {
+    runId,
+    nodeId,
+    expectedVersion: loaded.run.version,
+    content: "检查之前禁止进入评审",
+    status: "review",
+    environmentId,
+    skillReceipts: [],
+    idempotencyKey: `browser-capability-blocked-${unique}`,
+  });
+  expect(blocked.code).toBe(1);
+  expect(JSON.stringify(blocked.data)).toContain("CAPABILITY_CHECK_REQUIRED");
+  expect((await run(runId)).steps[0].submissions).toEqual([]);
+  const unavailable = await bridge("check-capabilities", token, {
+    runId,
+    nodeId,
+    expectedVersion: loaded.run.version,
+    environmentId,
+    results: loaded.capabilityRequirements!.map((requirement) => ({
+      ...requirement,
+      status: "unavailable",
+      reason: unavailableReason,
+    })),
+  });
+  expect(unavailable.code, JSON.stringify(unavailable.data)).toBe(0);
+  const unavailableRun = await run(runId);
+  expect(unavailableRun.steps[0]).toMatchObject({
+    status: "waiting_external",
+    revision: 0,
+    submissions: [],
+  });
+  const firstCheck = unavailableRun.capabilityChecks![0]!;
+  expect(firstCheck).toMatchObject({
+    nodeId,
+    environmentId,
+    checkedAt: expect.any(String),
+    bindingId: expect.any(Number),
+    results: [
+      {
+        kind: "mcp",
+        id: mcpId,
+        digest: capability.digest,
+        status: "unavailable",
+        reason: unavailableReason,
+      },
+    ],
+  });
+  await page.goto(`${url}/sop?workflowId=${workflow.id}&run=${runId}`);
+  await expect(current(page)).toHaveText("真实材料检查");
+  const checks = page.getByLabel("执行环境能力检查", { exact: true });
+  await expect(checks).toContainText("等待外部条件");
+  await expect(checks).toContainText(unavailableReason);
+  await expect(checks).toContainText(environmentId);
+  await expect(checks).toContainText(`绑定 #${firstCheck.bindingId}`);
+  await expect(page.locator(".sop-step-detail")).toContainText("等待实际结果");
+  loaded = await execution(token, runId);
+  const available = await bridge("check-capabilities", token, {
+    runId,
+    nodeId,
+    expectedVersion: loaded.run.version,
+    environmentId,
+    results: loaded.capabilityRequirements!.map((requirement) => ({
+      ...requirement,
+      status: "available",
+      reason: availableReason,
+    })),
+  });
+  expect(available.code, JSON.stringify(available.data)).toBe(0);
+  await submit(
+    token,
+    runId,
+    "review",
+    "# 真实输入核对结论\n自动化夹具提供的资料已核对，来源为本次测试材料。",
+    { environmentId },
+  );
+  const reviewed = await run(runId);
+  expect(reviewed.steps[0].status).toBe("review");
+  expect(reviewed.steps[0].submissions).toHaveLength(1);
+  expect(reviewed.steps[0].submissions[0]).toMatchObject({ environmentId });
+  expect(reviewed.capabilityChecks).toHaveLength(2);
+  await page.reload();
+  await expect(page.locator(".sop-artifact")).toContainText("真实输入核对结论");
+  await expect(checks.locator(".sop-capability-check")).toHaveCount(2);
+  await expect(checks.locator(".sop-capability-check").first()).toContainText(
+    "该环境上报可用",
+  );
+  await expect(checks.locator(".sop-capability-check").first()).toContainText(
+    availableReason,
+  );
+  await expect(checks.locator(".sop-capability-check").first()).toContainText(
+    environmentId,
+  );
+  await expect(checks.locator(".sop-capability-check").first()).toContainText(
+    `绑定 #${firstCheck.bindingId}`,
+  );
+  await expect(checks.locator(".sop-capability-check").last()).toContainText(
+    unavailableReason,
+  );
+  expect(await page.locator(".sop-page").textContent()).not.toContain(token);
   expect(errors).toEqual([]);
 });
 

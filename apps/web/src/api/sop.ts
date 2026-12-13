@@ -17,6 +17,10 @@ import type {
   SopLibraryUpdate,
   SopLibraryTemplate,
   SopLibraryTemplateSummary,
+  SopCapability,
+  SopCapabilityCreate,
+  SopCapabilityUpdate,
+  SopSkillPreview,
 } from "@superpm/shared";
 import { request } from "./client";
 
@@ -60,6 +64,19 @@ const queryString = (query: SopFeedbackList = {}) => {
 };
 
 export const sopApi = {
+  listCapabilities: () =>
+    request<{ capabilities: SopCapability[] }>("/sop/capabilities"),
+  getCapability: (id: string) =>
+    request<SopCapability>(`/sop/capabilities/${encodeURIComponent(id)}`),
+  previewSkill: (payload: { directory: string }) =>
+    post<SopSkillPreview>("/sop/capabilities/skill-preview", payload),
+  createCapability: (payload: SopCapabilityCreate) =>
+    post<SopCapability>("/sop/capabilities", payload),
+  updateCapability: (id: string, payload: SopCapabilityUpdate) =>
+    request<SopCapability>(`/sop/capabilities/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
   listLibraryTemplates: () =>
     request<{ templates: SopLibraryTemplateSummary[] }>(
       "/sop/library-templates",

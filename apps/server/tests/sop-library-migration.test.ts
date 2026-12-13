@@ -1,5 +1,12 @@
 import Database from "better-sqlite3";
-import { readFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { migrate } from "../src/db/migrate.js";
@@ -9,8 +16,14 @@ import { AuthService } from "../src/services/auth.js";
 describe("SOP private library migration", () => {
   it("adds an owner-scoped library and replays without changing prior SOP bytes or templates", () => {
     const db = new Database(":memory:");
+    // This fixture tests the 0040 boundary, independently of later ALTERs.
+    const migrations = mkdtempSync(join(tmpdir(), "superpm-library-schema40-"));
+    const source = join(process.cwd(), "apps/server/drizzle");
+    for (const file of readdirSync(source))
+      if (/^\d+_.*\.sql$/.test(file) && Number(file.split("_")[0]) <= 40)
+        copyFileSync(join(source, file), join(migrations, file));
     try {
-      migrate(db);
+      migrate(db, migrations);
       new AuthService(db).ensureSeed();
       expect(SCOPED_TABLES.has("sop_library_templates")).toBe(true);
       db.exec(
@@ -34,7 +47,7 @@ describe("SOP private library migration", () => {
           "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND tbl_name<>'schema_migrations' ORDER BY type,name",
         )
         .all();
-      migrate(db);
+      migrate(db, migrations);
       for (const { name, rows } of oldRows)
         expect(
           db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all(),
@@ -61,7 +74,7 @@ describe("SOP private library migration", () => {
       );
       db.exec(sql);
       db.exec(sql);
-      migrate(db);
+      migrate(db, migrations);
       expect(db.prepare("SELECT * FROM sop_library_templates").all()).toEqual(
         before,
       );
@@ -79,6 +92,7 @@ describe("SOP private library migration", () => {
         expect(() => db.exec(invalid)).toThrow();
     } finally {
       db.close();
+      rmSync(migrations, { recursive: true, force: true });
     }
   });
 });

@@ -43,6 +43,19 @@ async function fixture(writeEnabled = true, configuredHarnessToken?: string) {
       currentNodeId: "intake",
       status: "paused",
     })),
+    reportCapabilitiesExecution: vi.fn(() => ({
+      id: 8,
+      version: 4,
+      currentNodeId: "intake",
+      status: "active",
+    })),
+    reportCapabilitiesForHarness: vi.fn((token: string) => ({
+      id: 8,
+      version: 4,
+      currentNodeId: "intake",
+      status: "active",
+      harnessToken: token,
+    })),
     startHarnessExecution: vi.fn((token: string, input: any) => ({
       id: 8,
       version: 1,
@@ -71,11 +84,32 @@ async function fixture(writeEnabled = true, configuredHarnessToken?: string) {
       status: "active",
       harnessToken: token,
     })),
-    addInputExecutionForHarness: vi.fn(() => ({ id: 8, version: 5, currentNodeId: "intake" })),
-    approveExecutionForHarness: vi.fn(() => ({ id: 8, version: 5, currentNodeId: "evidence" })),
-    skipExecutionForHarness: vi.fn(() => ({ id: 8, version: 5, currentNodeId: "evidence" })),
-    returnExecutionForHarness: vi.fn(() => ({ id: 8, version: 5, currentNodeId: "intake" })),
-    lifecycleExecutionForHarness: vi.fn(() => ({ id: 8, version: 5, currentNodeId: "intake", status: "paused" })),
+    addInputExecutionForHarness: vi.fn(() => ({
+      id: 8,
+      version: 5,
+      currentNodeId: "intake",
+    })),
+    approveExecutionForHarness: vi.fn(() => ({
+      id: 8,
+      version: 5,
+      currentNodeId: "evidence",
+    })),
+    skipExecutionForHarness: vi.fn(() => ({
+      id: 8,
+      version: 5,
+      currentNodeId: "evidence",
+    })),
+    returnExecutionForHarness: vi.fn(() => ({
+      id: 8,
+      version: 5,
+      currentNodeId: "intake",
+    })),
+    lifecycleExecutionForHarness: vi.fn(() => ({
+      id: 8,
+      version: 5,
+      currentNodeId: "intake",
+      status: "paused",
+    })),
   };
   const logError = vi.fn();
   const server = createMcpServer({
@@ -123,28 +157,165 @@ const submission = {
 };
 
 describe("SOP MCP executor", () => {
-  it.each([false, true])("accepts dynamic node IDs and zero or six Skill receipts (Harness=%s)", async (harness) => {
-    const f = await fixture(true, harness ? harnessToken : undefined);
+  it("reports capability availability through a hidden Harness binding and rejects caller identity", async () => {
+    const f = await fixture(true, harnessToken);
     try {
-      const { tools } = await f.client.listTools();
-      const schema = tools.find((tool) => tool.name === "sop.execution.submit")!.inputSchema;
-      expect(schema.properties?.nodeId).not.toHaveProperty("enum");
-      for (const count of [0, 6]) {
-        const payload = {
-          ...submission,
-          nodeId: "a146155e-2d24-4a86-b427-cb286411c0e8",
-          skillReceipts: Array.from({ length: count }, (_, index) => ({ id: `skill-${index}`, digest: "a".repeat(64) })),
-          ...(harness ? { runId: 8 } : { executionToken }),
-        };
-        const result = await f.client.callTool({ name: "sop.execution.submit", arguments: payload });
-        expect(result.isError).toBeFalsy();
-      }
-      const returned = await f.client.callTool({ name: "sop.execution.return", arguments: {
-        ...(harness ? { runId: 8 } : { executionToken }), expectedVersion: 5, nodeId: "custom:first", reason: "实际返工",
-      } });
-      expect(returned.isError).toBeFalsy();
-    } finally { await f.close(); }
+      const listed = await f.client.listTools();
+      const check = listed.tools.find(
+        (tool) => tool.name === "superpm_sop_check_capabilities",
+      );
+      expect(check).toBeDefined();
+      expect(check!.inputSchema.properties).not.toHaveProperty(
+        "executionToken",
+      );
+      expect(check!.inputSchema.properties).not.toHaveProperty("bindingId");
+      const payload = {
+        runId: 8,
+        expectedVersion: 3,
+        nodeId: "intake",
+        environmentId: "local-env",
+        results: [
+          {
+            kind: "mcp",
+            id: "research",
+            digest: "a".repeat(64),
+            status: "unavailable",
+            reason: "Required tool missing",
+          },
+        ],
+      };
+      const result = await f.client.callTool({
+        name: "superpm_sop_check_capabilities",
+        arguments: payload,
+      });
+      expect(result.isError).not.toBe(true);
+      expect(f.sop.reportCapabilitiesForHarness).toHaveBeenCalledWith(
+        harnessToken,
+        payload,
+      );
+      expect(JSON.stringify(result)).not.toContain(harnessToken);
+      const forged = await f.client.callTool({
+        name: "superpm_sop_check_capabilities",
+        arguments: { ...payload, bindingId: harnessToken },
+      });
+      expect(forged.isError).toBe(true);
+      expect(JSON.stringify(forged)).not.toContain(harnessToken);
+      const leaking = await f.client.callTool({
+        name: "superpm_sop_check_capabilities",
+        arguments: {
+          ...payload,
+          results: [{ ...payload.results[0], reason: harnessToken }],
+        },
+      });
+      expect(leaking.isError).toBe(true);
+      expect(JSON.stringify(leaking)).not.toContain(harnessToken);
+    } finally {
+      await f.close();
+    }
   });
+
+  it("gates capability reports on local writes and supports legacy execution tokens", async () => {
+    const readOnly = await fixture(false, harnessToken);
+    try {
+      expect(
+        (await readOnly.client.listTools()).tools.map((tool) => tool.name),
+      ).not.toContain("superpm_sop_check_capabilities");
+    } finally {
+      await readOnly.close();
+    }
+    const f = await fixture();
+    try {
+      const payload = {
+        expectedVersion: 3,
+        nodeId: "intake",
+        environmentId: "legacy-env",
+        results: [
+          {
+            kind: "skill",
+            id: "local-method",
+            digest: "a".repeat(64),
+            status: "available",
+            reason: "Resources verified",
+          },
+        ],
+      };
+      const result = await f.client.callTool({
+        name: "superpm_sop_check_capabilities",
+        arguments: { ...payload, executionToken },
+      });
+      expect(result.isError).not.toBe(true);
+      expect(f.sop.reportCapabilitiesExecution).toHaveBeenCalledWith(
+        executionToken,
+        payload,
+      );
+      expect(JSON.stringify(result)).not.toContain(executionToken);
+      const leaked = await f.client.callTool({
+        name: "superpm_sop_check_capabilities",
+        arguments: {
+          ...payload,
+          executionToken,
+          results: [{ ...payload.results[0], status: executionToken }],
+        },
+      });
+      expect(leaked.isError).toBe(true);
+      expect(JSON.stringify(leaked)).not.toContain(executionToken);
+      f.sop.reportCapabilitiesExecution.mockImplementation(() => {
+        throw new DomainError(
+          "CAPABILITY_ERROR",
+          `Cannot use ${executionToken}`,
+        );
+      });
+      const failed = await f.client.callTool({
+        name: "superpm_sop_check_capabilities",
+        arguments: { ...payload, executionToken },
+      });
+      expect(failed.isError).toBe(true);
+      expect(JSON.stringify(failed)).not.toContain(executionToken);
+    } finally {
+      await f.close();
+    }
+  });
+  it.each([false, true])(
+    "accepts dynamic node IDs and zero or six Skill receipts (Harness=%s)",
+    async (harness) => {
+      const f = await fixture(true, harness ? harnessToken : undefined);
+      try {
+        const { tools } = await f.client.listTools();
+        const schema = tools.find(
+          (tool) => tool.name === "sop.execution.submit",
+        )!.inputSchema;
+        expect(schema.properties?.nodeId).not.toHaveProperty("enum");
+        for (const count of [0, 6]) {
+          const payload = {
+            ...submission,
+            nodeId: "a146155e-2d24-4a86-b427-cb286411c0e8",
+            skillReceipts: Array.from({ length: count }, (_, index) => ({
+              id: `skill-${index}`,
+              digest: "a".repeat(64),
+            })),
+            ...(harness ? { runId: 8 } : { executionToken }),
+          };
+          const result = await f.client.callTool({
+            name: "sop.execution.submit",
+            arguments: payload,
+          });
+          expect(result.isError).toBeFalsy();
+        }
+        const returned = await f.client.callTool({
+          name: "sop.execution.return",
+          arguments: {
+            ...(harness ? { runId: 8 } : { executionToken }),
+            expectedVersion: 5,
+            nodeId: "custom:first",
+            reason: "实际返工",
+          },
+        });
+        expect(returned.isError).toBeFalsy();
+      } finally {
+        await f.close();
+      }
+    },
+  );
 
   it("loads pinned instructions and exposes Harness control tools", async () => {
     const f = await fixture();
@@ -332,10 +503,11 @@ describe("SOP MCP executor", () => {
         },
       });
       expect(resumed.isError).toBeFalsy();
-      expect(f.sop.resumeHarnessExecution).toHaveBeenCalledWith(
-        harnessToken,
-        { runId: 8, expectedVersion: 5, idempotencyKey: "mcp-resume-001" },
-      );
+      expect(f.sop.resumeHarnessExecution).toHaveBeenCalledWith(harnessToken, {
+        runId: 8,
+        expectedVersion: 5,
+        idempotencyKey: "mcp-resume-001",
+      });
       expect(JSON.stringify(resumed)).not.toContain(harnessToken);
 
       const saved = await f.client.callTool({

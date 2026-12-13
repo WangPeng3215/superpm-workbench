@@ -5,6 +5,7 @@ import {
   type SopNode,
   type SopRun,
   type SopSkillSummary,
+  type SopMcp,
 } from "@superpm/shared";
 
 export interface DefinitionIssue {
@@ -24,6 +25,7 @@ export interface SopDefinitionDiffChange {
     | "completion"
     | "questions"
     | "skillIds"
+    | "mcpIds"
     | "enabled"
     | "skippable";
   label: string;
@@ -51,6 +53,7 @@ const diffFields = [
   ["completion", "完成条件"],
   ["questions", "追问策略"],
   ["skillIds", "调用 Skill"],
+  ["mcpIds", "调用 MCP"],
   ["enabled", "启用状态"],
   ["skippable", "可跳过"],
 ] as const;
@@ -79,9 +82,17 @@ export function diffSopDefinitions(
         : diffFields.flatMap(([field, label]) => {
             // New definitions omit the legacy enabled flag; absent means participating in the ordered flow.
             const oldValue =
-              field === "enabled" ? (oldNode.enabled ?? true) : oldNode[field];
+              field === "enabled"
+                ? (oldNode.enabled ?? true)
+                : field === "mcpIds"
+                  ? (oldNode.mcpIds ?? [])
+                  : oldNode[field];
             const newValue =
-              field === "enabled" ? (newNode.enabled ?? true) : newNode[field];
+              field === "enabled"
+                ? (newNode.enabled ?? true)
+                : field === "mcpIds"
+                  ? (newNode.mcpIds ?? [])
+                  : newNode[field];
             return JSON.stringify(oldValue) === JSON.stringify(newValue)
               ? []
               : [{ field, label, oldValue, newValue }];
@@ -106,6 +117,7 @@ export function definitionIssues(
   value: SopDefinitionInput,
   skills: SopSkillSummary[],
   mode: "draft" | "publish" = "publish",
+  mcps: SopMcp[] = [],
 ): DefinitionIssue[] {
   const schema =
     mode === "draft"
@@ -127,6 +139,19 @@ export function definitionIssues(
             }
           : { field: String(issue.path[0] ?? "") }),
       }));
+  if (mode === "publish") {
+    const available = new Set(mcps.map((mcp) => mcp.id));
+    value.nodes.forEach((node, nodeIndex) => {
+      for (const id of node.mcpIds ?? []) {
+        if (!available.has(id))
+          issues.push({
+            nodeIndex,
+            field: "mcpIds",
+            message: `MCP 不可用或已停用：${id}`,
+          });
+      }
+    });
+  }
   return issues;
 }
 

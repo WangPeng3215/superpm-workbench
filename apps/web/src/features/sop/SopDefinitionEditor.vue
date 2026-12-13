@@ -16,6 +16,7 @@ import {
   type SopNode,
   type SopDefinitionInput,
   type SopSkillSummary,
+  type SopMcp,
   type SopTemplate,
 } from "@superpm/shared";
 import SopWorkflowCanvas from "./SopWorkflowCanvas.vue";
@@ -36,6 +37,7 @@ const props = defineProps<{
   workflowId?: string;
   template: SopTemplate;
   skills: SopSkillSummary[];
+  mcps?: SopMcp[];
   lifecycleBusy?: boolean;
 }>();
 const emit = defineEmits<{
@@ -90,11 +92,21 @@ const missingNodeSkills = computed(
       (id) => !props.skills.some((skill) => skill.id === id),
     ) ?? [],
 );
+const missingNodeMcps = computed(() =>
+  (node.value?.mcpIds ?? []).filter(
+    (id) => !(props.mcps ?? []).some((mcp) => mcp.id === id),
+  ),
+);
 const dirty = computed(() => JSON.stringify(draft.value) !== base.value);
 const validationMode = ref<"draft" | "publish">("publish");
 const issues = computed(() =>
   showValidation.value
-    ? definitionIssues(draft.value, props.skills, validationMode.value)
+    ? definitionIssues(
+        draft.value,
+        props.skills,
+        validationMode.value,
+        props.mcps,
+      )
     : [],
 );
 const fieldError = (field: string, nodeIndex?: number) =>
@@ -219,7 +231,7 @@ function clearStored(version: number) {
 async function validate(mode: "draft" | "publish" = "publish") {
   validationMode.value = "publish";
   showValidation.value = true;
-  const errors = definitionIssues(draft.value, props.skills, mode);
+  const errors = definitionIssues(draft.value, props.skills, mode, props.mcps);
   if (mode === "publish" || errors.length) validationOpen.value = true;
   if (errors.length) {
     await revealIssue(errors[0]?.nodeIndex);
@@ -294,7 +306,7 @@ async function publish() {
   }
   try {
     await ElMessageBox.confirm(
-      "发布后，新试跑会固定使用这份配置及当前 Skill 版本。已有试跑继续使用其原始快照。",
+      "发布后，新试跑会固定使用这份配置及当前 Skill 和 MCP 要求。已有试跑继续使用其原始快照。",
       "发布 SOP 版本",
       { confirmButtonText: "发布版本", cancelButtonText: "取消" },
     );
@@ -432,6 +444,10 @@ function insertTemplateNode(config: SopNodeConfigFile, context = editorEpoch) {
 function removeMissingSkill(id: string) {
   if (editingBusy.value || !node.value) return;
   node.value.skillIds = node.value.skillIds.filter((value) => value !== id);
+}
+function removeMissingMcp(id: string) {
+  if (editingBusy.value || !node.value) return;
+  node.value.mcpIds = (node.value.mcpIds ?? []).filter((value) => value !== id);
 }
 
 function selectNode(id: string, openInspector = true) {
@@ -1012,13 +1028,17 @@ const fields: {
                       ><span class="sop-option-meta"
                         >v{{ skill.version }} ·
                         {{
-                          skill.delivery === "managed" ? "内置" : "本机"
+                          skill.origin === "local_directory"
+                            ? "我的"
+                            : skill.delivery === "managed"
+                              ? "内置"
+                              : "本机"
                         }}</span
                       >
                     </el-option>
                   </el-select>
                   <p class="sop-hint">
-                    可不选择 Skill，也可引用多个能力；运行创建时固定版本。
+                    可不选择 Skill，也可引用多个能力；发布时固定版本。
                   </p>
                   <div
                     v-if="missingNodeSkills.length"
@@ -1036,6 +1056,57 @@ const fields: {
                         :disabled="editingBusy"
                         :aria-label="`移除缺失 Skill ${id}`"
                         @click="removeMissingSkill(id)"
+                        >移除</el-button
+                      >
+                    </div>
+                  </div>
+                </el-form-item>
+                <el-form-item
+                  label="调用 MCP"
+                  :error="fieldError('mcpIds', selectedIndex)"
+                >
+                  <el-select
+                    :model-value="node.mcpIds ?? []"
+                    aria-label="调用 MCP"
+                    multiple
+                    filterable
+                    clearable
+                    placeholder="可不选择 MCP"
+                    style="width: 100%"
+                    @update:model-value="node.mcpIds = $event"
+                  >
+                    <el-option
+                      v-for="mcp in mcps ?? []"
+                      :key="mcp.id"
+                      :value="mcp.id"
+                      :label="mcp.name + ' · v' + mcp.version"
+                      ><span>{{ mcp.name }}</span
+                      ><span class="sop-option-meta"
+                        >{{ mcp.serverKey }} ·
+                        {{ mcp.toolNames.length }} 个工具</span
+                      ></el-option
+                    >
+                  </el-select>
+                  <p class="sop-hint">
+                    发布时固定 MCP 要求；Harness
+                    在执行环境检查连接及工具是否可用。
+                  </p>
+                  <div
+                    v-if="missingNodeMcps.length"
+                    class="sop-missing-skills"
+                    role="status"
+                  >
+                    <p>
+                      存在缺失或已停用
+                      MCP，保存草稿后仍会保留引用；发布前请移除或选择替代项。
+                    </p>
+                    <div v-for="id in missingNodeMcps" :key="id">
+                      <span>缺失 MCP：{{ id }}</span
+                      ><el-button
+                        size="small"
+                        :disabled="editingBusy"
+                        :aria-label="`移除缺失 MCP ${id}`"
+                        @click="removeMissingMcp(id)"
                         >移除</el-button
                       >
                     </div>

@@ -1,4 +1,12 @@
 import { z } from "zod";
+import {
+  sopMcpSchema,
+  sopCapabilityCheckSchema,
+  sopEnvironmentIdSchema,
+  type SopMcp,
+  type SopCapabilityCheck,
+  type SopCapabilityRequirement,
+} from "./sop-capabilities.js";
 
 const shortText = z.string().trim().min(1).max(500);
 export const sopExecutionModes = ["ai_auto", "ai_review", "human"] as const;
@@ -56,6 +64,10 @@ export const sopNodeSchema = z
     skillIds: z
       .array(sopSkillIdSchema)
       .refine((ids) => new Set(ids).size === ids.length, "Skill 不能重复"),
+    mcpIds: z
+      .array(sopSkillIdSchema)
+      .refine((ids) => new Set(ids).size === ids.length, "MCP 不能重复")
+      .optional(),
     executionMode: sopExecutionModeSchema,
     skippable: z.boolean(),
   })
@@ -231,8 +243,12 @@ const sopDefinitionSnapshotBaseSchema = sopDefinitionDraftBaseSchema
     nodes: z.array(sopNodeSnapshotSchema),
   })
   .strict();
-const makeDefinitionDraftSchema = (availableSkillIds?: readonly string[]) => {
+const makeDefinitionDraftSchema = (
+  availableSkillIds?: readonly string[],
+  availableMcpIds?: readonly string[],
+) => {
   const catalog = availableSkillIds ? new Set(availableSkillIds) : null;
+  const mcpCatalog = availableMcpIds ? new Set(availableMcpIds) : null;
   return sopDefinitionDraftBaseSchema.superRefine((value, context) => {
     const ids = new Set<string>();
     value.nodes.forEach((item, index) => {
@@ -252,13 +268,23 @@ const makeDefinitionDraftSchema = (availableSkillIds?: readonly string[]) => {
               message: `Skill「${skillId}」不在当前目录中`,
             });
         });
+      if (mcpCatalog)
+        (item.mcpIds ?? []).forEach((mcpId, mcpIndex) => {
+          if (!mcpCatalog.has(mcpId))
+            context.addIssue({
+              code: "custom",
+              path: ["nodes", index, "mcpIds", mcpIndex],
+              message: "MCP「" + mcpId + "」不在当前目录中",
+            });
+        });
     });
   });
 };
 export const sopDefinitionDraftSchema = makeDefinitionDraftSchema();
 export const sopDefinitionDraftSchemaForSkills = (
   availableSkillIds: readonly string[],
-) => makeDefinitionDraftSchema(availableSkillIds);
+  availableMcpIds?: readonly string[],
+) => makeDefinitionDraftSchema(availableSkillIds, availableMcpIds);
 const validatePublishDefinition = (
   value: z.infer<typeof sopDefinitionDraftBaseSchema>,
   context: z.RefinementCtx,
@@ -296,8 +322,9 @@ export const sopDefinitionPublishSchema =
   makeDefinitionDraftSchema().superRefine(validatePublishDefinition);
 export const sopDefinitionPublishSchemaForSkills = (
   availableSkillIds: readonly string[],
+  availableMcpIds?: readonly string[],
 ) =>
-  makeDefinitionDraftSchema(availableSkillIds).superRefine(
+  makeDefinitionDraftSchema(availableSkillIds, availableMcpIds).superRefine(
     validatePublishDefinition,
   );
 const normalizeLegacyDefinition = (value: unknown): unknown => {
@@ -406,6 +433,7 @@ export const sopSubmitSchema = z
     expectedVersion: z.number().int().positive(),
     content: z.string().trim().min(1).max(100000),
     resultSource: z.string().trim().min(1).max(5000).optional(),
+    environmentId: sopEnvironmentIdSchema.optional(),
     status: z.enum(["waiting_input", "waiting_external", "review"]),
     skillReceipts: z.array(sopReceiptSchema),
     idempotencyKey: z.string().min(8).max(120),
@@ -556,8 +584,13 @@ export interface SopSkill {
   instructions: string;
   resources: { path: string; content: string }[];
   delivery: "managed" | "local";
+  origin?: "local_directory";
+  sourceDirectory?: string;
 }
-export type SopSkillSummary = Omit<SopSkill, "instructions" | "resources">;
+export type SopSkillSummary = Omit<
+  SopSkill,
+  "instructions" | "resources" | "sourceDirectory"
+>;
 export interface SopTemplate {
   workflowId?: string;
   version: number;
@@ -677,6 +710,8 @@ export interface SopRun {
   status: "active" | "paused" | "completed" | "cancelled";
   definition: SopDefinitionInput;
   skills: SopSkill[];
+  mcps?: SopMcp[];
+  capabilityChecks?: SopCapabilityCheck[];
   currentNodeId: SopNode["id"] | null;
   steps: SopStep[];
   events: {
@@ -704,6 +739,7 @@ export interface SopOverview {
   workflows: SopWorkflowSummary[];
   template: SopTemplate;
   skills: SopSkillSummary[];
+  mcps?: SopMcp[];
   runs: SopRunSummary[];
 }
 export interface SopExecutionPackage {
@@ -711,6 +747,9 @@ export interface SopExecutionPackage {
   node: SopNode | null;
   step: SopStep | null;
   skills: SopSkill[];
+  mcps?: SopMcp[];
+  capabilityRequirements?: SopCapabilityRequirement[];
+  capabilityCheck?: SopCapabilityCheck;
   acceptedArtifacts: { nodeId: string; content: string; revision: number }[];
   allowedActions: SopExecutionAction[];
   instruction: string;
@@ -718,9 +757,16 @@ export interface SopExecutionPackage {
 export type SopActionSource =
   "workflow_auto" | "user_harness" | "user_management";
 export type SopExecutionAction =
-  "submit" | "input" | "confirm" | "return" | "skip" | "pause" | "cancel";
+  | "submit"
+  | "input"
+  | "confirm"
+  | "return"
+  | "skip"
+  | "pause"
+  | "cancel"
+  | "check_capabilities";
 
-const sopSkillSnapshotSchema = z
+export const sopSkillSnapshotSchema = z
   .object({
     id: z.string(),
     name: z.string(),
@@ -778,6 +824,8 @@ export const sopRunSchema = z
     status: z.enum(["active", "paused", "completed", "cancelled"]),
     definition: sopDefinitionInputSchema,
     skills: z.array(sopSkillSnapshotSchema),
+    mcps: z.array(sopMcpSchema).optional(),
+    capabilityChecks: z.array(sopCapabilityCheckSchema).optional(),
     currentNodeId: sopNodeIdSchema.nullable(),
     steps: z.array(sopStepSchema),
     events: z.array(

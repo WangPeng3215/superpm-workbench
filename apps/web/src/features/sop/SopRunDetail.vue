@@ -8,6 +8,7 @@ import {
 } from "@superpm/shared";
 import { renderTodoMarkdown } from "../personal-lists/renderTodoMarkdown";
 import { executionPrompt, formatSopDate, runStatusLabels } from "./model";
+import "./sop-capabilities.css";
 
 const props = defineProps<{ run: SopRun }>();
 const emit = defineEmits<{ refresh: [] }>();
@@ -45,6 +46,21 @@ const pinnedSkills = computed(() =>
   props.run.skills.filter((skill) =>
     selectedNode.value.skillIds.includes(skill.id),
   ),
+);
+const pinnedMcps = computed(() =>
+  (props.run.mcps ?? []).filter((mcp) =>
+    (selectedNode.value.mcpIds ?? []).includes(mcp.id),
+  ),
+);
+const selectedChecks = computed(() =>
+  [...(props.run.capabilityChecks ?? [])]
+    .filter((check) => check.nodeId === selectedNodeId.value)
+    .reverse(),
+);
+const requiresCheck = computed(
+  () =>
+    pinnedMcps.value.length > 0 ||
+    pinnedSkills.value.some((skill) => skill.origin === "local_directory"),
 );
 const isCurrent = computed(
   () => selectedNodeId.value === props.run.currentNodeId,
@@ -85,6 +101,8 @@ const eventLabel: Record<string, string> = {
   completed: "完成试跑",
   executor_granted: "授权执行",
   executor_revoked: "撤销执行授权",
+  capabilities_checked: "Harness 检查能力",
+  capability_checked: "Harness 检查能力",
 };
 
 watch(
@@ -226,12 +244,93 @@ async function copyHarnessInstructions() {
                 <strong>{{ skill.name }} · v{{ skill.version }}</strong
                 ><span class="sop-muted"
                   >{{ skill.id }} ·
-                  {{ skill.delivery === "managed" ? "内置" : "本机" }} ·
-                  {{ skill.digest.slice(0, 12) }}</span
+                  {{
+                    skill.origin === "local_directory"
+                      ? "本机登记"
+                      : skill.delivery === "managed"
+                        ? "内置"
+                        : "本机"
+                  }}
+                  · {{ skill.digest.slice(0, 12) }}</span
                 ><small class="sop-muted">来源：{{ skill.source }}</small>
               </li>
             </ul>
           </details>
+          <details class="sop-disclosure" v-if="pinnedMcps.length" open>
+            <summary>固定的 MCP 要求（{{ pinnedMcps.length }}）</summary>
+            <ul class="sop-skill-list">
+              <li v-for="mcp in pinnedMcps" :key="mcp.id">
+                <strong>{{ mcp.name }} · v{{ mcp.version }}</strong
+                ><span class="sop-muted"
+                  >{{ mcp.id }} · {{ mcp.digest.slice(0, 12) }}</span
+                ><small>连接标识：{{ mcp.serverKey }}</small
+                ><small>所需工具：{{ mcp.toolNames.join("、") }}</small>
+              </li>
+            </ul>
+          </details>
+          <div
+            v-if="requiresCheck || selectedChecks.length"
+            class="sop-capability-checks"
+            aria-label="执行环境能力检查"
+          >
+            <h4>执行环境能力检查</h4>
+            <p class="sop-muted">
+              以下为绑定的 Harness 环境回报，包含实际环境标识、检查时间与原因。
+            </p>
+            <p v-if="!selectedChecks.length" class="sop-hint">
+              尚未收到当前节点的能力检查，请在 Harness 中检查后继续。
+            </p>
+            <article
+              v-for="(check, index) in selectedChecks"
+              :key="`${check.checkedAt}-${index}`"
+              class="sop-capability-check"
+            >
+              <div class="sop-tags">
+                <strong>{{
+                  check.results.every((item) => item.status === "available")
+                    ? "该环境上报可用"
+                    : "等待外部条件"
+                }}</strong
+                ><el-tag
+                  effect="plain"
+                  :type="
+                    check.results.every((item) => item.status === 'available')
+                      ? 'success'
+                      : 'warning'
+                  "
+                  >轮次 {{ check.generation }}</el-tag
+                >
+              </div>
+              <p>
+                {{ check.environmentId }} ·
+                {{ check.bindingId ? `绑定 #${check.bindingId}` : "执行授权" }}
+              </p>
+              <p class="sop-muted">
+                {{ formatSopDate(check.checkedAt)
+                }}<span v-if="check.authorizationId">
+                  · 授权 {{ check.authorizationId }}</span
+                >
+              </p>
+              <ul>
+                <li
+                  v-for="item in check.results"
+                  :key="`${item.kind}:${item.id}`"
+                >
+                  <strong
+                    >{{ item.kind === "skill" ? "Skill" : "MCP" }} ·
+                    {{ item.id }} ·
+                    {{
+                      item.status === "available" ? "可用" : "不可用"
+                    }}</strong
+                  >
+                  <p>{{ item.reason }}</p>
+                  <small class="sop-muted"
+                    >摘要：{{ item.digest.slice(0, 12) }}</small
+                  >
+                </li>
+              </ul>
+            </article>
+          </div>
         </section>
         <section class="sop-panel sop-artifact">
           <div class="sop-section-heading">
@@ -289,7 +388,7 @@ async function copyHarnessInstructions() {
           <p>
             Harness
             负责启动、执行、确认、跳过、退回、暂停和恢复。此页面只展示节点要求、固定
-            Skill、产物及操作记录。
+            Skill、MCP 要求、环境检查、产物及操作记录。
           </p>
           <div class="sop-actions">
             <el-button

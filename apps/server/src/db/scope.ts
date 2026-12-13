@@ -55,6 +55,8 @@ export const SCOPED_TABLES: ReadonlySet<string> = new Set([
   "sop_workflows",
   "sop_workflow_versions",
   "sop_library_templates",
+  "sop_capabilities",
+  "sop_workflow_capability_snapshots",
   "sop_runs",
   "sop_submissions",
   "sop_execution_grants",

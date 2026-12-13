@@ -374,10 +374,22 @@ html.dark .sop-studio {
     justify-content: space-between;
   }
   .sop-studio-heading-actions {
+    width: 100%;
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px;
     margin-left: auto;
   }
   .sop-studio-heading-actions .el-button {
     min-height: 34px;
+    padding-inline: 10px;
+  }
+  .sop-studio-heading-actions .sop-studio-new-options {
+    padding-inline: 4px;
+  }
+  .sop-studio-button-icon {
+    display: none;
   }
   .sop-studio-tabs > .el-tabs__header {
     padding-inline: 10px;

@@ -136,7 +136,7 @@ describe("private SOP template library HTTP", () => {
     const base = `/api/sop/library-templates/${template.id}`;
     expect(
       (await request("POST", `${base}/apply`, { expectedVersion: 1 })).json(),
-    ).toEqual({ config: config(), missingSkills: [] });
+    ).toEqual({ config: config(), missingSkills: [], missingMcps: [] });
     const firstResponse = await request("POST", `${base}/create-workflow`, {
       expectedVersion: 1,
     });
@@ -209,7 +209,7 @@ describe("private SOP template library HTTP", () => {
     for (let index = 0; index < 2; index++)
       expect(
         (await request("POST", `${base}/apply`, { expectedVersion: 1 })).json(),
-      ).toEqual({ config: portable, missingSkills: [] });
+      ).toEqual({ config: portable, missingSkills: [], missingMcps: [] });
     expect(
       (await request("POST", `${base}/create-workflow`, { expectedVersion: 1 }))
         .statusCode,
@@ -258,6 +258,7 @@ describe("private SOP template library HTTP", () => {
     expect(preview.json()).toEqual({
       config: value,
       missingSkills: [{ nodeIndex: 0, missingSkillIds: ["unavailable-skill"] }],
+      missingMcps: [],
     });
     expect((await request("GET", "/api/sop/workflows")).json()).toEqual({
       workflows: [],
@@ -301,7 +302,7 @@ describe("private SOP template library HTTP", () => {
 
   it("rejects unsupported envelopes, node imports and oversized bodies without creating resources", async () => {
     for (const value of [
-      { ...config(), formatVersion: 2 },
+      { ...config(), formatVersion: 999 },
       { ...config(), harnessToken: "credential" },
       { ...config(), kind: "node", content: config().content.nodes[0] },
     ]) {

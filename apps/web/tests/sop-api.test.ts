@@ -5,6 +5,47 @@ import { sopApi } from "../src/api/sop";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("SOP API", () => {
+  it("uses private capability endpoints with preview digests and optimistic revisions", async () => {
+    const fetch = vi.fn(async () => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    await sopApi.listCapabilities();
+    await sopApi.getCapability("my:skill");
+    await sopApi.previewSkill({ directory: "C:\\skills\\review" });
+    const payload = {
+      id: "my:skill",
+      kind: "skill" as const,
+      name: "评审",
+      description: "",
+      version: "1",
+      directory: "C:\\skills\\review",
+      expectedDigest: "a".repeat(64),
+    };
+    await sopApi.createCapability(payload);
+    await sopApi.updateCapability("my:skill", {
+      expectedRevision: 2,
+      enabled: false,
+    });
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+      "/api/sop/capabilities",
+      "/api/sop/capabilities/my%3Askill",
+      "/api/sop/capabilities/skill-preview",
+      "/api/sop/capabilities",
+      "/api/sop/capabilities/my%3Askill",
+    ]);
+    const options = fetch.mock.calls.map(([, init]) => init as RequestInit);
+    expect(options.map((item) => item.method ?? "GET")).toEqual([
+      "GET",
+      "GET",
+      "POST",
+      "POST",
+      "PATCH",
+    ]);
+    expect(JSON.parse(String(options[3].body))).toEqual(payload);
+    expect(JSON.parse(String(options[4].body))).toEqual({
+      expectedRevision: 2,
+      enabled: false,
+    });
+  });
   it("addresses private library templates and portable config endpoints with source versions", async () => {
     const fetch = vi.fn(async () => new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", fetch);

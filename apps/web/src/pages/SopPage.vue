@@ -34,6 +34,7 @@ import SopVersionHistory from "../features/sop/SopVersionHistory.vue";
 import SopFeedbackPanel from "../features/sop/SopFeedbackPanel.vue";
 import SopWorkflowList from "../features/sop/SopWorkflowList.vue";
 import SopTemplateLibrary from "../features/sop/SopTemplateLibrary.vue";
+import SopCapabilityCenter from "../features/sop/SopCapabilityCenter.vue";
 import { formatSopDate, runStatusLabels } from "../features/sop/model";
 import "../features/sop/sop.css";
 import "../features/sop/sop-studio.css";
@@ -48,6 +49,7 @@ const runError = ref("");
 const selectedRun = ref<SopRun | null>(null);
 const definitionEditor = ref<InstanceType<typeof SopDefinitionEditor>>();
 const templateLibrary = ref<InstanceType<typeof SopTemplateLibrary>>();
+const capabilityCenter = ref<InstanceType<typeof SopCapabilityCenter>>();
 const lifecyclePending = ref(false);
 const configurationDirty = ref(false);
 const activeTab = ref(route.query.run ? "runs" : "configuration");
@@ -63,9 +65,22 @@ const workflowBusy = ref(false);
 const workflowError = ref("");
 let workflowRequest = 0;
 let overviewRequest = 0;
+let capabilityRequest = 0;
 let runRequest = 0;
 let disposed = false;
 let workflowContext = 0;
+async function refreshCapabilities() {
+  const request = ++capabilityRequest;
+  try {
+    const value = await sopApi.overview();
+    if (disposed || request !== capabilityRequest || !overview.value) return;
+    overview.value.skills = value.skills;
+    overview.value.mcps = value.mcps ?? [];
+  } catch (cause) {
+    if (!disposed && request === capabilityRequest)
+      error.value = `能力目录刷新失败：${errorMessage(cause)}`;
+  }
+}
 watch(
   selectedId,
   () => {
@@ -202,10 +217,15 @@ const currentName = (run: SopRunSummary) => {
 
 async function loadOverview() {
   const request = ++overviewRequest;
+  const directoryRequest = ++capabilityRequest;
   error.value = "";
   try {
     const value = await sopApi.overview();
     if (disposed || request !== overviewRequest) return;
+    if (directoryRequest !== capabilityRequest && overview.value) {
+      value.skills = overview.value.skills;
+      value.mcps = overview.value.mcps;
+    }
     const currentWorkflows = new Map(
       (overview.value?.workflows ?? []).map((workflow) => [
         workflow.id,
@@ -632,6 +652,9 @@ onMounted(async () => {
           @click="templateLibrary?.openLibrary('workflow')"
           >模板库</el-button
         >
+        <el-button :disabled="!overview" @click="capabilityCenter?.openCenter()"
+          >能力中心</el-button
+        >
         <el-button
           class="sop-studio-refresh"
           :loading="loading"
@@ -653,10 +676,15 @@ onMounted(async () => {
         </el-button>
       </div>
     </header>
+    <SopCapabilityCenter
+      ref="capabilityCenter"
+      @changed="refreshCapabilities"
+    />
     <SopTemplateLibrary
       v-if="overview"
       ref="templateLibrary"
       :skills="overview.skills"
+      :mcps="overview.mcps"
       :busy="workflowBusy || lifecyclePending"
       @use="useLibraryTemplate"
       @import="importWorkflowConfig"
@@ -742,6 +770,7 @@ onMounted(async () => {
           :workflow-id="selectedWorkflow.id"
           :template="selectedWorkflow.template"
           :skills="overview.skills"
+          :mcps="overview.mcps"
           :lifecycle-busy="workflowBusy"
           @saved="acceptTemplate"
           @dirty="configurationDirty = $event"

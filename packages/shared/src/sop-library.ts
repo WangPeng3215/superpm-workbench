@@ -17,10 +17,14 @@ export const sopPortableWorkflowSchema = z
   })
   .strict();
 export type SopPortableWorkflow = z.infer<typeof sopPortableWorkflowSchema>;
+const legacyPortableNodeSchema = sopPortableNodeSchema.omit({ mcpIds: true });
+const legacyPortableWorkflowSchema = sopPortableWorkflowSchema
+  .extend({ nodes: z.array(legacyPortableNodeSchema) })
+  .strict();
 const nodeConfigSchema = z
   .object({
     format: z.literal("superpm.sop-config"),
-    formatVersion: z.literal(1),
+    formatVersion: z.literal(2),
     kind: z.literal("node"),
     content: sopPortableNodeSchema,
   })
@@ -28,13 +32,28 @@ const nodeConfigSchema = z
 const workflowConfigSchema = z
   .object({
     format: z.literal("superpm.sop-config"),
-    formatVersion: z.literal(1),
+    formatVersion: z.literal(2),
     kind: z.literal("workflow"),
     content: sopPortableWorkflowSchema,
   })
   .strict();
 export const sopConfigFileSchema = z
-  .discriminatedUnion("kind", [nodeConfigSchema, workflowConfigSchema])
+  .union([
+    nodeConfigSchema,
+    workflowConfigSchema,
+    nodeConfigSchema
+      .extend({
+        formatVersion: z.literal(1),
+        content: legacyPortableNodeSchema,
+      })
+      .strict(),
+    workflowConfigSchema
+      .extend({
+        formatVersion: z.literal(1),
+        content: legacyPortableWorkflowSchema,
+      })
+      .strict(),
+  ])
   .superRefine((value, context) => {
     if (
       new TextEncoder().encode(JSON.stringify(value)).length >
@@ -93,6 +112,7 @@ export interface SopLibraryTemplate extends SopLibraryTemplateSummary {
 export interface SopConfigPreview {
   config: SopConfigFile;
   missingSkills: { nodeIndex: number; missingSkillIds: string[] }[];
+  missingMcps?: { nodeIndex: number; missingMcpIds: string[] }[];
 }
 
 /** Construct exports from known editable fields; never serialize a container object. */
@@ -107,12 +127,13 @@ export function toSopNodeConfig(node: SopNode): SopNodeConfigFile {
     completion: node.completion,
     questions: node.questions,
     skillIds: node.skillIds,
+    ...(node.mcpIds === undefined ? {} : { mcpIds: node.mcpIds }),
     executionMode: node.executionMode,
     skippable: node.skippable,
   });
   return sopConfigFileSchema.parse({
     format: "superpm.sop-config",
-    formatVersion: 1,
+    formatVersion: 2,
     kind: "node",
     content,
   }) as SopNodeConfigFile;
@@ -122,7 +143,7 @@ export function toSopWorkflowConfig(
 ): SopWorkflowConfigFile {
   const config = sopConfigFileSchema.parse({
     format: "superpm.sop-config",
-    formatVersion: 1,
+    formatVersion: 2,
     kind: "workflow",
     content: {
       name: definition.name,
@@ -152,5 +173,19 @@ export function getSopMissingSkills(
   return nodes.flatMap((node, nodeIndex) => {
     const missingSkillIds = node.skillIds.filter((id) => !catalog.has(id));
     return missingSkillIds.length ? [{ nodeIndex, missingSkillIds }] : [];
+  });
+}
+export function getSopMissingMcps(
+  config: SopConfigFile,
+  availableIds: readonly string[],
+): NonNullable<SopConfigPreview["missingMcps"]> {
+  const catalog = new Set(availableIds);
+  const nodes =
+    config.kind === "node" ? [config.content] : config.content.nodes;
+  return nodes.flatMap((node, nodeIndex) => {
+    const missingMcpIds = ((node as SopPortableNode).mcpIds ?? []).filter(
+      (id) => !catalog.has(id),
+    );
+    return missingMcpIds.length ? [{ nodeIndex, missingMcpIds }] : [];
   });
 }

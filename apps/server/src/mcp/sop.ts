@@ -19,6 +19,9 @@ import {
   sopHarnessStartSchema,
   sopHarnessSubmitSchema,
   sopHarnessResumeSchema,
+  sopCapabilityReportSchema,
+  sopHarnessCapabilityReportSchema,
+  sopCapabilityCheckResultSchema,
 } from "@superpm/shared";
 import { DomainError } from "../services/domain-error.js";
 
@@ -30,6 +33,8 @@ export interface SopExecutor {
   skipExecution(token: string, input: unknown): unknown;
   returnExecution(token: string, input: unknown): unknown;
   lifecycleExecution(token: string, input: unknown): unknown;
+  reportCapabilitiesExecution?(token: string, input: unknown): unknown;
+  reportCapabilitiesForHarness?(token: string, input: unknown): unknown;
   startHarnessExecution?(token: string, input: unknown): unknown;
   resumeHarnessExecution?(token: string, input: unknown): unknown;
   getExecutionForHarness?(token: string, runId: number): unknown;
@@ -145,6 +150,27 @@ const harnessLifecycleSchema = sopHarnessLifecycleSchema
     }),
   })
   .strict(safeValidationMessage);
+const safeCapabilityResultSchema = sopCapabilityCheckResultSchema
+  .extend({
+    kind: z.enum(sopCapabilityCheckResultSchema.shape.kind.options, {
+      errorMap: safeEnumError,
+    }),
+    status: z.enum(sopCapabilityCheckResultSchema.shape.status.options, {
+      errorMap: safeEnumError,
+    }),
+  })
+  .strict(safeValidationMessage);
+const capabilitySchema = sopCapabilityReportSchema
+  .extend({
+    executionToken: tokenSchema,
+    results: z.array(safeCapabilityResultSchema).max(500),
+  })
+  .strict(safeValidationMessage);
+const harnessCapabilitySchema = sopHarnessCapabilityReportSchema
+  .extend({
+    results: z.array(safeCapabilityResultSchema).max(500),
+  })
+  .strict(safeValidationMessage);
 
 export function registerSopTools(
   server: McpServer,
@@ -161,9 +187,12 @@ export function registerSopTools(
       );
     return input;
   };
-  const result = (action: () => unknown): CallToolResult => {
+  const result = (
+    action: () => unknown,
+    credential = harnessToken,
+  ): CallToolResult => {
     try {
-      const data = scrub(action(), harnessToken) as Record<string, unknown>;
+      const data = scrub(action(), credential) as Record<string, unknown>;
       return {
         content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
         structuredContent: data,
@@ -180,7 +209,7 @@ export function registerSopTools(
                   : "INTERNAL_ERROR",
               message: "SOP 操作失败，请检查参数或重新获取执行包",
             },
-        harnessToken,
+        credential,
       ) as Record<string, unknown>;
       return {
         isError: true,
@@ -331,6 +360,12 @@ export function registerSopTools(
       );
     };
     harnessControl(
+      "superpm_sop_check_capabilities",
+      "读取冻结 Skill 正文后检查本地目录、依赖和资源，确认 MCP 指定工具存在；逐项上报当前节点全部冻结能力的精确摘要、可用状态、具体原因和 environmentId。不可用时直接记录等待，不需要伪造 Skill 回执；报告来自当前隐藏绑定环境，superPM 不独立验证第三方连接。",
+      harnessCapabilitySchema,
+      (token, input) => executor.reportCapabilitiesForHarness!(token, input),
+    );
+    harnessControl(
       "sop.execution.submit",
       "提交当前动态节点的文本产物和冻结 Skill 回执；零 Skill 用 []。human 节点必须收到用户实际结果并提供 resultSource。waiting_input/waiting_external 不表示完成，review 提交后仍需按 executionMode 确认。",
       harnessSubmitSchema,
@@ -421,28 +456,39 @@ export function registerSopTools(
         },
       },
       async (input) =>
-        result(() => {
-          const parsed = inputSchema.parse(input) as Record<string, unknown>;
-          const { executionToken, ...actionInput } = parsed;
-          if (JSON.stringify(actionInput).includes(executionToken as string))
-            throw new DomainError(
-              "EXECUTION_CREDENTIAL_DISCLOSURE",
-              "提交内容不得包含执行凭据，请移除后重试",
-              400,
-            );
-          const saved = call({ executionToken, ...actionInput }) as Record<
-            string,
-            unknown
-          >;
-          return {
-            id: saved.id,
-            version: saved.version,
-            currentNodeId: saved.currentNodeId,
-            status: saved.status,
-          };
-        }),
+        result(
+          () => {
+            const parsed = inputSchema.parse(input) as Record<string, unknown>;
+            const { executionToken, ...actionInput } = parsed;
+            if (JSON.stringify(actionInput).includes(executionToken as string))
+              throw new DomainError(
+                "EXECUTION_CREDENTIAL_DISCLOSURE",
+                "提交内容不得包含执行凭据，请移除后重试",
+                400,
+              );
+            const saved = call({ executionToken, ...actionInput }) as Record<
+              string,
+              unknown
+            >;
+            return {
+              id: saved.id,
+              version: saved.version,
+              currentNodeId: saved.currentNodeId,
+              status: saved.status,
+            };
+          },
+          (input as Record<string, unknown>).executionToken as string,
+        ),
     );
   };
+  registerControl(
+    "superpm_sop_check_capabilities",
+    "检查 SOP 当前节点能力",
+    "使用执行凭据回报当前节点全部冻结外部能力的真实可用性、摘要、原因和 environmentId；不可用直接等待，不伪造 Skill 已读回执。review 必须使用本授权、本节点轮次及相同环境的最新通过报告。",
+    capabilitySchema,
+    ({ executionToken, ...input }) =>
+      executor.reportCapabilitiesExecution!(executionToken as string, input),
+  );
   registerControl(
     "sop.execution.input",
     "补充 SOP 当前节点输入",

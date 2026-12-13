@@ -4,18 +4,24 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import {
   SOP_CONFIG_MAX_BYTES,
   getSopMissingSkills,
+  getSopMissingMcps,
   sopConfigFileSchema,
   type SopConfigFile,
   type SopConfigPreview,
   type SopLibraryTemplate,
   type SopLibraryTemplateSummary,
   type SopSkillSummary,
+  type SopMcp,
 } from "@superpm/shared";
 import { sopApi } from "../../api/sop";
 import { errorMessage } from "../../api/client";
 import "./sop-library.css";
 
-const props = defineProps<{ skills: SopSkillSummary[]; busy?: boolean }>();
+const props = defineProps<{
+  skills: SopSkillSummary[];
+  mcps?: SopMcp[];
+  busy?: boolean;
+}>();
 const emit = defineEmits<{
   use: [value: SopLibraryTemplate];
   import: [value: SopConfigFile];
@@ -68,9 +74,23 @@ const detailMissing = computed(() =>
       )
     : [],
 );
+const detailMissingMcps = computed(() =>
+  detail.value
+    ? getSopMissingMcps(
+        detail.value.config,
+        (props.mcps ?? []).map((mcp) => mcp.id),
+      )
+    : [],
+);
 const current = (value: number) => !disposed && value === epoch;
 const contentNodes = (config: SopConfigFile) =>
-  config.kind === "node" ? [config.content] : config.content.nodes;
+  (config.kind === "node" ? [config.content] : config.content.nodes).map(
+    (node) => ({
+      ...node,
+      mcpIds:
+        "mcpIds" in node ? ((node.mcpIds as string[] | undefined) ?? []) : [],
+    }),
+  );
 
 function reset() {
   ++epoch;
@@ -533,6 +553,8 @@ defineExpose({
                   <dd>{{ item.completion }} / {{ item.questions }}</dd>
                   <dt>Skill</dt>
                   <dd>{{ item.skillIds.join("、") || "无" }}</dd>
+                  <dt>MCP</dt>
+                  <dd>{{ (item.mcpIds ?? []).join("、") || "无" }}</dd>
                 </dl>
               </details>
             </li>
@@ -546,6 +568,18 @@ defineExpose({
             <p v-for="item in detailMissing" :key="item.nodeIndex">
               第 {{ item.nodeIndex + 1 }} 个节点：{{
                 item.missingSkillIds.join("、")
+              }}
+            </p>
+          </div>
+          <div
+            v-if="detailMissingMcps.length"
+            class="sop-missing-skills"
+            role="status"
+          >
+            <p>缺失或已停用 MCP 会保留在草稿中，发布前请移除或替换。</p>
+            <p v-for="item in detailMissingMcps" :key="item.nodeIndex">
+              第 {{ item.nodeIndex + 1 }} 个节点：{{
+                item.missingMcpIds.join("、")
               }}
             </p>
           </div>
@@ -689,6 +723,18 @@ defineExpose({
         <p v-for="item in importPreview.missingSkills" :key="item.nodeIndex">
           第 {{ item.nodeIndex + 1 }} 个节点：{{
             item.missingSkillIds.join("、")
+          }}
+        </p>
+      </div>
+      <div
+        v-if="importPreview.missingMcps?.length"
+        class="sop-missing-skills"
+        role="status"
+      >
+        <p>缺失或已停用 MCP 将保留，发布前请在节点配置中移除或替换。</p>
+        <p v-for="item in importPreview.missingMcps" :key="item.nodeIndex">
+          第 {{ item.nodeIndex + 1 }} 个节点：{{
+            item.missingMcpIds.join("、")
           }}
         </p>
       </div>

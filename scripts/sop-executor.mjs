@@ -9,7 +9,16 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const command = args.shift();
-const controlCommands = new Set(["input", "confirm", "skip", "return", "lifecycle", "start", "resume"]);
+const controlCommands = new Set([
+  "input",
+  "confirm",
+  "skip",
+  "return",
+  "lifecycle",
+  "start",
+  "resume",
+  "check-capabilities",
+]);
 function option(name) {
   const index = args.indexOf(name);
   if (index === -1) return undefined;
@@ -88,7 +97,10 @@ try {
     ? submission
     : { ...submission, executionToken };
   const result = await client.callTool({
-    name: `sop.execution.${command}`,
+    name:
+      command === "check-capabilities"
+        ? "superpm_sop_check_capabilities"
+        : `sop.execution.${command}`,
     arguments: toolArguments,
   });
   if (result.isError) {
@@ -113,7 +125,7 @@ try {
       ? "先执行 npm run build -w @superpm/server"
       : code === "SOP_HOME_UNAVAILABLE"
         ? "指定的数据根不存在或为空；请选择已经运行 superPM 并签发本次 SOP 凭据的数据根。"
-        : "使用 start、resume、get、submit、input、confirm、skip、return 或 lifecycle；Harness 绑定或旧执行凭据从标准输入传入，Harness 请求与写操作参数通过 --file <request.json> 提供。";
+        : "使用 start、resume、get、submit、check-capabilities、input、confirm、skip、return 或 lifecycle；Harness 绑定或旧执行凭据从标准输入传入，Harness 请求与写操作参数通过 --file <request.json> 提供。";
   process.stderr.write(JSON.stringify({ error: { code, message } }) + "\n");
   process.exitCode = 1;
 } finally {

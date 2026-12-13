@@ -1,0 +1,152 @@
+.sop-capability-drawer .el-drawer__header {
+  margin-bottom: 0;
+}
+.sop-capability-intro p {
+  margin: 0 0 8px;
+}
+.sop-capability-toolbar,
+.sop-capability-filters,
+.sop-capability-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0;
+}
+.sop-capability-toolbar .el-input {
+  flex: 1 1 220px;
+}
+.sop-capability-toolbar .el-button + .el-button,
+.sop-capability-actions .el-button + .el-button {
+  margin-left: 0;
+}
+.sop-capability-filters button {
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--border-base);
+  border-radius: 8px;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  cursor: pointer;
+}
+.sop-capability-filters button[aria-pressed="true"] {
+  color: var(--brand);
+  background: var(--bg-brand-soft);
+  border-color: var(--brand);
+}
+.sop-capability-layout {
+  display: grid;
+  grid-template-columns: minmax(190px, 0.7fr) minmax(0, 1.3fr);
+  gap: 24px;
+}
+.sop-capability-layout > *,
+.sop-capability-detail,
+.sop-capability-fields > * {
+  min-width: 0;
+}
+.sop-capability-list {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.sop-capability-list button {
+  display: grid;
+  width: 100%;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--border-base);
+  border-radius: 9px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.sop-capability-list button.selected {
+  border-color: var(--brand);
+  background: var(--bg-brand-soft);
+}
+.sop-capability-list span,
+.sop-capability-list small {
+  color: var(--text-secondary);
+}
+.sop-capability-filters button:focus-visible,
+.sop-capability-list button:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 3px;
+}
+.sop-capability-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(100px, 0.4fr);
+  gap: 12px;
+}
+.sop-capability-detail h3 {
+  margin: 0;
+}
+.sop-capability-detail .el-form-item {
+  margin-bottom: 14px;
+}
+.sop-capability-detail .el-form-item__content {
+  min-width: 0;
+}
+.sop-capability-preview {
+  padding: 12px;
+  border: 1px solid var(--border-base);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  overflow-wrap: anywhere;
+}
+.sop-capability-preview pre {
+  max-height: 300px;
+  margin: 10px 0 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.sop-capability-digest {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.sop-capability-checks {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+}
+.sop-capability-check {
+  padding: 12px;
+  border: 1px solid var(--border-base);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.sop-capability-check p {
+  margin: 6px 0;
+}
+.sop-capability-check ul {
+  margin-bottom: 0;
+  padding-left: 20px;
+}
+@media (max-width: 640px) {
+  .sop-capability-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sop-capability-list {
+    max-height: min(28vh, 220px);
+    overflow-y: auto;
+  }
+  .sop-capability-detail {
+    border-top: 1px solid var(--border-base);
+    padding-top: 16px;
+  }
+  .sop-capability-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .sop-capability-toolbar .el-input {
+    flex-basis: 100%;
+  }
+}

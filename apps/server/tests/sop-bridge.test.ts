@@ -388,4 +388,107 @@ describe("SOP local execution bridge", () => {
       db.close();
     }
   });
+
+  it("checks frozen capabilities through both stdin credential modes without a skill receipt", () => {
+    const home = join(directory, "capability-home");
+    mkdirSync(join(home, "data"), { recursive: true });
+    mkdirSync(join(home, "workspace"));
+    const db = new Database(join(home, "data", "superpm.sqlite"));
+    try {
+      migrate(db);
+      new AuthService(db).ensureSeed();
+      const service = new SopService(db);
+      const own = <T>(fn: () => T) =>
+        runAsUser({ userId: 1, isAdmin: true }, fn);
+      const capability = own(() =>
+        service.capabilities.create({
+          kind: "mcp",
+          id: "bridge-mcp",
+          name: "Bridge MCP",
+          version: "1",
+          serverKey: "bridge-research",
+          toolNames: ["research.query"],
+        }),
+      );
+      const template = own(() => service.overview().template);
+      const saved = own(() =>
+        service.saveDefinition({
+          expectedVersion: template.version,
+          definition: {
+            ...template.draft,
+            nodes: template.draft.nodes.map((node, index) => ({
+              ...node,
+              mcpIds: index === 0 ? [capability.id] : [],
+            })),
+          },
+        }),
+      );
+      own(() => service.publish({ expectedVersion: saved.version }));
+      const binding = own(() =>
+        service.createHarnessBinding({ name: "Bridge capabilities" }),
+      );
+      const started = service.startHarnessExecution(binding.harnessToken, {
+        title: "Capability bridge",
+        brief: "Frozen requirements",
+        idempotencyKey: "bridge-capability-start",
+      });
+      const execution = service.getExecutionForHarness(
+        binding.harnessToken,
+        started.runId,
+      );
+      const report = {
+        runId: started.runId,
+        expectedVersion: execution.run.version,
+        nodeId: execution.node!.id,
+        environmentId: "bridge-env",
+        results: execution.capabilityRequirements!.map((item) => ({
+          ...item,
+          status: "unavailable",
+          reason: "Required tool is not configured",
+        })),
+      };
+      const unavailable = bridge(home, join(directory, "unused-legacy"), {
+        command: "check-capabilities",
+        token: binding.harnessToken,
+        submission: report,
+      });
+      expect(unavailable.status, unavailable.stderr + unavailable.stdout).toBe(
+        0,
+      );
+      const waiting = own(() => service.getRun(started.runId));
+      expect(waiting.steps[0]).toMatchObject({
+        status: "waiting_external",
+        revision: 0,
+        submissions: [],
+      });
+      const grant = own(() => service.grant(started.runId));
+      const { runId: _runId, ...legacyReport } = report;
+      const available = bridge(home, join(directory, "unused-legacy"), {
+        command: "check-capabilities",
+        token: grant.executionToken,
+        submission: {
+          ...legacyReport,
+          expectedVersion: waiting.version,
+          results: report.results.map((item) => ({
+            ...item,
+            status: "available",
+            reason: "Tool is now configured",
+          })),
+        },
+      });
+      expect(available.status, available.stderr + available.stdout).toBe(0);
+      const checked = own(() => service.getRun(started.runId));
+      expect(checked.capabilityChecks).toHaveLength(2);
+      expect(checked.steps[0].status).toBe("working");
+      for (const secret of [binding.harnessToken, grant.executionToken])
+        expect(
+          unavailable.stdout +
+            unavailable.stderr +
+            available.stdout +
+            available.stderr,
+        ).not.toContain(secret);
+    } finally {
+      db.close();
+    }
+  });
 });

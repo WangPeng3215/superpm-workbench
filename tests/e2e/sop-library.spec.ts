@@ -212,7 +212,7 @@ test("模板保留未保存快照并生成独立节点、流程和可迁移下�
   ]);
   expect(exported).toMatchObject({
     format: "superpm.sop-config",
-    formatVersion: 1,
+    formatVersion: 2,
     kind: "workflow",
   });
   expect(exported.kind).toBe("workflow");

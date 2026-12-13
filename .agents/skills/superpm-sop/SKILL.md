@@ -23,6 +23,14 @@ Harness 绑定密钥是本机 MCP 进程的身份凭据，不是对话内容或 
 
 本地交付 Skill 必须按 `local-manifest.json` 做执行前检查：定位明确的本机目录，检查 Python 与列出的脚本/数据文件并核对 SHA-256。缺失、摘要不同或工具不可用时列明实际差异并提交 `waiting_external`，不能下载、安装或静默改用同名新版本，也不能声称完成原型。
 
+## 登记能力与执行环境检查
+
+能力中心登记的本地 Skill 使用 `delivery: managed` 交付入口正文快照，`origin: local_directory` 标记来源；它和上述带清单的 `delivery: local` 是不同交付方式。登记只冻结 SKILL.md，不代表相对资源、脚本、依赖或原目录在当前 Harness 主机可用。按包中的 sourceDirectory 和正文要求实际检查本机依赖；不能只因收到正文或登记存在就回报可用，也不能擅自安装、更新或调用未授权脚本。新发布固定 Skill/MCP 快照，后续目录修改不会替换本次执行内容。
+
+执行包含 `capabilityRequirements` 时，先检查当前节点全部要求：本地 Skill 的正文和依赖可用；MCP 的 serverKey 对应当前 Harness 已连接的服务，全部 toolNames 实际存在并可使用。使用 `superpm_sop_check_capabilities` 回报 runId、nodeId、最新 expectedVersion、environmentId 和完整 results。environmentId 是本机环境的稳定标签，不含账号凭据；results 每项为 kind、id、包内 digest、status（available/unavailable）和实际检查 reason。不得自行指定 userId、bindingId 或 authorizationId。检查回报只说明当前绑定环境最近的实际观察，不等于第三方调用或业务工作已成功。
+
+依赖不可用时直接用检查工具记录 unavailable 和原因，节点等待外部条件；无需伪造尚未读过的 Skill 回执。处理后重新读取执行包，再完整检查和回报。全部可用后，提交 review 时传入相同 environmentId 和最新 expectedVersion，Skill 已读回执仍按原合同提供。每次新节点、退回重做或恢复获得新执行授权后重新检查；旧绑定、旧环境、旧轮次的通过记录不能沿用。工具不可用时说明当前 MCP 尚未更新，停止该节点执行。
+
 ## 执行与提交
 
 复用已有材料，不重复询问已回答的问题。每轮最多三个对当前判断有决定影响的问题；允许带标签的假设进入草案。把来源可追溯的事实、推断、假设与未知项分开，示例/模板不能作为本项目证据。实际访谈、实验、开发、测试、上线和指标数据没有发生时，如实等待用户或外部材料，不能把方案写成已执行。
@@ -42,3 +50,5 @@ Harness 绑定密钥是本机 MCP 进程的身份凭据，不是对话内容或 
 ## 本机桥接
 
 当前桥接是否已支持 Harness-first，以桥接帮助及实际 MCP 工具为准。若未提供 start/resume 与 runId 操作，停止并说明尚不可用；不得回退到旧的逐次执行令牌流程或网页确认。桥接可用后，遵循其本地使用说明，通过标准输入安全提供本机绑定授权；业务 JSON 只含工具要求的普通字段，不包含密钥。以结构化响应确认结果；MCP 与桥接均不可用时保留当前产物供用户恢复，并明确说明未提交。
+
+能力检查的桥接命令是 `check-capabilities --file <request.json>`，映射到 `superpm_sop_check_capabilities`。凭据继续从安全标准输入提供，不进入请求文件。

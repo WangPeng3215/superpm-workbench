@@ -12,4 +12,12 @@ P1-A 工具契约：`sop.execution.start` 使用真实 `title`、`brief`、`idem
 
 第三方原文、模板、示例、提交版本和上游文件 SHA-256 保存在各条目的 resources。superPM 适配有自己的名称、版本及依赖边界；它不是上游完整原生工作坊的等价实现。模板示例不能作为真实业务证据。
 
+## 私有登记目录与环境回报
+
+schema 41 增加账号私有 `sop_capabilities`、不可变发布能力快照 `sop_workflow_capability_snapshots` 和模板格式版本列。管理 API 在 `/api/sop/capabilities`，内置目录仍只读。服务只读取用户明确指定目录中的 SKILL.md（512 KiB、普通文件、有效 UTF-8），保存前复核预览 digest；不递归读资源或执行脚本。登记 Skill 以 managed 正文交付，并单独标记 local_directory 来源，不能套用内置 local-manifest 协议。MCP 仅登记无密钥 serverKey/工具要求。
+
+新发布在事务内固定 Skill 和 MCP 内容；历史发布无快照时保留原内置解析路径，已存运行不回读目录。停用与更新不会改写发布/运行。JSON 默认 v2、继续读取 v1，仅导出 Skill/MCP 引用，不导出本机路径、能力正文或连接资料。
+
+`superpm_sop_check_capabilities` 是受现有写开关和授权约束的检查回报工具；桥接命令 `check-capabilities`。服务从隐藏令牌派生账号/绑定/运行，不信任请求指定身份。回报必须匹配当前节点固定能力摘要，并记录环境、原因、时间和执行轮次。缺失直接进入等待；review 提交要求相同授权/环境/轮次的通过回报。该机制约束回报的一致性，不证明模型逐字遵守或第三方服务实际调用成功。
+
 Dean Peters Product-Manager-Skills 固定提交的许可证为 CC BY-NC-SA 4.0，完整许可证和归属随条目保留；适配文字沿用相同条款。本批包只用于内部非商业试用，不进入付费发行或对外发布流程。Matt Pocock grilling 使用 MIT，保留版权与许可证。本机 ui-ux-pro-max 是现有安装的固定快照：仅传递本地清单和原始说明，不打包或安装整套资源，也不保证在其他机器存在。后续付费分发前需单独解决第三方授权与替换方案。
