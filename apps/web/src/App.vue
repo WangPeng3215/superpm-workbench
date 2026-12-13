@@ -22,6 +22,7 @@ import AppTopbar from "./components/layout/AppTopbar.vue";
 import ProjectManagementIcon from "./components/icons/ProjectManagementIcon.vue";
 import GlobalToolbox from "./features/online-tools/GlobalToolbox.vue";
 import PendingCleanupActions from "./features/settings/PendingCleanupActions.vue";
+import "./features/sop/sop-shell.css";
 import {
   clearEditingSessions,
   flushEditingSessions,
@@ -174,7 +175,11 @@ async function submitChangePassword() {
 <template>
   <!-- 登录页等公开路由：脱离主布局 -->
   <RouterView v-if="bareLayout" />
-  <div v-else class="app-layout">
+  <div
+    v-else
+    class="app-layout"
+    :class="{ 'is-sop-workspace': route.path === '/sop' }"
+  >
     <AppSidebar :items="navigation" />
     <div class="main-layout">
       <AppTopbar

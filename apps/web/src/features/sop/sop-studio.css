@@ -1,10 +1,46 @@
 .sop-studio {
+  /* Reference-led product skin, using the existing Element Plus system. */
+  --sop-surface: #fffefd;
+  --sop-canvas: #fcfdff;
+  --sop-line: #dce6f8;
+  --sop-dot: #dce8fc;
+  --sop-connector: #94b7f5;
+  --sop-primary: #2463eb;
+  --sop-primary-soft: #edf3ff;
+  --sop-ink: #202c43;
+  --sop-muted: #5f6f89;
+  --sop-shadow: 0 3px 10px rgb(45 87 157 / 8%);
+  --sop-icon-ink: #fffefd;
+  --sop-radius-control: 9px;
+  --sop-radius-panel: 12px;
+  --el-color-primary: var(--sop-primary);
+  --el-color-primary-light-9: var(--sop-primary-soft);
+  --el-color-primary-light-7: var(--sop-line);
+  --el-border-radius-base: var(--sop-radius-control);
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
   max-width: none;
   padding-bottom: 0;
+  border: 1px solid var(--sop-line);
+  border-radius: var(--sop-radius-panel);
+  background: var(--sop-surface);
+  overflow: hidden;
+}
+html.dark .sop-studio {
+  --sop-surface: #192338;
+  --sop-canvas: #131d30;
+  --sop-line: #334564;
+  --sop-dot: #283b59;
+  --sop-connector: #648bc8;
+  --sop-primary: #8ab4ff;
+  --sop-primary-soft: #263958;
+  --sop-ink: #e2eafa;
+  --sop-muted: #a8b8d0;
+  --sop-icon-ink: #15233c;
+  --sop-shadow: 0 3px 12px rgb(4 12 28 / 22%);
 }
 .sop-studio-heading {
   display: flex;
@@ -12,8 +48,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: 48px;
-  padding-bottom: 12px;
+  min-height: 62px;
+  padding: 10px 16px;
+  color: var(--sop-ink);
+  background: var(--sop-surface);
 }
 .sop-studio-identity {
   display: flex;
@@ -27,40 +65,42 @@
   place-items: center;
   width: 32px;
   height: 32px;
-  color: var(--brand-strong);
-  background: var(--bg-brand-soft);
-  border: 1px solid var(--border-brand);
-  border-radius: var(--radius-md);
+  color: var(--sop-icon-ink);
+  background: var(--sop-primary);
+  border: 1px solid var(--sop-primary);
+  border-radius: var(--sop-radius-control);
+  box-shadow: 0 2px 5px rgb(36 99 235 / 12%);
 }
 .sop-studio-mark svg {
   width: 22px;
   height: 22px;
 }
-.sop-studio-heading h1 {
+.sop-studio .sop-studio-heading h1 {
   flex: none;
   margin: 0;
   font-size: 17px;
   font-weight: 650;
   letter-spacing: 0;
   white-space: nowrap;
+  color: var(--sop-ink);
 }
 .sop-studio-divider {
   width: 1px;
   height: 20px;
   margin-inline: 2px;
-  background: var(--border-strong);
+  background: var(--sop-line);
 }
 .sop-workflow-picker {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  max-width: 380px;
+  max-width: 240px;
   min-height: 34px;
   padding: 6px 9px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  color: var(--text-title);
+  color: var(--sop-ink);
   background: transparent;
   font: inherit;
   cursor: pointer;
@@ -69,8 +109,8 @@
     border-color var(--duration-fast);
 }
 .sop-workflow-picker:hover {
-  background: var(--bg-hover);
-  border-color: var(--border-base);
+  background: var(--sop-primary-soft);
+  border-color: var(--sop-line);
 }
 .sop-workflow-picker:focus-visible {
   outline: 2px solid var(--brand);
@@ -120,16 +160,29 @@
   min-width: 0;
 }
 .sop-studio-tabs > .el-tabs__header {
-  margin: 0 0 10px;
+  margin: 0;
+  padding: 0 16px;
   flex: none;
+  border-bottom: 1px solid var(--sop-line);
 }
 .sop-studio-tabs > .el-tabs__header .el-tabs__nav-wrap::after {
-  height: 1px;
-  background: var(--border-base);
+  display: none;
 }
 .sop-studio-tabs > .el-tabs__header .el-tabs__item {
-  height: 38px;
+  height: 44px;
   font-size: 13px;
+  color: var(--sop-ink);
+  padding-inline: 17px;
+  white-space: nowrap;
+}
+.sop-studio-tabs > .el-tabs__header .el-tabs__item.is-active {
+  color: var(--sop-primary);
+  font-weight: 600;
+}
+.sop-studio-tabs > .el-tabs__header .el-tabs__active-bar {
+  height: 3px;
+  background: var(--sop-primary);
+  border-radius: 3px 3px 0 0;
 }
 .sop-studio-tabs > .el-tabs__content {
   flex: 1;
@@ -147,14 +200,65 @@
 .sop-studio-tabs #pane-bindings,
 .sop-studio-tabs #pane-feedback,
 .sop-studio-tabs #pane-runs {
-  padding-bottom: 20px;
+  padding: 20px;
 }
 .sop-studio-tabs .sop-version-history {
   margin-top: 0;
 }
 .sop-studio > .sop-error {
   flex: none;
-  margin-bottom: 8px;
+  margin: 8px 16px;
+}
+.sop-studio
+  .el-button:where(
+    :not(.el-button--danger):not(.el-button--warning):not(
+        .el-button--success
+      ):not(.el-button--info)
+  ) {
+  --el-button-border-color: var(--sop-line);
+  --el-button-text-color: var(--sop-ink);
+  --el-button-bg-color: var(--sop-surface);
+  --el-button-hover-text-color: var(--sop-primary);
+  --el-button-hover-border-color: var(--sop-connector);
+  --el-button-hover-bg-color: var(--sop-primary-soft);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.sop-studio .el-button--primary {
+  --el-button-text-color: var(--sop-icon-ink);
+  --el-button-bg-color: var(--sop-primary);
+  --el-button-border-color: var(--sop-primary);
+  --el-button-hover-text-color: var(--sop-icon-ink);
+  --el-button-hover-bg-color: var(--brand-strong);
+}
+.sop-studio button:active:not(:disabled) {
+  filter: brightness(0.97);
+}
+@media (min-width: 1400px) {
+  .sop-studio-heading {
+    border-bottom: 1px solid var(--sop-line);
+  }
+  .sop-studio-identity {
+    max-width: 338px;
+  }
+  .sop-studio-tabs > .el-tabs__header {
+    position: absolute;
+    top: 0;
+    left: 354px;
+    right: 222px;
+    height: 62px;
+    padding: 0;
+    border: 0;
+  }
+  .sop-studio-tabs > .el-tabs__header .el-tabs__item {
+    height: 62px;
+    padding-inline: 14px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sop-workflow-picker {
+    transition: none;
+  }
 }
 .sop-studio-empty {
   display: flex;
@@ -235,6 +339,7 @@
 @media (max-width: 900px) {
   .sop-studio-heading {
     gap: 8px;
+    padding-inline: 12px;
   }
   .sop-studio-identity {
     gap: 6px;
@@ -242,7 +347,7 @@
   .sop-studio-mark {
     display: none;
   }
-  .sop-studio-heading h1 {
+  .sop-studio .sop-studio-heading h1 {
     font-size: 15px;
   }
 }
@@ -250,7 +355,7 @@
   .sop-studio-heading {
     flex-wrap: wrap;
     gap: 4px;
-    padding-bottom: 8px;
+    padding: 8px 10px;
   }
   .sop-studio-identity {
     width: 100%;
@@ -267,7 +372,7 @@
     min-height: 34px;
   }
   .sop-studio-tabs > .el-tabs__header {
-    margin-bottom: 8px;
+    padding-inline: 10px;
   }
   .sop-studio-tabs > .el-tabs__header .el-tabs__item {
     padding-inline: 12px;

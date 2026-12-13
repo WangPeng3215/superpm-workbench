@@ -5,8 +5,23 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  useId,
   watch,
 } from "vue";
+import {
+  ApiOutlined,
+  DisconnectOutlined,
+  FlagOutlined,
+  FullscreenOutlined,
+  MinusOutlined,
+  PartitionOutlined,
+  PlayCircleOutlined,
+  PlusOutlined,
+  QuestionCircleOutlined,
+  RobotOutlined,
+  TeamOutlined,
+  UserOutlined,
+} from "@ant-design/icons-vue";
 import type { SopNode } from "@superpm/shared";
 import {
   CANVAS_NODE_WIDTH,
@@ -36,6 +51,7 @@ const emit = defineEmits<{
   add: [];
   reorder: [ids: string[]];
 }>();
+const edgeMarkerId = `sop-canvas-arrow-${useId()}`;
 const viewportElement = ref<HTMLElement>();
 const positions = ref<Record<string, CanvasPoint>>({});
 const viewport = ref<CanvasViewport>({ x: 32, y: 32, zoom: 0.9 });
@@ -508,22 +524,40 @@ onBeforeUnmount(() => {
     >
       <div class="sop-canvas-world" :style="{ transform }">
         <svg v-if="nodes.length" class="sop-canvas-edges" aria-hidden="true">
+          <defs>
+            <marker
+              :id="edgeMarkerId"
+              viewBox="0 0 10 10"
+              refX="14"
+              refY="5"
+              markerWidth="12"
+              markerHeight="12"
+              markerUnits="userSpaceOnUse"
+              orient="auto"
+            >
+              <path class="sop-canvas-arrow" d="M 1 1 L 9 5 L 1 9 Z" />
+            </marker>
+          </defs>
           <path
             v-for="edge in paths"
             :key="edge.id"
             :d="edge.path"
             :class="{ 'is-selected': edge.selected }"
+            :marker-end="`url(#${edgeMarkerId})`"
           />
-          <path v-if="previewPath" :d="previewPath" class="is-preview" />
+          <path
+            v-if="previewPath"
+            :d="previewPath"
+            class="is-preview"
+            :marker-end="`url(#${edgeMarkerId})`"
+          />
         </svg>
         <div
           v-if="nodes.length"
           class="sop-canvas-terminal is-start"
           :style="pointStyle(start)"
         >
-          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <path d="m7 4 8 6-8 6V4Z" fill="currentColor" /></svg
-          ><span>开始</span>
+          <PlayCircleOutlined aria-hidden="true" /><span>开始</span>
         </div>
         <article
           v-for="(item, index) in nodes"
@@ -563,42 +597,11 @@ onBeforeUnmount(() => {
                 class="sop-canvas-node-icon"
                 :class="{ 'is-human': item.executionMode === 'human' }"
               >
-                <svg
+                <UserOutlined
                   v-if="item.executionMode === 'human'"
-                  viewBox="0 0 20 20"
-                  fill="none"
                   aria-hidden="true"
-                >
-                  <circle
-                    cx="10"
-                    cy="6.5"
-                    r="3"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                  />
-                  <path
-                    d="M4.5 17v-2a5.5 5.5 0 0 1 11 0v2"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                  />
-                </svg>
-                <svg v-else viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <rect
-                    x="4"
-                    y="4.5"
-                    width="12"
-                    height="12"
-                    rx="3"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                  />
-                  <path
-                    d="M10 2v2.5M7 9h.01M13 9h.01M7.5 13h5"
-                    stroke="currentColor"
-                    stroke-width="1.8"
-                    stroke-linecap="round"
-                  />
-                </svg>
+                />
+                <RobotOutlined v-else aria-hidden="true" />
               </span>
               <strong :title="name(item)">{{ name(item) }}</strong>
               <span class="sop-canvas-node-index">{{
@@ -610,14 +613,29 @@ onBeforeUnmount(() => {
               :title="item.goal || '点击配置节点目标与执行要求'"
               >{{ item.goal || "点击配置节点目标与执行要求" }}</span
             >
-            <span class="sop-canvas-node-meta"
-              ><span>{{ modes[item.executionMode] }}</span
-              ><span>{{
-                item.skillIds.length
-                  ? `${item.skillIds.length} 个 Skill`
-                  : "未绑定 Skill"
-              }}</span></span
-            >
+            <span class="sop-canvas-node-meta">
+              <span>
+                <UserOutlined
+                  v-if="item.executionMode === 'human'"
+                  aria-hidden="true"
+                />
+                <TeamOutlined
+                  v-else-if="item.executionMode === 'ai_review'"
+                  aria-hidden="true"
+                />
+                <RobotOutlined v-else aria-hidden="true" />
+                {{ modes[item.executionMode] }}
+              </span>
+              <span>
+                <ApiOutlined v-if="item.skillIds.length" aria-hidden="true" />
+                <DisconnectOutlined v-else aria-hidden="true" />
+                {{
+                  item.skillIds.length
+                    ? `${item.skillIds.length} 个 Skill`
+                    : "未绑定 Skill"
+                }}
+              </span>
+            </span>
           </button>
           <span
             v-if="invalidNodeIds?.includes(item.id)"
@@ -644,25 +662,13 @@ onBeforeUnmount(() => {
           class="sop-canvas-terminal is-finish"
           :style="pointStyle(finish)"
         >
-          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <rect
-              x="5"
-              y="5"
-              width="10"
-              height="10"
-              rx="2"
-              fill="currentColor"
-            /></svg
-          ><span>结束</span>
+          <FlagOutlined aria-hidden="true" /><span>结束</span>
         </div>
       </div>
       <div v-if="!nodes.length" class="sop-canvas-empty" @pointerdown.stop>
-        <span class="sop-canvas-empty-icon" aria-hidden="true"
-          ><svg viewBox="0 0 32 32" fill="none">
-            <rect x="3" y="3" width="10" height="10" rx="3" />
-            <rect x="19" y="19" width="10" height="10" rx="3" />
-            <path d="M13 8h7a4 4 0 0 1 4 4v7" /></svg
-        ></span>
+        <span class="sop-canvas-empty-icon" aria-hidden="true">
+          <PartitionOutlined />
+        </span>
         <strong>从一个节点开始</strong>
         <p>把执行步骤放到画布，连接成你的工作流。</p>
         <button
@@ -701,7 +707,7 @@ onBeforeUnmount(() => {
         title="缩小画布"
         @click="zoomBy(1 / 1.2)"
       >
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12" /></svg>
+        <MinusOutlined aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -723,9 +729,7 @@ onBeforeUnmount(() => {
         title="放大画布"
         @click="zoomBy(1.2)"
       >
-        <svg viewBox="0 0 20 20" aria-hidden="true">
-          <path d="M4 10h12M10 4v12" />
-        </svg>
+        <PlusOutlined aria-hidden="true" />
       </button>
       <span class="sop-canvas-control-separator" />
       <button
@@ -734,9 +738,7 @@ onBeforeUnmount(() => {
         title="显示全部节点"
         @click="fit"
       >
-        <svg viewBox="0 0 20 20" aria-hidden="true">
-          <path d="M7 3H3v4m10-4h4v4M3 13v4h4m10-4v4h-4" />
-        </svg>
+        <FullscreenOutlined aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -745,11 +747,7 @@ onBeforeUnmount(() => {
         :disabled="disabled || !nodes.length"
         @click="autoLayout"
       >
-        <svg viewBox="0 0 20 20" aria-hidden="true">
-          <rect x="2.5" y="6" width="5" height="8" rx="1.5" />
-          <rect x="12.5" y="6" width="5" height="8" rx="1.5" />
-          <path d="M8 10h4" />
-        </svg>
+        <PartitionOutlined aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -758,10 +756,7 @@ onBeforeUnmount(() => {
         :aria-expanded="helpOpen"
         @click="helpOpen = !helpOpen"
       >
-        <svg viewBox="0 0 20 20" aria-hidden="true">
-          <circle cx="10" cy="10" r="7.5" />
-          <path d="M8 7a2.1 2.1 0 0 1 4 1c0 1.5-2 1.5-2 3M10 14h.01" />
-        </svg>
+        <QuestionCircleOutlined aria-hidden="true" />
       </button>
     </div>
     <aside v-if="helpOpen" class="sop-canvas-help" aria-label="画布操作说明">

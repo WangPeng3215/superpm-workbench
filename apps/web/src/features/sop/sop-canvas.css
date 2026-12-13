@@ -1,12 +1,28 @@
 .sop-workflow-canvas {
+  --sop-on-primary: var(--sop-icon-ink, #fffefd);
+  --sop-ring: color-mix(in srgb, var(--sop-primary) 12%, transparent);
+  --sop-node-hover-line: color-mix(
+    in srgb,
+    var(--sop-primary) 50%,
+    var(--sop-line)
+  );
+  --sop-connector-active: color-mix(
+    in srgb,
+    var(--sop-primary) 28%,
+    var(--sop-connector)
+  );
+  --sop-terminal-start: var(--tone-teal-fg);
+  --sop-warning-ink: var(--warning-text);
+  --sop-warning-line: var(--tone-amber-bd);
+  --sop-warning-surface: var(--tone-amber-bg);
   position: relative;
   min-width: 0;
   min-height: 0;
   height: 100%;
   isolation: isolate;
   overflow: hidden;
-  background: var(--bg-subtle);
-  color: var(--text-body);
+  background: var(--sop-canvas);
+  color: var(--sop-ink);
 }
 .sop-canvas-viewport {
   position: absolute;
@@ -16,7 +32,7 @@
   touch-action: none;
   background-image: radial-gradient(
     circle,
-    var(--border-line) 1px,
+    var(--sop-dot) 1px,
     transparent 1px
   );
   cursor: grab;
@@ -42,46 +58,54 @@
   overflow: visible;
   pointer-events: none;
 }
-.sop-canvas-edges path {
+.sop-canvas-edges > path {
   fill: none;
-  stroke: var(--border-line);
+  stroke: var(--sop-connector);
   stroke-width: 2;
+  stroke-linecap: round;
 }
-.sop-canvas-edges path.is-selected {
-  stroke: var(--brand);
-  stroke-opacity: 0.7;
+.sop-canvas-edges > path.is-selected {
+  stroke: var(--sop-connector-active);
 }
-.sop-canvas-edges path.is-preview {
-  stroke: var(--brand);
+.sop-canvas-edges > path.is-preview {
+  stroke: var(--sop-primary);
   stroke-dasharray: 6 4;
+}
+.sop-canvas-arrow {
+  fill: var(--sop-connector);
+  stroke: none;
 }
 .sop-canvas-node {
   position: absolute;
   width: 240px;
   height: 148px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--sop-line);
   border-radius: 12px;
-  background: var(--bg-surface);
-  box-shadow: 0 3px 10px rgb(16 24 40 / 5%);
+  background: var(--sop-surface);
+  box-shadow: var(--sop-shadow);
 }
 .sop-canvas-node:hover {
-  border-color: var(--border-brand);
-  box-shadow: var(--shadow-md);
+  border-color: var(--sop-node-hover-line);
+  box-shadow:
+    0 0 0 1px var(--sop-primary-soft),
+    var(--sop-shadow);
 }
 .sop-canvas-node.is-selected,
 .sop-canvas-node.is-source {
-  border-color: var(--brand);
+  border-color: var(--sop-primary);
   box-shadow:
-    0 0 0 2px var(--brand-ring),
-    var(--shadow-md);
+    0 0 0 2px var(--sop-ring),
+    var(--sop-shadow);
   z-index: 2;
 }
 .sop-canvas-node.is-dragging {
   z-index: 3;
-  box-shadow: var(--shadow-lg);
+  box-shadow:
+    0 0 0 3px var(--sop-ring),
+    var(--sop-shadow);
 }
 .sop-canvas-node.is-invalid {
-  border-color: var(--warning-text);
+  border-color: var(--sop-warning-ink);
 }
 .sop-canvas-node-select {
   display: flex;
@@ -118,7 +142,7 @@
   white-space: nowrap;
   font-size: 14px;
   font-weight: 650;
-  color: var(--text-title);
+  color: var(--sop-ink);
 }
 .sop-canvas-node-icon {
   display: flex;
@@ -128,20 +152,24 @@
   width: 28px;
   height: 28px;
   border-radius: 7px;
-  color: var(--tone-blue-fg);
-  background: var(--tone-blue-bg);
-}
-.sop-canvas-node-icon.is-human {
-  background: var(--tone-teal-bg);
-  color: var(--tone-teal-fg);
+  color: var(--sop-on-primary);
+  background: var(--sop-primary);
+  font-size: 18px;
 }
 .sop-canvas-node-icon svg {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
 }
 .sop-canvas-node-index {
-  color: var(--text-secondary);
+  display: grid;
+  flex: 0 0 24px;
+  place-items: center;
+  height: 22px;
+  border-radius: 7px;
+  color: var(--sop-muted);
+  background: var(--sop-primary-soft);
   font-size: 11px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .sop-canvas-node-goal {
@@ -150,7 +178,7 @@
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  color: var(--text-secondary);
+  color: var(--sop-muted);
   font-size: 12px;
   line-height: 18px;
   overflow-wrap: anywhere;
@@ -160,17 +188,21 @@
   justify-content: space-between;
   align-items: center;
   width: 100%;
-  gap: 4px;
-  color: var(--text-secondary);
+  gap: 6px;
+  margin-top: auto;
+  color: var(--sop-muted);
   font-size: 11px;
   line-height: 16px;
   white-space: nowrap;
 }
-.sop-canvas-node-meta > span:first-child {
-  color: var(--text-regular);
-  background: var(--bg-subtle);
-  padding: 2px 5px;
-  border-radius: 4px;
+.sop-canvas-node-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.sop-canvas-node-meta .anticon {
+  flex: 0 0 auto;
+  font-size: 12px;
 }
 .sop-canvas-port {
   position: absolute;
@@ -196,9 +228,9 @@
   display: block;
   width: 10px;
   height: 10px;
-  border: 2px solid var(--border-line);
+  border: 2px solid var(--sop-connector);
   border-radius: 50%;
-  background: var(--bg-surface);
+  background: var(--sop-surface);
   transition:
     border-color var(--duration-fast),
     box-shadow var(--duration-fast);
@@ -206,8 +238,8 @@
 .sop-canvas-port:hover > span,
 .sop-canvas-port.is-active > span,
 .sop-canvas-port.is-target > span {
-  border-color: var(--brand);
-  box-shadow: 0 0 0 4px var(--brand-ring);
+  border-color: var(--sop-primary);
+  box-shadow: 0 0 0 4px var(--sop-ring);
 }
 .sop-canvas-port:disabled {
   cursor: default;
@@ -224,8 +256,8 @@
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: var(--warning-text);
-  color: var(--bg-surface);
+  background: var(--sop-warning-ink);
+  color: var(--sop-on-primary);
   font-size: 12px;
   font-weight: 700;
 }
@@ -237,22 +269,26 @@
   gap: 8px;
   width: 128px;
   height: 56px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--sop-line);
   border-radius: 12px;
-  box-shadow: var(--shadow-sm);
-  color: var(--text-title);
-  background: var(--bg-surface);
+  box-shadow: var(--sop-shadow);
+  color: var(--sop-ink);
+  background: var(--sop-surface);
   font-size: 13px;
   font-weight: 600;
   user-select: none;
 }
+.sop-canvas-terminal .anticon {
+  display: inline-flex;
+  font-size: 20px;
+  color: var(--sop-terminal-start);
+}
 .sop-canvas-terminal svg {
   width: 20px;
   height: 20px;
-  color: var(--tone-teal-fg);
 }
-.sop-canvas-terminal.is-finish svg {
-  color: var(--text-secondary);
+.sop-canvas-terminal.is-finish .anticon {
+  color: var(--sop-ink);
 }
 .sop-canvas-caption {
   position: absolute;
@@ -263,14 +299,14 @@
   gap: 7px;
   font-size: 12px;
   line-height: 20px;
-  color: var(--text-secondary);
+  color: var(--sop-muted);
   pointer-events: none;
 }
 .sop-canvas-caption-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--brand);
+  background: var(--sop-primary);
 }
 .sop-canvas-controls {
   position: absolute;
@@ -278,12 +314,13 @@
   left: 20px;
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 5px;
-  border: 1px solid var(--border-base);
-  border-radius: 10px;
-  background: var(--bg-surface);
-  box-shadow: var(--shadow-md);
+  gap: 3px;
+  max-width: calc(100% - 40px);
+  padding: 7px;
+  border: 1px solid var(--sop-line);
+  border-radius: 12px;
+  background: var(--sop-surface);
+  box-shadow: var(--sop-shadow);
 }
 .sop-canvas-controls button,
 .sop-canvas-pan-tools button {
@@ -292,19 +329,20 @@
   justify-content: center;
   min-width: 32px;
   height: 32px;
+  flex: 0 0 auto;
   padding: 0 7px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 7px;
   background: transparent;
-  color: var(--text-body);
+  color: var(--sop-ink);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
 }
 .sop-canvas-controls button:hover,
 .sop-canvas-pan-tools button:hover {
-  background: var(--bg-hover);
-  color: var(--brand);
+  background: var(--sop-primary-soft);
+  color: var(--sop-primary);
 }
 .sop-canvas-controls button:disabled,
 .sop-canvas-pan-tools button:disabled {
@@ -314,11 +352,9 @@
 .sop-canvas-controls button svg {
   width: 18px;
   height: 18px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+}
+.sop-canvas-controls .anticon {
+  font-size: 18px;
 }
 .sop-canvas-controls button.sop-canvas-zoom {
   min-width: 46px;
@@ -327,29 +363,30 @@
 .sop-canvas-control-separator {
   width: 1px;
   height: 18px;
-  background: var(--border-base);
+  flex: 0 0 1px;
+  background: var(--sop-line);
   margin: 0 3px;
 }
 .sop-canvas-help {
   position: absolute;
   left: 20px;
-  bottom: 74px;
+  bottom: 82px;
   width: min(360px, calc(100% - 40px));
   padding: 16px;
-  border: 1px solid var(--border-base);
+  border: 1px solid var(--sop-line);
   border-radius: 10px;
-  background: var(--bg-surface);
-  box-shadow: var(--shadow-md);
+  background: var(--sop-surface);
+  box-shadow: var(--sop-shadow);
   font-size: 12px;
 }
 .sop-canvas-help strong {
   display: block;
-  color: var(--text-title);
+  color: var(--sop-ink);
   margin-bottom: 8px;
 }
 .sop-canvas-help p {
   margin: 0 0 7px;
-  color: var(--text-secondary);
+  color: var(--sop-muted);
   line-height: 1.6;
 }
 .sop-canvas-pan-tools {
@@ -361,7 +398,7 @@
   margin-top: 12px;
 }
 .sop-canvas-pan-tools button {
-  background: var(--bg-subtle);
+  background: var(--sop-primary-soft);
 }
 .sop-canvas-connect-banner {
   position: absolute;
@@ -374,18 +411,18 @@
   width: max-content;
   max-width: calc(100% - 32px);
   padding: 10px 12px;
-  border: 1px solid var(--border-brand);
+  border: 1px solid var(--sop-node-hover-line);
   border-radius: 8px;
-  background: var(--bg-brand-soft);
-  color: var(--text-body);
+  background: var(--sop-primary-soft);
+  color: var(--sop-ink);
   font-size: 12px;
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--sop-shadow);
 }
 .sop-canvas-connect-banner button {
   flex-shrink: 0;
   border: 0;
   background: transparent;
-  color: var(--brand-strong);
+  color: var(--sop-primary);
   font: inherit;
   cursor: pointer;
   padding: 4px;
@@ -396,10 +433,10 @@
   left: 16px;
   right: 16px;
   padding: 9px 12px;
-  border: 1px solid var(--tone-amber-bd);
+  border: 1px solid var(--sop-warning-line);
   border-radius: 8px;
-  color: var(--warning-text);
-  background: var(--tone-amber-bg);
+  color: var(--sop-warning-ink);
+  background: var(--sop-warning-surface);
   font-size: 12px;
 }
 .sop-canvas-empty {
@@ -413,10 +450,10 @@
   align-items: center;
   text-align: center;
   padding: 24px;
-  border: 1px solid var(--border-base);
+  border: 1px solid var(--sop-line);
   border-radius: 16px;
-  background: var(--bg-surface);
-  box-shadow: var(--shadow-sm);
+  background: var(--sop-surface);
+  box-shadow: var(--sop-shadow);
   cursor: default;
 }
 .sop-canvas-empty-icon {
@@ -426,23 +463,22 @@
   height: 48px;
   margin-bottom: 16px;
   border-radius: 12px;
-  color: var(--brand);
-  background: var(--bg-brand-soft);
+  color: var(--sop-primary);
+  background: var(--sop-primary-soft);
+  font-size: 28px;
 }
 .sop-canvas-empty-icon svg {
-  width: 32px;
-  height: 32px;
-  stroke: currentColor;
-  stroke-width: 1.5;
+  width: 28px;
+  height: 28px;
 }
 .sop-canvas-empty strong {
-  color: var(--text-title);
+  color: var(--sop-ink);
   font-size: 16px;
   font-weight: 600;
 }
 .sop-canvas-empty p {
   font-size: 13px;
-  color: var(--text-secondary);
+  color: var(--sop-muted);
   margin: 8px 0 18px;
   line-height: 1.6;
 }
@@ -451,17 +487,18 @@
   padding: 7px 16px;
   border: 0;
   border-radius: 7px;
-  color: var(--bg-surface);
-  background: var(--brand);
+  color: var(--sop-on-primary);
+  background: var(--sop-primary);
   font: inherit;
   font-size: 13px;
   cursor: pointer;
 }
 .sop-canvas-primary:hover {
-  background: var(--brand-strong);
+  background: var(--sop-primary);
+  box-shadow: 0 0 0 3px var(--sop-ring);
 }
 .sop-workflow-canvas :focus-visible {
-  outline: 2px solid var(--brand);
+  outline: 2px solid var(--sop-primary);
   outline-offset: 3px;
 }
 .sop-canvas-node-select:focus-visible {
@@ -486,7 +523,9 @@
     left: 12px;
     bottom: 12px;
     gap: 0;
+    max-width: calc(100% - 24px);
     padding: 4px;
+    overflow-x: auto;
   }
   .sop-canvas-controls button {
     min-width: 34px;
