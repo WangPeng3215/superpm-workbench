@@ -4,7 +4,7 @@
 
 ## 自动化证据
 
-- Shared 全量、server 全量与五个 web SOP 测试文件：`npx vitest run packages/shared/tests apps/server/tests apps/web/tests/sop-api.test.ts apps/web/tests/sop-components.test.ts apps/web/tests/sop-model.test.ts apps/web/tests/sop-canvas.test.ts apps/web/tests/sop-library.test.ts --maxWorkers=4`，106 文件、963 项通过。涵盖账号隔离、入口边界、预览摘要冲突、修订冲突、停用、发布固定、环境/授权/节点轮次、500/501 项边界、v1/v2 往返及模板诊断。
+- Shared 全量、server 全量与 web SOP API/组件/model 定向回归：106 文件、963 项通过（`vitest run`，`--maxWorkers=4`）。涵盖账号隔离、入口边界、预览摘要冲突、修订冲突、停用、发布固定、环境/授权/节点轮次、500/501 项边界、v1/v2 往返及模板诊断。
 - 全工作区 `npm run typecheck`、`npm run build` 通过。
 - 独立执行链路审查：7 文件、90 项定向测试通过，未发现 P1/P2。
 - 登记/模板/UI 独立审查完成，无未解决 P1/P2。旧目录 GET 覆盖已接受写入的问题已通过按 revision 合并修复，新增、更新、完整目录及关闭重开时序均有回归。
@@ -15,6 +15,8 @@
 
 ## 开发环境保护
 
-main 位于 `D:\project\superPMWorkbench`，整合前仍为 `366b9e0`，21 项无关修改/未跟踪文件已按原备份 manifest 逐项核验 SHA-256 全部一致，索引为空。本阶段不修改 main 已有用户改动的 app.ts，通过 SOP 路由内部接线。
+main 位于 `D:\project\superPMWorkbench`。功能提交 `ccb4cb2` 已从 `366b9e0` 快进合并至 main。21 项无关修改/未跟踪文件在合并前、合并后及测试后均按原备份 manifest 逐项核验 SHA-256 全部一致，索引为空。本阶段不修改 main 已有用户改动的 app.ts，通过 SOP 路由内部接线。
 
-开发服务整合前检查：前端 5173、API 3001 正常，schema 40。最终提交、快进 main、schema 41 启动与资源确认尚待整合验证；安装版、原型、推送及发布不属于本次变更。
+main 整合后的全量 `npx vitest run --maxWorkers=4`：150 文件、1302 项全部通过；`npm run typecheck` 和 `npm run build` 通过。该环境包含用户原有本地改动，本次未暂存或提交这些文件。
+
+开发服务只检查 superPM：前端 5173、API 3001 均正常，受管进程身份和 runtime 一致，schema 已从 40 自动迁移至 41。实时 Vite 的 SopPage 模块引用 SopCapabilityCenter，能力中心模块包含目录 API；未登录能力接口返回 401。检查未登记真实能力或启动真实业务运行。安装版、原型、推送及发布不属于本次变更。
