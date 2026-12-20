@@ -159,7 +159,7 @@ describe("pinned SOP Skill catalog", () => {
       readFileSync(
         new URL("../src/sop/local-preflight.py", import.meta.url),
         "utf8",
-      ),
+      ).replace(/\r\n/g, "\n"),
     );
   });
 

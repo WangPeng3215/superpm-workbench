@@ -1,5 +1,4 @@
 import Database from "better-sqlite3";
-import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { migrate } from "../src/db/migrate.js";
 import { runAsUser } from "../src/db/scope.js";
@@ -20,11 +19,9 @@ describe("P0 user SOP Harness validation", () => {
   });
   afterEach(() => db.close());
 
-  it("runs the pasted product SOP through Harness controls without web confirmation", () => {
-    const brief = readFileSync(
-      "C:/Users/Mayn/.codex/attachments/8b1b1e17-e667-435b-837c-de3fd47b12bb/已粘贴的文本.txt",
-      "utf8",
-    );
+  it("runs a product SOP through Harness controls without web confirmation", () => {
+    const brief =
+      "为 superPM 设计产品需求 SOP，支持需求澄清、跳过可选调研、暂停和恢复评审。";
     const template = own(() => service.overview().template);
     own(() => service.publish({ expectedVersion: template.version }));
     let run = own(() =>
@@ -33,7 +30,7 @@ describe("P0 user SOP Harness validation", () => {
     let grant = own(() => service.grant(run.id));
     const first = service.getExecution(grant.executionToken);
     expect(first.node?.id).toBe("intake");
-    expect(first.run.brief).toContain("superPM");
+    expect(first.run.brief).toBe(brief);
 
     const receipts = (execution: SopExecutionPackage) =>
       execution.skills.map(({ id, digest }) => ({ id, digest }));
