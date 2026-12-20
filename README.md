@@ -1,6 +1,6 @@
 # superPM workbench
 
-本地优先的需求与项目管理工作台。1.6.0 新增 SOP 实验室与技能管理。在「SOP 试验室 → 模板库 → 工作流模板」选择内置推荐「标准功能需求设计 SOP」，点击「使用模板」创建独立草稿。详见 [1.6.0 发布说明](docs/releases/1.6.0.md) 和 [安装、更新与回滚](docs/install-update.md)。
+本地优先的需求与项目管理工作台。1.6.1 新增 SOP 实验室与技能管理。在「SOP 试验室 → 模板库 → 工作流模板」选择内置推荐「标准功能需求设计 SOP」，点击「使用模板」创建独立草稿。详见 [1.6.1 发布说明](docs/releases/1.6.1.md) 和 [安装、更新与回滚](docs/install-update.md)。
 
 ## 运行
 
@@ -211,8 +211,8 @@ npm run backup -- restore <备份ID>
 发布构建、安装包冒烟测试、真实版本升级演练与数据根迁移演练：
 
 ```powershell
-node scripts/release/build-release.mjs --version 1.6.0 --out release/1.6.0 --notes-file docs/releases/1.6.0.md
-node scripts/release/rehearse-update.mjs --from release/1.5.0/superpm-workbench-1.5.0-win-x64.zip --manifest release/1.6.0/update-manifest.json
+node scripts/release/build-release.mjs --version 1.6.1 --out release/1.6.1 --notes-file docs/releases/1.6.1.md
+node scripts/release/rehearse-update.mjs --from release/1.5.0/superpm-workbench-1.5.0-win-x64.zip --manifest release/1.6.1/update-manifest.json
 node scripts/release/rehearse-move-home.mjs
 ```
 
