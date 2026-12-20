@@ -62,6 +62,7 @@ import {
   artifactUploadMaxLabel,
   dailyDateSchema,
   dailyMonthSchema,
+  dailyTaskSummaryGroupSchema,
   stages,
   updateInstallRequestSchema,
 } from "@superpm/shared";
@@ -762,6 +763,17 @@ export async function createApp(
     const query = dailyDayQuery.parse(request.query ?? {});
     return dailyTasks.summaryText(query.date ?? dailyTasks.today());
   });
+  const dailySummaryGroupQuery = z.object({
+    date: dailyDateSchema,
+    group: dailyTaskSummaryGroupSchema,
+  }).strict();
+  app.get("/api/daily-tasks/summary-group", async (request) => {
+    const query = dailySummaryGroupQuery.parse(request.query ?? {});
+    return {
+      ...dailyTasks.summaryGroup(query.date, query.group),
+      actorUserId: request.authUserId as number,
+    };
+  });
   app.get("/api/daily-tasks", async (request) => {
     const query = dailyDayQuery.parse(request.query ?? {});
     return dailyTasks.day(query.date);
@@ -856,6 +868,27 @@ export async function createApp(
     },
   );
   // ===== 会议记录 =====
+  app.post("/api/meetings/images", async (request, reply) => {
+    const { data, meetingId } = z
+      .object({
+        data: z.string().max(7 * 1024 * 1024),
+        meetingId: z.number().int().positive().optional(),
+      })
+      .strict()
+      .parse(request.body);
+    return reply.status(201).send(meetings.uploadImage(data, meetingId));
+  });
+  app.get<{ Params: { id: string } }>(
+    "/api/meetings/images/:id",
+    async (request, reply) => {
+      const image = meetings.image(request.params.id);
+      return reply
+        .header("Cache-Control", "private, no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .type(image.mime)
+        .send(image.data);
+    },
+  );
   app.get("/api/meetings", async (request) =>
     meetings.list(request.query ?? {}),
   );

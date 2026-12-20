@@ -5,6 +5,81 @@ import { sopApi } from "../src/api/sop";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("SOP API", () => {
+  it("uses independent permissions and account-scoped requirement endpoints", async () => {
+    const fetch = vi.fn(
+      async (_url: string, _init?: RequestInit) => new Response("{}"),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const permissions = {
+      execute: false,
+      requirementRead: true,
+      memorySync: false,
+    };
+    const create = { name: "本地", expiresInDays: 30, permissions };
+    await sopApi.createHarnessBinding(create);
+    await sopApi.updateHarnessBindingPermissions(12, permissions);
+    await sopApi.listHarnessRequirements(12, {
+      q: "A & B",
+      page: 2,
+      pageSize: 10,
+    });
+    await sopApi.listRunsForRequirement(42);
+    expect(
+      fetch.mock.calls.map(([path, options]) => [
+        path,
+        options?.method ?? "GET",
+        options?.body && JSON.parse(String(options.body)),
+      ]),
+    ).toEqual([
+      ["/api/sop/harness-bindings", "POST", create],
+      ["/api/sop/harness-bindings/12", "PATCH", permissions],
+      [
+        "/api/sop/harness-bindings/12/requirements?q=A+%26+B&page=2&pageSize=10",
+        "GET",
+        undefined,
+      ],
+      ["/api/sop/requirements/42/runs", "GET", undefined],
+    ]);
+  });
+
+  it("validates the shared preview input and confirms only its operation ID", async () => {
+    const fetch = vi.fn(
+      async (_url: string, _init?: RequestInit) => new Response("{}"),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const payload = {
+      bindingId: 12,
+      requirementId: 42,
+      nodeId: "intake",
+      revision: 2,
+      content: "  结论  ",
+      idempotencyKey: "sync-key-1",
+    };
+    expect(() =>
+      sopApi.previewRequirementSync(7, { ...payload, content: " " }),
+    ).toThrow();
+    await sopApi.previewRequirementSync(7, payload);
+    await sopApi.confirmRequirementSync(7, { operationId: "operation-1" });
+    expect(
+      fetch.mock.calls.map(([path, options]) => [
+        path,
+        options?.method,
+        JSON.parse(String(options?.body)),
+      ]),
+    ).toEqual([
+      [
+        "/api/sop/runs/7/requirement-sync/preview",
+        "POST",
+        { ...payload, content: "结论" },
+      ],
+      [
+        "/api/sop/runs/7/requirement-sync/confirm",
+        "POST",
+        { operationId: "operation-1" },
+      ],
+    ]);
+  });
+
   it("uses private capability endpoints with preview digests and optimistic revisions", async () => {
     const fetch = vi.fn(async () => new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", fetch);
@@ -178,7 +253,8 @@ describe("SOP API", () => {
     });
     await sopApi.revokeHarnessBinding(12);
     expect(sopApi).not.toHaveProperty("start");
-    expect(sopApi).not.toHaveProperty("approve");
+    await sopApi.approveRun(7, 3, 2);
+    await sopApi.returnRun(7, 4, "intake", "补充证据");
     expect(sopApi).not.toHaveProperty("lifecycle");
     expect(fetch.mock.calls.map(([path]) => path)).toEqual([
       "/api/sop",
@@ -191,6 +267,8 @@ describe("SOP API", () => {
       "/api/sop/harness-bindings",
       "/api/sop/harness-bindings",
       "/api/sop/harness-bindings/12",
+      "/api/sop/runs/7/approve",
+      "/api/sop/runs/7/return",
     ]);
     const options = fetch.mock.calls.map(
       ([, init]) => init as RequestInit | undefined,
@@ -206,7 +284,18 @@ describe("SOP API", () => {
       "GET",
       "POST",
       "DELETE",
+      "POST",
+      "POST",
     ]);
+    expect(JSON.parse(String(options[10]?.body))).toEqual({
+      expectedVersion: 3,
+      revision: 2,
+    });
+    expect(JSON.parse(String(options[11]?.body))).toEqual({
+      expectedVersion: 4,
+      nodeId: "intake",
+      reason: "补充证据",
+    });
     expect(JSON.parse(String(options[1]?.body))).toEqual({
       expectedVersion: 3,
       definition,

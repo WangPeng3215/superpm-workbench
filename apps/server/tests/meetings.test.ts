@@ -33,6 +33,32 @@ describe("meetings HTTP API", () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
+  it("stores images before creation and while editing without a requirement", async () => {
+    const url = "/api/meetings/images";
+    const data =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    const upload = await app.inject({ method: "POST", url, payload: { data } });
+    expect(upload.statusCode).toBe(201);
+    const { src } = upload.json<{ src: string }>();
+    const meeting = await createMeeting({ contentHtml: `<img src="${src}">` });
+    expect(meeting.contentHtml).toContain(src);
+    const image = await app.inject(src);
+    expect(image.headers["content-type"]).toBe("image/png");
+    expect(image.rawPayload.toString("base64")).toBe(data);
+    const edit = await app.inject({
+      method: "POST",
+      url,
+      payload: { data, meetingId: meeting.id },
+    });
+    expect(edit.statusCode).toBe(201);
+    const invalid = await app.inject({
+      method: "POST",
+      url,
+      payload: { data: "YWJj" },
+    });
+    expect(invalid.statusCode).toBe(400);
+  });
+
   async function createRequirement(name: string): Promise<Requirement> {
     const response = await app.inject({
       method: "POST",

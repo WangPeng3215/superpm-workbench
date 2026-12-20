@@ -10,9 +10,11 @@ import {
 } from "vue";
 import {
   ApiOutlined,
+  CheckCircleOutlined,
   DisconnectOutlined,
-  FlagOutlined,
   FullscreenOutlined,
+  HistoryOutlined,
+  ReloadOutlined,
   MinusOutlined,
   PartitionOutlined,
   PlayCircleOutlined,
@@ -22,12 +24,16 @@ import {
   TeamOutlined,
   UserOutlined,
 } from "@ant-design/icons-vue";
-import type { SopNode } from "@superpm/shared";
+import {
+  sopGraph,
+  type SopNode,
+  type SopRun,
+  sopStepStatusLabels,
+} from "@superpm/shared";
 import {
   CANVAS_NODE_WIDTH,
   CANVAS_NODE_HEIGHT,
   clampCanvasPoint,
-  connectLinearNodes,
   fitCanvas,
   readCanvasLayout,
   reconcileCanvasPositions,
@@ -40,16 +46,29 @@ import "./sop-canvas.css";
 
 const props = defineProps<{
   nodes: SopNode[];
+  run?: SopRun;
   selectedId?: string;
   workflowId?: string;
   accountId?: number | string;
   disabled?: boolean;
+  focused?: boolean;
+  inspecting?: boolean;
   invalidNodeIds?: string[];
 }>();
 const emit = defineEmits<{
   select: [id: string, openInspector?: boolean];
   add: [];
-  reorder: [ids: string[]];
+  clear: [];
+  "exit-focus": [];
+  "toggle-focus": [];
+  check: [];
+  records: [];
+  refresh: [];
+  "insert-after": [id: string];
+  duplicate: [id: string];
+  remove: [id: string];
+  connect: [from: string, to: string];
+  disconnect: [from: string, to: string];
 }>();
 const edgeMarkerId = `sop-canvas-arrow-${useId()}`;
 const viewportElement = ref<HTMLElement>();
@@ -62,21 +81,50 @@ const spaceHeld = ref(false);
 const panning = ref(false);
 const draggingId = ref<string>();
 const status = ref("");
-const helpOpen = ref(false);
 const surfaceSize = ref({ width: 800, height: 560 });
-const ids = computed(() => props.nodes.map((node) => node.id));
-const selectedNode = computed(() =>
-  props.nodes.find((node) => node.id === props.selectedId),
+const steps = computed(
+  () => new Map(props.run?.steps.map((step) => [step.nodeId, step])),
 );
-const firstPosition = computed(() => positions.value[ids.value[0] ?? ""]);
-const lastPosition = computed(() => positions.value[ids.value.at(-1) ?? ""]);
+function stepLabel(id: string) {
+  const step = steps.value.get(id);
+  return step?.branchExcluded
+    ? "未命中"
+    : sopStepStatusLabels[step?.status ?? "pending"];
+}
+const ids = computed(() => props.nodes.map((node) => node.id));
+const graph = computed(() => sopGraph(props.nodes));
+const root = computed(() =>
+  graph.value.roots.length === 1 ? graph.value.roots[0] : undefined,
+);
+const firstPosition = computed(
+  () => root.value && positions.value[root.value.id],
+);
+function arrangedPositions() {
+  const { order, incoming } = graph.value;
+  const depth = new Map<string, number>();
+  const columns: SopNode[][] = [];
+  for (const n of order) {
+    const level = (incoming.get(n.id) ?? []).reduce(
+      (max, id) => Math.max(max, (depth.get(id) ?? 0) + 1),
+      0,
+    );
+    depth.set(n.id, level);
+    (columns[level] ??= []).push(n);
+  }
+  const points: Record<string, CanvasPoint> = Object.create(null);
+  columns.forEach((col, i) =>
+    col.forEach((n, j) => {
+      points[n.id] = clampCanvasPoint({
+        x: 240 + 328 * i,
+        y: 180 + 224 * (j - (col.length - 1) / 2),
+      });
+    }),
+  );
+  return reconcileCanvasPositions(ids.value, points);
+}
 const start = computed(() => ({
   x: (firstPosition.value?.x ?? 240) - 200,
   y: (firstPosition.value?.y ?? 180) + 46,
-}));
-const finish = computed(() => ({
-  x: (lastPosition.value?.x ?? 240) + 312,
-  y: (lastPosition.value?.y ?? 180) + 46,
 }));
 const transform = computed(
   () =>
@@ -95,37 +143,68 @@ const curve = (from: CanvasPoint, to: CanvasPoint) => {
   const bend = Math.max(60, Math.abs(to.x - from.x) * 0.45);
   return `M ${from.x} ${from.y} C ${from.x + bend} ${from.y}, ${to.x - bend} ${to.y}, ${to.x} ${to.y}`;
 };
-const paths = computed(() => {
-  if (!ids.value.length) return [];
-  const result: { id: string; path: string; selected: boolean }[] = [];
-  const first = firstPosition.value;
-  if (first)
-    result.push({
-      id: "__start",
-      path: curve(
-        { x: start.value.x + 128, y: start.value.y + 28 },
-        { x: first.x, y: first.y + 74 },
-      ),
-      selected: props.selectedId === ids.value[0],
+const paths = computed(() =>
+  props.nodes.flatMap((n) => {
+    const from = positions.value[n.id];
+    if (!from) return [];
+    return (graph.value.outgoing.get(n.id) ?? []).flatMap((target) => {
+      const to = positions.value[target];
+      if (!to) return [];
+      const x = from.x + CANVAS_NODE_WIDTH;
+      const y = from.y + 74;
+      const backwards =
+        to.x <= x ||
+        (to.x - x > CANVAS_NODE_WIDTH &&
+          Math.abs(from.y - to.y) < CANVAS_NODE_HEIGHT);
+      const midY = backwards
+        ? Math.min(from.y, to.y) - 60
+        : (from.y + to.y) / 2 + 74;
+      const midX = (x + to.x) / 2;
+      return [
+        {
+          id: JSON.stringify([n.id, target]),
+          from: n.id,
+          to: target,
+          path: backwards
+            ? `M ${x} ${y} C ${x + 80} ${y}, ${x + 80} ${midY}, ${midX} ${midY} S ${to.x - 80} ${to.y + 74}, ${to.x} ${to.y + 74}`
+            : curve({ x, y }, { x: to.x, y: to.y + 74 }),
+          selected: props.selectedId === n.id || props.selectedId === target,
+          label: n.branch
+            ? target === n.branch.otherwiseId
+              ? "否则"
+              : "成立"
+            : "",
+          x: midX,
+          y: midY,
+        },
+      ];
     });
-  ids.value.forEach((id, index) => {
-    const from = positions.value[id];
-    const next = ids.value[index + 1];
-    const to = next
-      ? positions.value[next]
-      : { x: finish.value.x, y: finish.value.y - 46 };
-    if (from && to)
-      result.push({
-        id,
-        path: curve(
-          { x: from.x + CANVAS_NODE_WIDTH, y: from.y + 74 },
-          { x: to.x, y: to.y + 74 },
-        ),
-        selected: props.selectedId === id || props.selectedId === next,
-      });
-  });
-  return result;
-});
+  }),
+);
+const selectedEdge = ref<{ from: string; to: string; x: number; y: number }>();
+const dropTarget = ref<string>();
+let wire: { pointer: number; x: number; y: number } | undefined;
+function targetAt(event: PointerEvent) {
+  const card = document
+    .elementFromPoint(event.clientX, event.clientY)
+    ?.closest<HTMLElement>("[data-node-id]");
+  return card && viewportElement.value?.contains(card)
+    ? card.dataset.nodeId
+    : undefined;
+}
+function beginWire(event: PointerEvent, node: SopNode) {
+  if (props.disabled || event.button !== 0) return;
+  selectedEdge.value = undefined;
+  connecting.value = node.id;
+  pointerWorld.value = worldPoint(event);
+  wire = { pointer: event.pointerId, x: event.clientX, y: event.clientY };
+  capture(event);
+}
+function cancelWire() {
+  connecting.value = undefined;
+  dropTarget.value = undefined;
+  wire = undefined;
+}
 const previewPath = computed(() => {
   const source = connecting.value && positions.value[connecting.value];
   return source && pointerWorld.value
@@ -173,7 +252,8 @@ function schedulePersist() {
 function loadLayout() {
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = undefined;
-  connecting.value = undefined;
+  cancelWire();
+  selectedEdge.value = undefined;
   interaction = undefined;
   storageFailed.value = false;
   let saved = null;
@@ -189,8 +269,18 @@ function loadLayout() {
       storageFailed.value = true;
     }
   }
-  positions.value = reconcileCanvasPositions(ids.value, saved?.positions);
+  positions.value = saved
+    ? reconcileCanvasPositions(ids.value, saved.positions)
+    : arrangedPositions();
   viewport.value = saved?.viewport ?? { x: 32, y: 32, zoom: 0.9 };
+  if (
+    !saved &&
+    props.nodes.length &&
+    surfaceSize.value.width > 0 &&
+    surfaceSize.value.width < 650
+  ) {
+    focusNode(props.nodes[0]!.id);
+  }
 }
 watch(
   () => [props.workflowId, props.accountId] as const,
@@ -231,7 +321,8 @@ function capture(event: PointerEvent) {
   }
 }
 function beginPan(event: PointerEvent) {
-  if (event.button !== 0 && event.button !== 1) return;
+  selectedEdge.value = undefined;
+  if (![0, 1, 2].includes(event.button)) return;
   if (
     event.button === 0 &&
     !spaceHeld.value &&
@@ -251,7 +342,7 @@ function beginPan(event: PointerEvent) {
   capture(event);
 }
 function beginNode(event: PointerEvent, node: SopNode) {
-  if (event.button === 1 || spaceHeld.value) {
+  if (event.button === 1 || event.button === 2 || spaceHeld.value) {
     beginPan(event);
     return;
   }
@@ -259,6 +350,7 @@ function beginNode(event: PointerEvent, node: SopNode) {
   suppressNodeClick = false;
   emit("select", node.id, false);
   (event.currentTarget as HTMLElement).focus({ preventScroll: true });
+  selectedEdge.value = undefined;
   if (props.disabled || connecting.value) return;
   const initial = positions.value[node.id];
   if (!initial) return;
@@ -273,7 +365,10 @@ function beginNode(event: PointerEvent, node: SopNode) {
   capture(event);
 }
 function pointerMove(event: PointerEvent) {
-  if (connecting.value) pointerWorld.value = worldPoint(event);
+  if (connecting.value) {
+    pointerWorld.value = worldPoint(event);
+    dropTarget.value = targetAt(event);
+  }
   if (!interaction || interaction.pointer !== event.pointerId) return;
   const delta = {
     x: event.clientX - interaction.origin.x,
@@ -296,7 +391,33 @@ function pointerMove(event: PointerEvent) {
   }
 }
 function endPointer(event: PointerEvent) {
+  if (wire?.pointer === event.pointerId) {
+    const moved =
+      Math.hypot(event.clientX - wire.x, event.clientY - wire.y) > 4;
+    wire = undefined;
+    if (event.type !== "pointerup") {
+      cancelWire();
+      return;
+    }
+    if (moved) {
+      const target = targetAt(event);
+      if (target && connecting.value && !props.disabled)
+        emit("connect", connecting.value, target);
+      cancelWire();
+    }
+    return;
+  }
   if (!interaction || interaction.pointer !== event.pointerId) return;
+  if (
+    interaction.type === "pan" &&
+    !interaction.moved &&
+    event.type === "pointerup" &&
+    event.button === 0 &&
+    !spaceHeld.value
+  ) {
+    cancelWire();
+    emit("clear");
+  }
   if (interaction.type === "node") {
     suppressNodeClick = interaction.moved;
     if (
@@ -322,18 +443,22 @@ function activateNode(id: string, event: MouseEvent) {
 }
 function wheel(event: WheelEvent) {
   event.preventDefault();
-  if (event.ctrlKey || event.metaKey)
-    viewport.value = zoomCanvasAt(
-      viewport.value,
-      viewport.value.zoom * Math.exp(-event.deltaY * 0.005),
-      localPoint(event),
-    );
-  else
-    viewport.value = {
-      ...viewport.value,
-      x: viewport.value.x - event.deltaX,
-      y: viewport.value.y - event.deltaY,
-    };
+  if (!event.deltaY) {
+    panBy(-event.deltaX, 0);
+    return;
+  }
+  const unit =
+    event.deltaMode === 1
+      ? 16
+      : event.deltaMode === 2
+        ? surfaceSize.value.height
+        : 1;
+  const step = Math.max(-0.4, Math.min(0.4, event.deltaY * unit * 0.0016));
+  viewport.value = zoomCanvasAt(
+    viewport.value,
+    viewport.value.zoom * Math.exp(-step),
+    localPoint(event),
+  );
 }
 function zoomBy(factor: number) {
   viewport.value = zoomCanvasAt(viewport.value, viewport.value.zoom * factor, {
@@ -352,7 +477,7 @@ function fit() {
 }
 function autoLayout() {
   if (props.disabled) return;
-  positions.value = reconcileCanvasPositions(ids.value);
+  positions.value = arrangedPositions();
   fit();
   status.value = "已按执行顺序排列节点，执行顺序未改变";
 }
@@ -363,42 +488,17 @@ function panBy(x: number, y: number) {
     y: viewport.value.y + y,
   };
 }
-function nudgeSelected(x: number, y: number) {
-  if (!props.selectedId || props.disabled) return;
-  const point = positions.value[props.selectedId];
-  if (point)
-    positions.value[props.selectedId] = clampCanvasPoint({
-      x: point.x + x,
-      y: point.y + y,
-    });
-}
-function connectFrom(node: SopNode) {
-  connecting.value = connecting.value === node.id ? undefined : node.id;
-  const point = positions.value[node.id];
-  pointerWorld.value = point
-    ? { x: point.x + 320, y: point.y + 74 }
-    : undefined;
-  status.value = connecting.value
-    ? `请选择目标节点的输入，将“${name(node)}”移到目标之前；按 Escape 取消`
-    : "已取消连线";
-}
 function connectTo(node: SopNode) {
-  if (!connecting.value || props.disabled) return;
-  const source = connecting.value;
-  const next = connectLinearNodes(ids.value, source, node.id);
-  connecting.value = undefined;
-  if (next.join("\0") === ids.value.join("\0")) {
-    status.value = "执行顺序未改变";
-    return;
-  }
-  emit("reorder", next);
-  status.value = "已更新连线与执行顺序，请保存草稿";
+  if (connecting.value && !props.disabled)
+    emit("connect", connecting.value, node.id);
+  cancelWire();
 }
 function keydown(event: KeyboardEvent) {
   if (event.key === "Escape") {
-    connecting.value = undefined;
+    if (!connecting.value) emit("exit-focus");
+    cancelWire();
+    selectedEdge.value = undefined;
     spaceHeld.value = false;
-    helpOpen.value = false;
     status.value = "已取消画布操作";
     return;
   }
@@ -446,14 +546,18 @@ function keyup(event: KeyboardEvent) {
   if (event.code === "Space") spaceHeld.value = false;
 }
 function resetSpace() {
+  cancelWire();
   spaceHeld.value = false;
+}
+function measureSurface() {
+  const bounds = viewportElement.value?.getBoundingClientRect();
+  if (bounds)
+    surfaceSize.value = { width: bounds.width, height: bounds.height };
 }
 function focusNode(id: string, bottomInset = 0) {
   const point = positions.value[id];
   if (!point) return;
-  const bounds = viewportElement.value?.getBoundingClientRect();
-  if (bounds)
-    surfaceSize.value = { width: bounds.width, height: bounds.height };
+  measureSurface();
   const availableHeight = Math.max(64, surfaceSize.value.height - bottomInset);
   const zoom = Math.min(
     viewport.value.zoom,
@@ -469,35 +573,38 @@ function focusNode(id: string, bottomInset = 0) {
 }
 defineExpose({ focusNode });
 function focusSelected() {
-  if (props.selectedId) focusNode(props.selectedId);
+  if (props.selectedId) focusNode(props.selectedId, props.run ? 60 : 0);
 }
-watch(
-  () => props.selectedId,
-  async () => {
-    if (!mounted || interaction) return;
-    await nextTick();
-    const point = props.selectedId && positions.value[props.selectedId];
-    if (!point) return;
-    const { x, y, zoom } = viewport.value;
-    if (
-      point.x * zoom + x < 0 ||
-      (point.x + CANVAS_NODE_WIDTH) * zoom + x > surfaceSize.value.width ||
-      point.y * zoom + y < 0 ||
-      (point.y + CANVAS_NODE_HEIGHT) * zoom + y > surfaceSize.value.height - 70
-    )
-      focusSelected();
-  },
-);
+watch([() => props.selectedId, () => props.inspecting], async () => {
+  if (!mounted || interaction) return;
+  await nextTick();
+  measureSurface();
+  const point = props.selectedId && positions.value[props.selectedId];
+  if (!point) return;
+  const { x, y, zoom } = viewport.value;
+  if (
+    point.x * zoom + x < 0 ||
+    (point.x + CANVAS_NODE_WIDTH + (props.inspecting ? 18 : 0)) * zoom + x >
+      surfaceSize.value.width ||
+    point.y * zoom + y < 0 ||
+    (point.y + CANVAS_NODE_HEIGHT) * zoom + y > surfaceSize.value.height - 70
+  )
+    focusSelected();
+});
 onMounted(() => {
   mounted = true;
+  measureSurface();
   loadLayout();
-  const resize = () => {
-    const bounds = viewportElement.value?.getBoundingClientRect();
-    if (bounds)
-      surfaceSize.value = { width: bounds.width, height: bounds.height };
-  };
-  resize();
-  observer = new ResizeObserver(resize);
+  if (props.run) focusSelected();
+  observer = new ResizeObserver(() => {
+    measureSurface();
+    if (
+      props.run &&
+      surfaceSize.value.width > 0 &&
+      surfaceSize.value.height > 0
+    )
+      focusSelected();
+  });
   if (viewportElement.value) observer.observe(viewportElement.value);
   window.addEventListener("keyup", keyup);
   window.addEventListener("blur", resetSpace);
@@ -521,7 +628,7 @@ onBeforeUnmount(() => {
         'is-connecting': connecting,
       }"
       tabindex="0"
-      aria-label="画布操作区，方向键平移，加减号缩放，0 显示全部"
+      aria-label="画布操作区，滚轮缩放，右键拖动平移，方向键平移，加减号缩放，0 显示全部"
       :data-zoom="viewport.zoom"
       :style="{
         backgroundSize: `${22 * viewport.zoom}px ${22 * viewport.zoom}px`,
@@ -531,6 +638,7 @@ onBeforeUnmount(() => {
       @pointermove="pointerMove"
       @pointerup="endPointer"
       @pointercancel="endPointer"
+      @lostpointercapture="wire && cancelWire()"
       @wheel="wheel"
       @keydown="keydown"
       @keyup="keyup"
@@ -553,6 +661,34 @@ onBeforeUnmount(() => {
             </marker>
           </defs>
           <path
+            v-if="firstPosition"
+            :d="
+              curve(
+                { x: start.x + 128, y: start.y + 28 },
+                { x: firstPosition.x, y: firstPosition.y + 74 },
+              )
+            "
+            :marker-end="`url(#${edgeMarkerId})`"
+          />
+          <path
+            v-for="edge in paths"
+            :key="'hit-' + edge.id"
+            class="sop-wire-hit"
+            :data-from="edge.from"
+            :data-to="edge.to"
+            :d="edge.path"
+            @pointerdown.stop="
+              !disabled &&
+              !connecting &&
+              $event.button === 0 &&
+              (selectedEdge = {
+                from: edge.from,
+                to: edge.to,
+                ...worldPoint($event),
+              })
+            "
+          />
+          <path
             v-for="edge in paths"
             :key="edge.id"
             :d="edge.path"
@@ -565,9 +701,18 @@ onBeforeUnmount(() => {
             class="is-preview"
             :marker-end="`url(#${edgeMarkerId})`"
           />
+          <g
+            v-for="edge in paths.filter((e) => e.label)"
+            :key="'branch-' + edge.id"
+            class="sop-branch-edge"
+            :transform="'translate(' + edge.x + ',' + edge.y + ')'"
+          >
+            <rect x="-21" y="-12" width="42" height="24" rx="8" />
+            <text text-anchor="middle" y="4">{{ edge.label }}</text>
+          </g>
         </svg>
         <div
-          v-if="nodes.length"
+          v-if="firstPosition"
           class="sop-canvas-terminal is-start"
           :style="pointStyle(start)"
         >
@@ -583,6 +728,11 @@ onBeforeUnmount(() => {
             'is-dragging': draggingId === item.id,
             'is-invalid': invalidNodeIds?.includes(item.id),
             'is-source': connecting === item.id,
+            'is-running': run?.currentNodeId === item.id,
+            'is-complete': steps.get(item.id)?.status === 'approved',
+            'is-excluded': steps.get(item.id)?.branchExcluded,
+            'is-drop-target':
+              connecting && dropTarget === item.id && connecting !== item.id,
           }"
           :style="pointStyle(positions[item.id])"
         >
@@ -600,7 +750,11 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="sop-canvas-node-select"
-            :aria-label="`配置节点 ${index + 1} ${name(item)}`"
+            :aria-label="
+              run
+                ? `查看节点 ${name(item)} ${stepLabel(item.id)}`
+                : `配置节点 ${index + 1} ${name(item)}`
+            "
             :aria-pressed="selectedId === item.id"
             @focus="emit('select', item.id, false)"
             @pointerdown.stop="beginNode($event, item)"
@@ -625,9 +779,25 @@ onBeforeUnmount(() => {
             <span
               class="sop-canvas-node-goal"
               :title="item.goal || '点击配置节点目标与执行要求'"
+              ><b v-if="item.branch" class="sop-branch-badge"
+                >条件分支 ·
+                {{ item.branch.source === "brief" ? "任务描述" : "产物"
+                }}{{
+                  { equals: "等于", contains: "包含", excludes: "不包含" }[
+                    item.branch.operator
+                  ]
+                }}「{{ item.branch.value || "待填写" }}」</b
               >{{ item.goal || "点击配置节点目标与执行要求" }}</span
             >
-            <span class="sop-canvas-node-meta">
+            <span class="sop-canvas-node-meta" v-if="run"
+              ><strong
+                >{{ run.currentNodeId === item.id ? "当前 · " : ""
+                }}{{ stepLabel(item.id) }}</strong
+              ><span v-if="steps.get(item.id)?.revision"
+                >产物 r{{ steps.get(item.id)?.revision }}</span
+              ></span
+            >
+            <span class="sop-canvas-node-meta" v-else>
               <span>
                 <UserOutlined
                   v-if="item.executionMode === 'human'"
@@ -651,6 +821,46 @@ onBeforeUnmount(() => {
               </span>
             </span>
           </button>
+          <button
+            v-if="
+              inspecting && item.id === selectedId && !disabled && !connecting
+            "
+            type="button"
+            class="sop-insert-after"
+            :aria-label="'在「' + name(item) + '」后添加节点'"
+            title="在此节点后添加"
+            @pointerdown.stop
+            @click.stop="emit('insert-after', item.id)"
+          >
+            <PlusOutlined aria-hidden="true" />
+          </button>
+          <div
+            v-if="!disabled && !connecting"
+            class="sop-node-tools"
+            @pointerdown.stop
+          >
+            <button
+              type="button"
+              :aria-label="'复制节点 ' + name(item)"
+              title="复制节点"
+              @click.stop="emit('duplicate', item.id)"
+            >
+              <svg viewBox="0 0 24 24">
+                <rect x="8" y="8" width="12" height="13" rx="2" />
+                <path d="M15 5V3H4v13h2" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              :aria-label="'删除节点 ' + name(item)"
+              title="删除节点"
+              @click.stop="emit('remove', item.id)"
+            >
+              <svg viewBox="0 0 24 24">
+                <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" />
+              </svg>
+            </button>
+          </div>
           <span
             v-if="invalidNodeIds?.includes(item.id)"
             class="sop-canvas-validation"
@@ -665,19 +875,39 @@ onBeforeUnmount(() => {
             :aria-label="`连接 ${name(item)} 的输出`"
             :aria-pressed="connecting === item.id"
             :disabled="disabled"
-            @pointerdown.stop
-            @click.stop="connectFrom(item)"
+            title="拖到目标节点，或点击后选择输入端口"
+            @pointerdown.stop="beginWire($event, item)"
+            @click.stop="
+              if ($event.detail === 0) {
+                connecting = item.id;
+                pointerWorld = positions[item.id];
+              }
+            "
           >
             <span />
           </button>
         </article>
-        <div
-          v-if="nodes.length"
-          class="sop-canvas-terminal is-finish"
-          :style="pointStyle(finish)"
+        <button
+          v-if="
+            selectedEdge &&
+            !disabled &&
+            paths.some(
+              (p) => p.from === selectedEdge?.from && p.to === selectedEdge?.to,
+            )
+          "
+          type="button"
+          class="sop-cut-edge"
+          :style="pointStyle(selectedEdge)"
+          aria-label="删除连线"
+          title="删除连线"
+          @pointerdown.stop
+          @click.stop="
+            emit('disconnect', selectedEdge.from, selectedEdge.to);
+            selectedEdge = undefined;
+          "
         >
-          <FlagOutlined aria-hidden="true" /><span>结束</span>
-        </div>
+          <DisconnectOutlined />
+        </button>
       </div>
       <div v-if="!nodes.length" class="sop-canvas-empty" @pointerdown.stop>
         <span class="sop-canvas-empty-icon" aria-hidden="true">
@@ -696,11 +926,11 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <div v-if="connecting" class="sop-canvas-connect-banner" role="status">
-      <span>选择目标节点左侧输入，调整执行顺序</span
+      <span>拖到目标节点，或点击左侧输入端口</span
       ><button
         type="button"
         @click="
-          connecting = undefined;
+          cancelWire();
           status = '已取消连线';
         "
       >
@@ -711,8 +941,9 @@ onBeforeUnmount(() => {
       画布位置暂未保存在本机；工作流内容仍可正常保存。
     </div>
     <div class="sop-canvas-caption" aria-hidden="true">
-      <span class="sop-canvas-caption-dot" />{{ nodes.length }}
-      个节点<span>·</span>线性工作流
+      <span class="sop-canvas-caption-dot" />{{ nodes.length }} 个节点<span
+        >·</span
+      >{{ paths.length + " 条连线" }}
     </div>
     <div class="sop-canvas-controls" aria-label="画布工具" @pointerdown.stop>
       <button
@@ -756,6 +987,7 @@ onBeforeUnmount(() => {
       </button>
       <button
         type="button"
+        v-if="!run"
         aria-label="自动排列节点"
         title="按执行顺序自动排列"
         :disabled="disabled || !nodes.length"
@@ -765,70 +997,65 @@ onBeforeUnmount(() => {
       </button>
       <button
         type="button"
-        aria-label="画布操作说明"
-        title="操作说明"
-        :aria-expanded="helpOpen"
-        @click="helpOpen = !helpOpen"
+        v-if="!run"
+        aria-label="校验配置"
+        title="校验配置"
+        :disabled="disabled"
+        @click="emit('check')"
+      >
+        <CheckCircleOutlined aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        title="运行记录"
+        aria-label="运行记录"
+        @click="emit('records')"
+      >
+        <HistoryOutlined aria-hidden="true" />
+      </button>
+      <button
+        v-if="run"
+        type="button"
+        title="刷新运行"
+        aria-label="刷新运行"
+        @click="emit('refresh')"
+      >
+        <ReloadOutlined aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        :aria-label="focused ? '退出专注模式' : '专注模式'"
+        :aria-pressed="focused"
+        :title="focused ? '退出专注模式' : '专注模式'"
+        @click="emit('toggle-focus')"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          fill="none"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.8"
+          aria-hidden="true"
+        >
+          <path v-if="focused" d="M3 9h6V3M15 3v6h6M3 15h6v6M21 15h-6v6" />
+          <path
+            v-else
+            d="M4 10 4 4h6M14 4h6v6M4 14v6h6M20 14v6h-6M5 5l5 5M19 5l-5 5M5 19l5-5M19 19l-5-5"
+          />
+        </svg>
+      </button>
+      <RouterLink
+        class="sop-guide-link"
+        to="/sop/tutorial?from=canvas"
+        target="_blank"
+        rel="noopener"
+        aria-label="SOP 实用教程"
+        title="SOP 实用教程（新标签页）"
       >
         <QuestionCircleOutlined aria-hidden="true" />
-      </button>
+      </RouterLink>
     </div>
-    <aside v-if="helpOpen" class="sop-canvas-help" aria-label="画布操作说明">
-      <strong>画布操作</strong>
-      <p>拖动空白处平移 · 拖动节点调整位置</p>
-      <p>Ctrl + 滚轮缩放 · 点击输出再点击输入连接</p>
-      <p>Tab 选中节点后，方向键移动节点位置。右侧上移、下移可调整执行顺序。</p>
-      <div class="sop-canvas-pan-tools" aria-label="平移画布">
-        <button type="button" aria-label="向左平移画布" @click="panBy(80, 0)">
-          ←</button
-        ><button type="button" aria-label="向上平移画布" @click="panBy(0, 80)">
-          ↑</button
-        ><button type="button" aria-label="向下平移画布" @click="panBy(0, -80)">
-          ↓</button
-        ><button type="button" aria-label="向右平移画布" @click="panBy(-80, 0)">
-          →</button
-        ><button type="button" :disabled="!selectedNode" @click="focusSelected">
-          定位选中节点
-        </button>
-      </div>
-      <template v-if="selectedNode">
-        <p class="sop-canvas-help-node-label">移动选中节点（仅位置）</p>
-        <div class="sop-canvas-pan-tools" aria-label="移动选中节点">
-          <button
-            type="button"
-            aria-label="向左移动节点"
-            :disabled="disabled"
-            @click="nudgeSelected(-32, 0)"
-          >
-            ←
-          </button>
-          <button
-            type="button"
-            aria-label="向上移动节点"
-            :disabled="disabled"
-            @click="nudgeSelected(0, -32)"
-          >
-            ↑
-          </button>
-          <button
-            type="button"
-            aria-label="向下移动节点"
-            :disabled="disabled"
-            @click="nudgeSelected(0, 32)"
-          >
-            ↓
-          </button>
-          <button
-            type="button"
-            aria-label="向右移动节点"
-            :disabled="disabled"
-            @click="nudgeSelected(32, 0)"
-          >
-            →
-          </button>
-        </div>
-      </template>
-    </aside>
     <span class="sop-canvas-sr-status" role="status" aria-live="polite">{{
       status
     }}</span>

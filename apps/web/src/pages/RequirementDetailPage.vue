@@ -62,6 +62,7 @@ import { requirementResponsibilityMembers } from "../features/requirements/proje
 import { stageTransitionNeedsNote } from "../features/requirements/stage-transition";
 import ProjectTasksPanel from "../features/projects/ProjectTasksPanel.vue";
 import { clearResourceDrafts } from "../features/requirements/resource-draft";
+import SopRequirementRuns from "../features/sop/SopRequirementRuns.vue";
 const route = useRoute();
 const router = useRouter();
 // 详情路由按 fullPath 缓存（router/index.ts 中的 keepAlive），每个页面实例固定对应一个需求；
@@ -1093,6 +1094,7 @@ function openSourcePoint(pointId: number) {
                     </div>
                   </div>
                 </el-form>
+                <SopRequirementRuns :requirement-id="item.id" />
               </div>
             </div>
           </el-tab-pane>

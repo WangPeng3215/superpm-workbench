@@ -10,8 +10,14 @@ import type {
 import { sopApi } from "../../api/sop";
 import { ApiError, errorMessage } from "../../api/client";
 import "./sop-capabilities.css";
+import SopLocalSkills from "./SopLocalSkills.vue";
+import SopSkillDeploy from "./SopSkillDeploy.vue";
+function refreshSkills() {
+  emit("changed");
+  void loadCapabilities();
+}
 
-const emit = defineEmits<{ changed: [] }>();
+const emit = defineEmits<{ closed: []; changed: [] }>();
 const open = ref(false);
 const capabilities = ref<SopCapability[]>([]);
 const filter = ref<"all" | "builtin" | "skill" | "mcp">("all");
@@ -65,7 +71,9 @@ const skillNeedsPreview = computed(
     form.kind === "skill" &&
     (creating.value ||
       previewRequired.value ||
-      form.directory.trim() !== detail.value?.skill?.sourceDirectory ||
+      form.directory.trim() !==
+        (detail.value?.skill?.originalDirectory ??
+          detail.value?.skill?.sourceDirectory) ||
       preview.value !== null),
 );
 watch(
@@ -158,7 +166,8 @@ function installDetail(value: SopCapability) {
     name: value.name,
     description: value.description,
     version: value.version,
-    directory: value.skill?.sourceDirectory ?? "",
+    directory:
+      value.skill?.originalDirectory ?? value.skill?.sourceDirectory ?? "",
     serverKey: value.mcp?.serverKey ?? "",
     toolNames: value.mcp?.toolNames.join("\n") ?? "",
   });
@@ -193,7 +202,10 @@ async function previewLocalSkill() {
   error.value = "";
   preview.value = null;
   try {
-    const value = await sopApi.previewSkill({ directory });
+    const value = await sopApi.previewSkill({
+      directory,
+      capturePackage: true,
+    });
     if (
       current(epoch) &&
       form.kind === "skill" &&
@@ -248,6 +260,7 @@ async function saveCapability() {
         ? {
             directory: preview.value!.directory,
             expectedDigest: preview.value!.digest,
+            capturePackage: true,
           }
         : {}
       : {
@@ -301,7 +314,7 @@ async function setEnabled(enabled: boolean) {
   if (!enabled) {
     try {
       await ElMessageBox.confirm(
-        "停用后不能用于新的发布。已有发布和试跑继续使用固定快照。",
+        "停用后不能用于新的发布。已有发布和运行继续使用固定快照。",
         "停用能力",
         {
           confirmButtonText: "停用",
@@ -335,6 +348,7 @@ defineExpose({ openCenter });
 
 <template>
   <el-drawer
+    @closed="emit('closed')"
     v-model="open"
     title="能力中心"
     size="min(960px, 100vw)"
@@ -345,6 +359,7 @@ defineExpose({ openCenter });
       <p>登记本机已有 Skill 和 Harness 已配置的 MCP，供工作流节点引用。</p>
       <p class="sop-muted">保存登记后仍需 Harness 在实际执行环境检查可用性。</p>
     </div>
+    <SopLocalSkills v-if="open" @changed="refreshSkills" />
     <div class="sop-capability-toolbar">
       <el-input
         v-model="keyword"
@@ -384,8 +399,7 @@ defineExpose({ openCenter });
               :disabled="working"
               @click="selectCapability(item)"
             >
-              <strong>{{ item.name }}</strong
-              ><span
+              <strong>{{ item.name }}</strong><span
                 >{{ item.kind === "skill" ? "Skill" : "MCP" }} ·
                 {{ item.builtin ? "内置" : "我的" }} ·
                 {{ item.enabled ? "已启用" : "已停用" }}</span
@@ -452,12 +466,10 @@ defineExpose({ openCenter });
                   placeholder="例如 C:\Users\you\.agents\skills\review"
                 />
                 <p class="sop-hint">
-                  只读取所填目录的
-                  SKILL.md；不执行脚本、不扫描子目录。正文中的资源与依赖由
-                  Harness 检查。
+                  保存完整目录快照，含脚本和资源。请先移除敏感文件。不会执行脚本。
                 </p>
                 <el-button :loading="working" @click="previewLocalSkill">{{
-                  detail ? "重新读取并预览" : "预览 SKILL.md"
+                  detail ? "重新读取并预览" : "预览完整包"
                 }}</el-button></el-form-item
               >
               <div
@@ -470,6 +482,7 @@ defineExpose({ openCenter });
                 <p class="sop-muted">
                   来源：{{
                     preview?.directory ??
+                    detail?.skill?.originalDirectory ??
                     detail?.skill?.sourceDirectory ??
                     detail?.skill?.source
                   }}
@@ -477,6 +490,15 @@ defineExpose({ openCenter });
                 <p class="sop-capability-digest">
                   SHA-256：{{ preview?.digest ?? detail?.digest }}
                 </p>
+                <p v-if="preview?.fileCount">
+                  {{ preview.fileCount }} 个文件 · {{ preview.totalBytes }} 字节
+                </p>
+                <SopSkillDeploy
+                  v-if="open && detail?.skill?.packageDigest && !preview"
+                  :key="detail.id + detail.revision"
+                  :id="detail.id"
+                  :current-digest="detail.digest"
+                />
                 <pre>{{
                   preview?.instructions ?? detail?.skill?.instructions
                 }}</pre>

@@ -687,6 +687,64 @@ describe("standalone SOP execution", () => {
     }
   });
 
+  it("checks independent permissions on existing Harness grants and restricts changes to the owner", () => {
+    const binding = own(() =>
+      service.createHarnessBinding({ name: "旧式绑定" }),
+    );
+    expect(binding.permissions).toEqual({
+      execute: true,
+      requirementRead: false,
+      memorySync: false,
+    });
+    own(() => service.publish({ expectedVersion: 1 }));
+    const request = {
+      title: "授权变更",
+      brief: "校验",
+      idempotencyKey: "auth-check-01",
+    };
+    const started = service.startHarnessExecution(
+      binding.harnessToken,
+      request,
+    );
+    const permissions = {
+      execute: false,
+      requirementRead: true,
+      memorySync: true,
+    };
+    expect(() =>
+      other(() =>
+        service.updateHarnessBindingPermissions(binding.id, permissions),
+      ),
+    ).toThrowError(expect.objectContaining({ code: "NOT_FOUND" }));
+    expect(
+      own(() =>
+        service.updateHarnessBindingPermissions(binding.id, permissions),
+      ),
+    ).toEqual(expect.objectContaining({ permissions }));
+    expect(
+      own(() => service.listHarnessBindings()).bindings[0].permissions,
+    ).toEqual(permissions);
+    expect(() =>
+      service.startHarnessExecution(binding.harnessToken, request),
+    ).toThrowError(expect.objectContaining({ code: "UNAUTHORIZED" }));
+    expect(() =>
+      service.getExecutionForHarness(binding.harnessToken, started.runId),
+    ).toThrowError(expect.objectContaining({ code: "UNAUTHORIZED" }));
+    own(() =>
+      service.updateHarnessBindingPermissions(binding.id, binding.permissions),
+    );
+    expect(
+      service.getExecutionForHarness(binding.harnessToken, started.runId).run
+        .id,
+    ).toBe(started.runId);
+    own(() => service.revokeHarnessBinding(binding.id));
+    expect(() =>
+      own(() =>
+        service.updateHarnessBindingPermissions(binding.id, permissions),
+      ),
+    ).toThrow();
+  });
+
   it("binds Harness start, run controls, pause/resume, idempotency and revocation to one account capability", () => {
     const binding = own(() =>
       service.createHarnessBinding({ name: "Codex 本机", expiresInDays: 30 }),

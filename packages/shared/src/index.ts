@@ -1,4 +1,5 @@
 import { z } from "zod";
+export * from "./skill-manager.js";
 export * from "./sop.js";
 export * from "./sop-library.js";
 export * from "./sop-capabilities.js";

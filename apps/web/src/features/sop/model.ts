@@ -249,8 +249,9 @@ export function formatSopDate(value: string) {
 
 // Run continuation guidance contains identifiers only; Harness credentials stay local.
 export function executionPrompt(runId: number, nodeName?: string) {
-  return `请在当前 Agent Harness 中继续 superPM SOP 试跑，runId: ${runId}。
+  return `请在当前 Agent Harness 中继续 superPM SOP 运行，runId: ${runId}。
 请读取并遵循 superpm-sop Skill。${nodeName ? `当前节点：${nodeName}。` : ""}身份授权只从当前 Harness 的本机安全配置获取；不要向用户索取、放入提示词或工具参数、输出或记录授权密钥。
+若支持 sop.execution.current，先核对本会话的运行和关联需求。若与目标不符，停止并提示用户核实。换会话时经用户明确授权调用 sop.execution.takeover，等待用户在运行详情确认后再继续。
 1. 使用 runId 调用 SOP Harness 工具读取当前状态、节点、固定版本 Skill、资源、前序已确认产物和真实输入；如果该运行已暂停，先通过 Harness 恢复。
 2. 完整阅读当前节点要求的每个固定 Skill 及其资源，严格按目标、输入、输出和完成条件执行。缺少资料时最多提出三个关键问题；需要访谈、开发、测试、上线或效果数据时等待真实材料，禁止编造结果。
 3. 使用 runId 提交当前节点成果或补充资料；版本冲突时重新读取当前状态，不覆盖较新内容。

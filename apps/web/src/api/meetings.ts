@@ -8,6 +8,11 @@ import type {
 import { request } from "./client";
 
 export const meetingApi = {
+  uploadImage: (data: string, meetingId?: number) =>
+    request<{ src: string }>("/meetings/images", {
+      method: "POST",
+      body: JSON.stringify({ data, meetingId }),
+    }),
   list(query: MeetingListQuery = {}) {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(query))

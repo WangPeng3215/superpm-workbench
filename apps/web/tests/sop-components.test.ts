@@ -2,13 +2,19 @@ import { readFileSync } from "node:fs";
 import { compileScript, compileTemplate, parse } from "@vue/compiler-sfc";
 import { ModuleKind, ScriptTarget, transpileModule } from "typescript";
 import * as vue from "vue";
+import * as icons from "@element-plus/icons-vue";
 import * as shared from "@superpm/shared";
+import recommendedConfig from "../src/features/sop/recommended-workflow.json";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as model from "../src/features/sop/model";
 import * as auth from "../src/stores/auth";
 import { ApiError, errorMessage } from "../src/api/client";
 
 const api = {
+  scanSkills: vi.fn(),
+  skillVersions: vi.fn(),
+  previewDeployment: vi.fn(),
+  deploySkill: vi.fn(),
   listCapabilities: vi.fn(),
   getCapability: vi.fn(),
   previewSkill: vi.fn(),
@@ -45,7 +51,11 @@ const api = {
   getRun: vi.fn(),
   harnessBindings: vi.fn(),
   createHarnessBinding: vi.fn(),
+  updateHarnessBindingPermissions: vi.fn(),
   revokeHarnessBinding: vi.fn(),
+  listRunsForRequirement: vi.fn(),
+  previewRequirementSync: vi.fn(),
+  confirmRequirementSync: vi.fn(),
   feedback: vi.fn(),
   createFeedback: vi.fn(),
   exportFeedback: vi.fn(),
@@ -55,6 +65,7 @@ const message = { success: vi.fn(), warning: vi.fn() };
 const focusCanvasNode = vi.fn();
 const disposers: (() => void)[] = [];
 const route = vue.reactive({ query: {} as Record<string, string> });
+const routerPush = vi.fn(async () => undefined);
 const definition = () => ({
   name: "产品 SOP",
   description: "",
@@ -103,7 +114,7 @@ const replaceRoute = vi.fn(
 const run = () =>
   ({
     id: 7,
-    title: "试跑",
+    title: "运行",
     brief: "真实需求",
     version: 3,
     sopVersion: 1,
@@ -191,14 +202,17 @@ function mount(
   const module = { exports: {} as { default: any } };
   const require = (name: string): unknown => {
     if (name === "vue") return vue;
+    if (name === "@element-plus/icons-vue") return icons;
     if (name === "vue-router")
       return {
         useRoute: () => route,
-        useRouter: () => ({ replace: replaceRoute }),
+        useRouter: () => ({ replace: replaceRoute, push: routerPush }),
         onBeforeRouteLeave: vi.fn(),
         onBeforeRouteUpdate: vi.fn(),
       };
     if (name === "@superpm/shared") return shared;
+    if (name === "./recommended-workflow.json")
+      return { default: recommendedConfig };
     if (name === "element-plus")
       return { ElMessage: message, ElMessageBox: { confirm } };
     if (name.endsWith("/api/sop")) return { sopApi: api };
@@ -300,6 +314,8 @@ function mount(
     setup: () => () => vue.h(component, renderProps.value),
   });
   for (const name of [
+    "RouterLink",
+    "ElInputNumber",
     "ElButton",
     "ElDropdown",
     "ElDropdownMenu",
@@ -329,7 +345,9 @@ function mount(
           vue.h(
             name === "ElButton" ? "button" : "div",
             attrs,
-            slots.default?.(),
+            name === "ElDialog"
+              ? [...(slots.default?.() ?? []), ...(slots.footer?.() ?? [])]
+              : slots.default?.(),
           ),
     });
   }
@@ -345,6 +363,7 @@ function mount(
 beforeEach(() => {
   vi.resetAllMocks();
   route.query = {};
+  routerPush.mockClear();
   api.overview.mockResolvedValue({
     template: template(),
     skills,
@@ -376,6 +395,75 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("Skill Manager", () => {
+  it("discards a late preview after the selected target changes", async () => {
+    api.skillVersions.mockResolvedValue([{ digest: "abc", version: "1" }]);
+    const state = mount("SopSkillDeploy.vue", { id: "sample" });
+    await state.start();
+    state.selected.value = ["Codex"];
+    let finish!: (value: unknown) => void;
+    api.previewDeployment.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const pending = state.preview();
+    state.selected.value = ["Qoder"];
+    finish({ digest: "stale", targets: [{ action: "create" }] });
+    await pending;
+    await state.deploy();
+    expect(state.plan.value).toBeUndefined();
+    expect(api.deploySkill).not.toHaveBeenCalled();
+  });
+  it("imports selected complete snapshots and refreshes discovery", async () => {
+    const item = {
+      directory: "/sample",
+      id: "sample",
+      name: "Sample",
+      digest: "abc",
+      status: "new",
+    };
+    api.scanSkills.mockResolvedValue([item]);
+    api.createCapability.mockResolvedValue({});
+    const state = mount("SopLocalSkills.vue", {});
+    await state.scan();
+    state.selected.value = [item];
+    await state.save();
+    expect(api.createCapability).toHaveBeenCalledWith(
+      expect.objectContaining({ capturePackage: true, expectedDigest: "abc" }),
+    );
+    expect(api.scanSkills).toHaveBeenCalledTimes(2);
+  });
+  it("blocks conflict and cancelled plans and confirms a reviewed selection", async () => {
+    api.skillVersions.mockResolvedValue([{ digest: "abc", version: "1" }]);
+    const state = mount("SopSkillDeploy.vue", { id: "sample" });
+    await state.start();
+    state.selected.value = [...shared.skillHarnesses];
+    api.previewDeployment
+      .mockResolvedValueOnce({
+        digest: "old",
+        targets: [{ action: "conflict" }],
+      })
+      .mockResolvedValue({ digest: "ok", targets: [{ action: "create" }] });
+    await state.preview();
+    await state.deploy();
+    expect(api.deploySkill).not.toHaveBeenCalled();
+    await state.preview();
+    state.cancel();
+    await state.deploy();
+    expect(api.deploySkill).not.toHaveBeenCalled();
+    await state.start();
+    state.selected.value = [...shared.skillHarnesses];
+    await state.preview();
+    await state.deploy();
+    expect(api.deploySkill).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedDigest: "ok",
+        harnesses: shared.skillHarnesses,
+      }),
+    );
+  });
+});
 describe("custom workflow design interactions", () => {
   it("keeps the complete initial directory when a capability is saved before the first list finishes", async () => {
     const builtin = {
@@ -610,6 +698,7 @@ describe("custom workflow design interactions", () => {
     expect(state.overview.value.mcps).toEqual([{ id: "fresh" }]);
     expect(state.overview.value.skills).toEqual([]);
   });
+
   it("shows frozen MCP requirements and the selected node's reported environment checks", () => {
     const value = run();
     value.definition.nodes[0].mcpIds = ["frozen-mcp"];
@@ -865,6 +954,19 @@ describe("custom workflow design interactions", () => {
       expect(state.importPreview.value.config).toEqual(config);
     },
   );
+  it("offers the recommended workflow on an empty account and imports a private copy", async () => {
+    api.listLibraryTemplates.mockResolvedValue({ templates: [] });
+    const state = mount("SopTemplateLibrary.vue", { skills });
+    await state.openLibrary("workflow");
+    const item = state.filtered.value[0];
+    expect(item.name).toBe("标准功能需求设计 SOP");
+    await state.selectTemplate(item);
+    state.useTemplate();
+    expect(state.emitted).toContainEqual(["import", recommendedConfig]);
+    expect(api.getLibraryTemplate).not.toHaveBeenCalled();
+    state.kind.value = "node";
+    expect(state.filtered.value).toEqual([]);
+  });
   it("ends the file loading state when a pending read is superseded by an oversized file", async () => {
     const state = mount("SopTemplateLibrary.vue", { skills });
     state.openImport();
@@ -1074,8 +1176,7 @@ describe("custom workflow design interactions", () => {
     state.addNode();
     state.duplicateNode();
     state.deleteNode();
-    state.moveNode(1);
-    state.reorderNodes(initial.nodes.map((item) => item.id).reverse());
+    state.disconnect(initial.nodes[0].id, initial.nodes[1].id);
     await state.save();
     await state.publish();
     expect(state.draft.value).toEqual(initial);
@@ -1213,7 +1314,7 @@ describe("custom workflow design interactions", () => {
     expect(renderedText(state.host)).toContain("来源版本已变化，请重新预览");
     expect(state.detail.value.config).toEqual(config);
   });
-  it("inserts independent template snapshots after selection and preserves unsaved edits", async () => {
+  it("adds unconnected template snapshots and preserves unsaved edits", async () => {
     const value = workflow();
     value.template.draft.nodes = definition().nodes.slice(0, 2);
     const state = mount("SopDefinitionEditor.vue", {
@@ -1231,9 +1332,9 @@ describe("custom workflow design interactions", () => {
       state.draft.value.nodes.map((item: shared.SopNode) => item.name),
     ).toEqual([
       definition().nodes[0].name,
-      config.content.name,
-      config.content.name,
       definition().nodes[1].name,
+      config.content.name,
+      config.content.name,
     ]);
     expect(
       new Set(state.draft.value.nodes.map((item: shared.SopNode) => item.id))
@@ -1241,7 +1342,7 @@ describe("custom workflow design interactions", () => {
     ).toBe(4);
     state.node.value.goal = "单独编辑";
     expect(config.content.goal).not.toBe("单独编辑");
-    expect(state.draft.value.nodes[1].goal).not.toBe("单独编辑");
+    expect(state.draft.value.nodes[2].goal).not.toBe("单独编辑");
     expect(state.draft.value.name).toBe("尚未保存");
     expect(state.dirty.value).toBe(true);
     state.busy.value = true;
@@ -1300,7 +1401,7 @@ describe("custom workflow design interactions", () => {
     expect(state.emitted).toContainEqual(["delete", "workflow-b"]);
   });
 
-  it("adds thirteen blank nodes, duplicates fresh IDs, reorders selection and deletes the selected node", async () => {
+  it("adds thirteen blank nodes, duplicates fresh IDs, connects selection and deletes the selected node", async () => {
     const value = workflow();
     const state = mount(
       "SopDefinitionEditor.vue",
@@ -1308,7 +1409,7 @@ describe("custom workflow design interactions", () => {
       true,
     );
     for (let i = 0; i < 13; i++) {
-      button(state, "添加节点").props.onClick();
+      state.addNode();
       await vue.nextTick();
     }
     expect(state.draft.value.nodes).toHaveLength(13);
@@ -1318,12 +1419,13 @@ describe("custom workflow design interactions", () => {
     ).toBe(13);
     expect(state.node.value.skillIds).toEqual([]);
     expect(state.node.value).not.toHaveProperty("enabled");
-    expect(renderedText(state.host)).toContain("第 13 / 13 步");
+    expect(renderedText(state.host)).toContain("节点 13 / 13");
     const selectedId = state.node.value.id;
-    button(state, "上移节点").props.onClick();
-    await vue.nextTick();
-    expect(state.node.value.id).toBe(selectedId);
-    expect(state.draft.value.nodes[11].id).toBe(selectedId);
+    expect(
+      state.draft.value.nodes.every(
+        (n: shared.SopNode) => n.nextIds?.length === 0,
+      ),
+    ).toBe(true);
     button(state, "复制节点").props.onClick();
     await vue.nextTick();
     expect(state.node.value.id).not.toBe(selectedId);
@@ -1345,38 +1447,25 @@ describe("custom workflow design interactions", () => {
     expect(renderedText(state.host)).toContain("添加第一个节点");
   });
 
-  it("applies a full canvas order by stable IDs and rejects stale or malformed connections", async () => {
+  it("keeps links independent from node order, removes incident links only, and ignores stale edits", () => {
     const state = mount("SopDefinitionEditor.vue", {
       template: template(),
       skills,
     });
-    const initial = state.draft.value.nodes.map(
-      (item: shared.SopNode) => item.id,
-    );
-    const selected = state.selected.value;
-    const reordered = [...initial.slice(1), initial[0]];
-    state.reorderNodes(reordered);
-    expect(
-      state.draft.value.nodes.map((item: shared.SopNode) => item.id),
-    ).toEqual(reordered);
-    expect(state.selected.value).toBe(selected);
-    expect(state.dirty.value).toBe(true);
-    for (const invalid of [
-      initial.slice(1),
-      [...initial, initial[0]],
-      initial.map(() => initial[0]),
-      initial.map((id: string, i: number) => (i ? id : "missing")),
-    ]) {
-      state.reorderNodes(invalid);
-      expect(
-        state.draft.value.nodes.map((item: shared.SopNode) => item.id),
-      ).toEqual(reordered);
-    }
+    const nodes = state.draft.value.nodes;
+    const [a, b, c] = nodes;
+    state.connect(a.id, c.id);
+    expect(a.nextIds).toEqual([b.id, c.id]);
+    state.disconnect(a.id, b.id);
+    expect(a.nextIds).toEqual([c.id]);
+    state.connect(a.id, "missing");
+    expect(a.nextIds).toEqual([c.id]);
+    state.selectNode(b.id);
+    state.deleteNode();
+    expect(a.nextIds).toEqual([c.id]);
     state.busy.value = true;
-    state.reorderNodes(initial);
-    expect(
-      state.draft.value.nodes.map((item: shared.SopNode) => item.id),
-    ).toEqual(reordered);
+    state.disconnect(a.id, c.id);
+    expect(a.nextIds).toEqual([c.id]);
   });
 
   it("opens node properties when selected from the canvas and reveals invalid workflow settings", async () => {
@@ -1405,7 +1494,7 @@ describe("custom workflow design interactions", () => {
       { template: template(), skills },
       true,
     );
-    await button(state, "校验配置").props.onClick();
+    await state.check();
     await vue.nextTick();
     const resultPanels = () =>
       renderedNodes(
@@ -1420,7 +1509,7 @@ describe("custom workflow design interactions", () => {
     button(state, "关闭校验结果").props.onClick();
     await vue.nextTick();
     expect(resultPanels()).toHaveLength(0);
-    await button(state, "校验配置").props.onClick();
+    await state.check();
     await vue.nextTick();
     expect(resultPanels()).toHaveLength(1);
   });
@@ -1441,7 +1530,7 @@ describe("custom workflow design interactions", () => {
     expect(issue).toBeDefined();
     state.inspectorOpen.value = false;
     focusCanvasNode.mockClear();
-    const issueButton = button(state, "第 3 步：" + issue.message);
+    const issueButton = button(state, "节点 3：" + issue.message);
     await issueButton.props.onClick();
     expect(state.selected.value).toBe(value.draft.nodes[2]!.id);
     expect(state.inspectorOpen.value).toBe(true);
@@ -1476,7 +1565,7 @@ describe("custom workflow design interactions", () => {
       { template: template(), skills },
       true,
     );
-    await button(state, "校验配置").props.onClick();
+    await state.check();
     await vue.nextTick();
     const resultPanel = () =>
       renderedNodes(
@@ -1511,7 +1600,7 @@ describe("custom workflow design interactions", () => {
         item.nodeIndex === 2 && item.field === "prompt",
     );
     expect(issue).toBeDefined();
-    expect(button(state, "第 3 步：" + issue.message)).toBeDefined();
+    expect(button(state, "节点 3：" + issue.message)).toBeDefined();
   });
 
   it("saves incomplete draft with zero Skills and validates only publication", async () => {
@@ -1521,7 +1610,7 @@ describe("custom workflow design interactions", () => {
       { workflowId: value.id, template: value.template, skills },
       true,
     );
-    button(state, "添加节点").props.onClick();
+    state.addNode();
     await vue.nextTick();
     const saved = {
       ...value,
@@ -1533,7 +1622,7 @@ describe("custom workflow design interactions", () => {
       },
     };
     api.saveWorkflow.mockResolvedValueOnce(saved);
-    await button(state, "保存草稿").props.onClick();
+    await state.save();
     await vue.nextTick();
     expect(api.saveWorkflow).toHaveBeenCalledWith(value.id, {
       expectedVersion: 1,
@@ -1596,7 +1685,7 @@ describe("custom workflow design interactions", () => {
       { workflowId: value.id, template: value.template, skills },
       true,
     );
-    button(state, "添加节点").props.onClick();
+    state.addNode();
     await vue.nextTick();
     const setField = async (label: string, value: unknown) => {
       const field = renderedNodes(
@@ -2956,7 +3045,7 @@ describe("SOP run observation and Harness access", () => {
       runs: [
         {
           id: 7,
-          title: "试跑",
+          title: "运行",
           status: "active",
           currentNodeId: "intake",
           sopVersion: 3,
@@ -3027,11 +3116,27 @@ describe("SOP run observation and Harness access", () => {
     expect(writeText).toHaveBeenCalledWith('{"items":[{"id":1}]}');
   });
 
-  it("shows credential-free Harness continuation guidance without web run controls", async () => {
+  it("limits review to the current submission and prevents actions on historical revisions", () => {
+    const state = mount("SopRunDetail.vue", { run: run() });
+    expect(state.canApprove.value).toBe(true);
+    expect(state.canReturn.value).toBe(true);
+    state.selectedRevision.value = 1;
+    expect(state.canApprove.value).toBe(false);
+    expect(state.canReturn.value).toBe(false);
+    state.selectStep("research-plan");
+    expect(state.canApprove.value).toBe(false);
+    expect(state.canReturn.value).toBe(false);
+    const paused = mount("SopRunDetail.vue", {
+      run: { ...run(), status: "paused" },
+    });
+    expect(paused.canApprove.value).toBe(false);
+    expect(paused.canReturn.value).toBe(false);
+  });
+  it("shows credential-free Harness continuation guidance without lifecycle controls", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { clipboard: { writeText } });
     const state = mount("SopRunDetail.vue", { run: run() });
-    expect(state.approve).toBeUndefined();
+    expect(state.review).toBeTypeOf("function");
     expect(state.submitAction).toBeUndefined();
     expect(state.lifecycle).toBeUndefined();
     expect(state.addMaterial).toBeUndefined();
@@ -3063,7 +3168,7 @@ describe("SOP run observation and Harness access", () => {
           id: 12,
           name: "Local Codex",
           createdAt: "2026-12-10T12:00:00Z",
-          expiresAt: "2027-01-09T12:00:00Z",
+          expiresAt: "2099-01-09T12:00:00Z",
           revokedAt: null,
           lastUsedAt: null,
         },
@@ -3073,7 +3178,7 @@ describe("SOP run observation and Harness access", () => {
       id: 13,
       name: "Qoder",
       createdAt: "2026-12-10T12:00:00Z",
-      expiresAt: "2027-01-09T12:00:00Z",
+      expiresAt: "2099-01-09T12:00:00Z",
       revokedAt: null,
       lastUsedAt: null,
       harnessToken: "sop_harness_one_time_secret",
@@ -3103,5 +3208,293 @@ describe("SOP run observation and Harness access", () => {
     await state.create();
     expect(api.createHarnessBinding).not.toHaveBeenCalled();
     expect(state.error.value).toContain("1 到 365 天");
+  });
+
+  it("describes the full read scope and independently refreshes a changed permission", async () => {
+    const permissions = {
+      execute: true,
+      requirementRead: false,
+      memorySync: false,
+    };
+    const binding = {
+      id: 12,
+      name: "Local",
+      createdAt: "2026-12-10T12:00:00Z",
+      expiresAt: "2099-01-09T12:00:00Z",
+      revokedAt: null,
+      lastUsedAt: null,
+      permissions,
+    };
+    api.harnessBindings.mockResolvedValue({ bindings: [binding] });
+    api.updateHarnessBindingPermissions.mockResolvedValue({
+      ...binding,
+      permissions: { ...permissions, requirementRead: true },
+    });
+    const state = mount("SopHarnessBindings.vue", {}, true);
+    await state.load();
+    const text = renderedText(state.host);
+    for (const label of ["SOP 执行", "需求读取", "需求记忆同步"])
+      expect(text).toContain(label);
+    expect(text).toContain("绑定账号当前有权读取的全部个人和项目需求");
+    await state.updatePermission(12, "requirementRead", true);
+    expect(api.updateHarnessBindingPermissions).toHaveBeenCalledWith(12, {
+      execute: true,
+      requirementRead: true,
+      memorySync: false,
+    });
+    expect(state.bindings.value[0].permissions.requirementRead).toBe(true);
+  });
+
+  it("only syncs the linked run's active binding and currently accepted nonempty revision", async () => {
+    const value = run();
+    value.requirement = { id: 42, requirementNo: "REQ-42", name: "目标需求" };
+    value.steps[0].status = "approved";
+    value.steps[0].acceptedRevision = 2;
+    value.steps[0].submissions[1].status = "review";
+    api.harnessBindings.mockResolvedValue({
+      bindings: [
+        {
+          id: 12,
+          name: "本机绑定",
+          createdAt: "2026-12-10T12:00:00Z",
+          expiresAt: "2099-01-09T12:00:00Z",
+          revokedAt: null,
+          lastUsedAt: null,
+          permissions: {
+            execute: true,
+            requirementRead: false,
+            memorySync: true,
+          },
+        },
+      ],
+    });
+    api.previewRequirementSync.mockResolvedValue({
+      operationId: "operation-123",
+      runId: 7,
+      bindingId: 12,
+      requirementId: 42,
+      nodeId: "intake",
+      revision: 2,
+      target: value.requirement,
+      memoryExists: true,
+      expectedVersion: "sha256-version",
+      appendBlock: "追加完整结论",
+      expiresAt: "2099-12-14T14:00:00Z",
+    });
+    api.confirmRequirementSync.mockResolvedValue({
+      operationId: "operation-123",
+      requirementId: 42,
+      version: "next-version",
+      created: false,
+    });
+    const state = mount("SopRunDetail.vue", { run: value }, true);
+    await state.loadSyncBindings();
+    expect(renderedText(state.host)).toContain("REQ-42 · 目标需求");
+    expect(renderedText(state.host)).toContain("预览同步已确认结论");
+    expect(api.previewRequirementSync).not.toHaveBeenCalled();
+    expect(api.confirmRequirementSync).not.toHaveBeenCalled();
+    state.openMemorySync();
+    state.syncBindingId.value = 12;
+    await state.previewMemorySync();
+    expect(api.previewRequirementSync).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({
+        bindingId: 12,
+        requirementId: 42,
+        nodeId: "intake",
+        revision: 2,
+        content: "new",
+      }),
+    );
+    expect(renderedText(state.host)).toContain("追加完整结论");
+    expect(renderedText(state.host)).toContain("sha256-version");
+    expect(renderedText(state.host)).toContain("预览有效期至");
+    expect(
+      renderedNodes(state.host, (node) => node.type === "time")[0].props
+        .datetime,
+    ).toBe("2099-12-14T14:00:00Z");
+    api.confirmRequirementSync.mockRejectedValueOnce(
+      new ApiError("网络中断", "CONNECTION_ERROR", 0),
+    );
+    await state.confirmMemorySync();
+    expect(state.syncPreview.value?.operationId).toBe("operation-123");
+    expect(state.syncError.value).toContain("重试");
+    await Promise.all([state.confirmMemorySync(), state.confirmMemorySync()]);
+    expect(api.confirmRequirementSync).toHaveBeenCalledTimes(2);
+    for (const call of api.confirmRequirementSync.mock.calls)
+      expect(call).toEqual([7, { operationId: "operation-123" }]);
+    expect(state.syncPreview.value).toBeNull();
+  });
+
+  it("invalidates a stale preview when edited content changes and asks for a new preview after conflict", async () => {
+    const value = run();
+    value.requirement = { id: 42, requirementNo: "REQ-42", name: "目标需求" };
+    value.steps[0].status = "approved";
+    value.steps[0].acceptedRevision = 2;
+    let resolve!: (preview: unknown) => void;
+    api.previewRequirementSync.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    api.confirmRequirementSync.mockRejectedValueOnce(
+      new ApiError("版本冲突", "VERSION_CONFLICT", 409),
+    );
+    api.harnessBindings.mockResolvedValue({
+      bindings: [
+        {
+          id: 12,
+          revokedAt: null,
+          expiresAt: "2099-01-01T00:00:00Z",
+          permissions: { memorySync: true },
+        },
+      ],
+    });
+    const state = mount("SopRunDetail.vue", { run: value });
+    await state.loadSyncBindings();
+    state.openMemorySync();
+    state.syncBindingId.value = 12;
+    const pending = state.previewMemorySync();
+    expect(api.previewRequirementSync).toHaveBeenCalledOnce();
+    state.syncContent.value = "用户编辑的结论";
+    await vue.nextTick();
+    resolve({
+      operationId: "stale-operation",
+      runId: 7,
+      bindingId: 12,
+      requirementId: 42,
+      nodeId: "intake",
+      revision: 2,
+      target: value.requirement,
+      memoryExists: true,
+      expectedVersion: "old-version",
+      appendBlock: "过期预览",
+      expiresAt: "2099-12-14T14:00:00Z",
+    });
+    await pending;
+    expect(state.syncPreview.value).toBeNull();
+    api.previewRequirementSync.mockResolvedValueOnce({
+      operationId: "fresh-operation",
+      runId: 7,
+      bindingId: 12,
+      requirementId: 42,
+      nodeId: "intake",
+      revision: 2,
+      target: value.requirement,
+      memoryExists: true,
+      expectedVersion: "fresh-version",
+      appendBlock: "新版本完整预览",
+      expiresAt: "2099-12-14T14:05:00Z",
+    });
+    await state.previewMemorySync();
+    await state.confirmMemorySync();
+    expect(state.syncPreview.value).toBeNull();
+    expect(state.syncError.value).toContain("重新预览");
+    expect(state.syncConfirming.value).toBe(false);
+  });
+
+  it.each(["node", "account", "revision"])(
+    "discards the edited conclusion and preview on a change of %s",
+    async (change) => {
+      const value = run();
+      value.requirement = { id: 42, requirementNo: "REQ-42", name: "目标需求" };
+      value.steps[0].status = "approved";
+      value.steps[0].acceptedRevision = 2;
+      api.harnessBindings.mockResolvedValue({
+        bindings: [
+          {
+            id: 12,
+            revokedAt: null,
+            expiresAt: "2099-01-01T00:00:00Z",
+            permissions: { memorySync: true },
+          },
+        ],
+      });
+      api.previewRequirementSync.mockResolvedValueOnce({
+        operationId: "discard-preview",
+        runId: 7,
+        bindingId: 12,
+        requirementId: 42,
+        nodeId: "intake",
+        revision: 2,
+        target: value.requirement,
+        memoryExists: false,
+        expectedVersion: null,
+        appendBlock: "旧节点的内容",
+        expiresAt: "2099-12-14T14:00:00Z",
+      });
+      const state = mount("SopRunDetail.vue", { run: value });
+      await state.loadSyncBindings();
+      state.openMemorySync();
+      state.syncBindingId.value = 12;
+      state.syncContent.value = "旧节点的内容";
+      await state.previewMemorySync();
+      expect(state.syncPreview.value?.operationId).toBe("discard-preview");
+      if (change === "node") state.selectStep("research-plan");
+      if (change === "account") auth.clearAuthUser();
+      if (change === "revision") state.selectedRevision.value = 1;
+      await vue.nextTick();
+      expect(state.syncPreview.value).toBeNull();
+      expect(state.syncDialogOpen.value).toBe(false);
+      expect(state.syncContent.value).toBe("");
+      expect(state.syncBindingId.value).toBeUndefined();
+      await state.confirmMemorySync();
+      expect(api.confirmRequirementSync).not.toHaveBeenCalled();
+    },
+  );
+
+  it("offers sync only for the accepted revision, not an older revision or unconfirmed output", async () => {
+    const value = run();
+    value.requirement = { id: 42, requirementNo: "REQ-42", name: "目标需求" };
+    value.steps[0].status = "approved";
+    value.steps[0].acceptedRevision = 2;
+    const state = mount("SopRunDetail.vue", { run: value });
+    expect(state.syncEligible.value).toBe(true);
+    state.selectedRevision.value = 1;
+    expect(state.syncEligible.value).toBe(false);
+    state.selectedRevision.value = 0;
+    const returned = structuredClone(value);
+    returned.steps[0].acceptedRevision = null;
+    state.updateProps({ run: returned });
+    await vue.nextTick();
+    expect(state.syncEligible.value).toBe(false);
+  });
+
+  it("shows only safe linked-run summary fields and navigates by run deep link", async () => {
+    api.listRunsForRequirement.mockResolvedValue({
+      runs: [
+        {
+          id: 7,
+          requirement: { id: 42, requirementNo: "REQ-42", name: "目标需求" },
+          title: "验收运行",
+          status: "completed",
+          currentNodeId: null,
+          sopVersion: 3,
+          updatedAt: "2026-12-14T12:00:00Z",
+        },
+      ],
+    });
+    const state = mount("SopRequirementRuns.vue", { requirementId: 42 }, true);
+    await state.load();
+    const text = renderedText(state.host);
+    for (const value of [
+      "关联 SOP 运行",
+      "运行 #7",
+      "验收运行",
+      "已完成",
+      "2026",
+    ])
+      expect(text).toContain(value);
+    expect(text).not.toContain("真实需求");
+    const link = renderedNodes(state.host, (node) => node.type === "a")[0];
+    expect(link.props.href).toBe("/sop?run=7");
+    link.props.onClick({ preventDefault() {} });
+    expect(routerPush).toHaveBeenCalledWith("/sop?run=7");
+    api.listRunsForRequirement.mockRejectedValueOnce(
+      new ApiError("不可见", "NOT_FOUND", 404),
+    );
+    await state.load();
+    expect(state.error.value).toBe("不可见");
+    expect(state.runs.value).toEqual([]);
   });
 });

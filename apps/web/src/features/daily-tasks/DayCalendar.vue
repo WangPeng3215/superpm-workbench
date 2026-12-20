@@ -10,6 +10,7 @@ const props = defineProps<{
   today: string;
   calendar: DailyTaskCalendar | null;
   loading?: boolean;
+  disabled?: boolean;
 }>();
 const emit = defineEmits<{
   select: [date: string];
@@ -45,6 +46,7 @@ function isDone(date: string) {
   return Boolean(value?.taskCount && value.completedCount >= value.taskCount);
 }
 function moveMonth(delta: number) {
+  if (props.disabled) return;
   emit("update:month", shiftMonth(props.month, delta));
 }
 </script>
@@ -57,10 +59,10 @@ function moveMonth(delta: number) {
         <span class="calendar-sub">任务与工时分布</span>
       </div>
       <div class="calendar-nav">
-        <button type="button" aria-label="上个月" @click="moveMonth(-1)">
+        <button type="button" aria-label="上个月" :disabled="disabled" @click="moveMonth(-1)">
           <el-icon aria-hidden="true"><LeftOutlined /></el-icon>
         </button>
-        <button type="button" aria-label="下个月" @click="moveMonth(1)">
+        <button type="button" aria-label="下个月" :disabled="disabled" @click="moveMonth(1)">
           <el-icon aria-hidden="true"><RightOutlined /></el-icon>
         </button>
       </div>
@@ -78,6 +80,7 @@ function moveMonth(delta: number) {
         v-for="cell in cells"
         :key="cell.date"
         type="button"
+        :disabled="disabled"
         class="calendar-cell"
         :class="{
           outside: !cell.inMonth,
@@ -88,7 +91,7 @@ function moveMonth(delta: number) {
         }"
         :aria-current="cell.date === today ? 'date' : undefined"
         :aria-label="`${cell.date} ${dayOf(cell.date)?.taskCount ?? 0} 项任务`"
-        @click="emit('select', cell.date)"
+        @click="!disabled && emit('select', cell.date)"
       >
         <span class="cell-top">
           <span class="cell-day">{{ Number(cell.date.slice(-2)) }}</span>
@@ -172,6 +175,10 @@ function moveMonth(delta: number) {
   color: var(--brand);
   background: var(--bg-hover);
   border-color: var(--border-brand);
+}
+.calendar-nav button:disabled, .calendar-cell:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 .calendar-weekdays,
 .calendar-grid {

@@ -1,6 +1,6 @@
 # superPM workbench
 
-本地优先的需求与项目管理工作台，可在 Windows 本机运行。1.5.0 将便签与 Todo 整合到「待办事项」，通过统一弹窗编辑并以 Markdown 保存到数据库，支持类型与全文筛选、列表／卡片视图和 Todo 完成状态；首页增加本人未完成 Todo，并采用铺满主内容区的两行对齐布局。系统设置改为紧凑的 B 端风格，移除功能规划与功能模块分类展示，并替换项目管理导航图标。版本变化见 [1.5.0 发布说明](docs/releases/1.5.0.md)，安装与升级步骤见 [安装、更新与回滚](docs/install-update.md)。
+本地优先的需求与项目管理工作台。1.6.0 新增 SOP 实验室与技能管理。在「SOP 试验室 → 模板库 → 工作流模板」选择内置推荐「标准功能需求设计 SOP」，点击「使用模板」创建独立草稿。详见 [1.6.0 发布说明](docs/releases/1.6.0.md) 和 [安装、更新与回滚](docs/install-update.md)。
 
 ## 运行
 
@@ -142,7 +142,7 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-集成与浏览器测试各使用临时 SQLite 和 Workspace，与默认业务数据隔离。浏览器验收需先构建前端；`npm run test:e2e` 会自动构建并启动隔离服务。
+集成与浏览器测试各使用临时 SQLite 和 Workspace，与默认业务数据隔离。浏览器验收需要前端及 SOP MCP 桥接的服务端产物；`npm run test:e2e` 会先构建前后端，再启动隔离服务，避免读到旧桥接产物。
 
 CI 流水线位于 `.github/workflows/ci.yml`（与模板 `docs/ci/ci.yml` 一致），在 Windows runner 上执行安装、类型检查、单元测试、构建与 Playwright 浏览器验收。推送 `v*` 标签时，`.github/workflows/release.yml` 会重新测试、构建完整包、增量包与 AI Skill 包、执行安装冒烟测试并创建 GitHub Release。推送含 workflows 目录改动的提交需要 GitHub 凭证具备 `workflow` scope，缺失时整个提交会被远端拒收；可用 `gh auth refresh --hostname github.com -s workflow` 补齐。
 
@@ -211,8 +211,8 @@ npm run backup -- restore <备份ID>
 发布构建、安装包冒烟测试、真实版本升级演练与数据根迁移演练：
 
 ```powershell
-node scripts/release/build-release.mjs --version 1.5.0 --out release/1.5.0 --notes-file docs/releases/1.5.0.md
-node scripts/release/rehearse-update.mjs --from release/1.4.1/superpm-workbench-1.4.1-win-x64.zip --manifest release/1.5.0/update-manifest.json
+node scripts/release/build-release.mjs --version 1.6.0 --out release/1.6.0 --notes-file docs/releases/1.6.0.md
+node scripts/release/rehearse-update.mjs --from release/1.5.0/superpm-workbench-1.5.0-win-x64.zip --manifest release/1.6.0/update-manifest.json
 node scripts/release/rehearse-move-home.mjs
 ```
 

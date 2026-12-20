@@ -323,7 +323,7 @@
   box-shadow: var(--sop-shadow);
 }
 .sop-canvas-controls button,
-.sop-canvas-pan-tools button {
+.sop-guide-link {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -340,12 +340,11 @@
   cursor: pointer;
 }
 .sop-canvas-controls button:hover,
-.sop-canvas-pan-tools button:hover {
+.sop-guide-link:hover {
   background: var(--sop-primary-soft);
   color: var(--sop-primary);
 }
-.sop-canvas-controls button:disabled,
-.sop-canvas-pan-tools button:disabled {
+.sop-canvas-controls button:disabled {
   opacity: 0.45;
   cursor: default;
 }
@@ -367,38 +366,11 @@
   background: var(--sop-line);
   margin: 0 3px;
 }
-.sop-canvas-help {
-  position: absolute;
-  left: 20px;
-  bottom: 82px;
-  width: min(360px, calc(100% - 40px));
-  padding: 16px;
-  border: 1px solid var(--sop-line);
-  border-radius: 10px;
-  background: var(--sop-surface);
-  box-shadow: var(--sop-shadow);
-  font-size: 12px;
+.sop-guide-link {
+  text-decoration: none;
 }
-.sop-canvas-help strong {
-  display: block;
-  color: var(--sop-ink);
-  margin-bottom: 8px;
-}
-.sop-canvas-help p {
-  margin: 0 0 7px;
-  color: var(--sop-muted);
-  line-height: 1.6;
-}
-.sop-canvas-pan-tools {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-}
-.sop-canvas-help p.sop-canvas-help-node-label {
-  margin-top: 12px;
-}
-.sop-canvas-pan-tools button {
-  background: var(--sop-primary-soft);
+.sop-guide-link:focus-visible {
+  outline: 2px solid var(--sop-primary);
 }
 .sop-canvas-connect-banner {
   position: absolute;
@@ -527,7 +499,8 @@
     padding: 4px;
     overflow-x: auto;
   }
-  .sop-canvas-controls button {
+  .sop-canvas-controls button,
+  .sop-guide-link {
     min-width: 34px;
     height: 36px;
   }
@@ -535,14 +508,136 @@
     left: 12px;
     top: 10px;
   }
-  .sop-canvas-help {
-    left: 12px;
-    bottom: 64px;
-    width: calc(100% - 24px);
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .sop-canvas-port > span {
     transition: none;
   }
+}
+
+.sop-node-tools {
+  position: absolute;
+  right: 4px;
+  top: -34px;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--sop-surface);
+  border: 1px solid var(--sop-line);
+  border-radius: 8px;
+  box-shadow: var(--sop-shadow);
+  opacity: 0;
+  pointer-events: none;
+}
+.sop-node-tools button {
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  width: 29px;
+  height: 29px;
+  color: var(--sop-muted);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.sop-node-tools svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linejoin: round;
+}
+.sop-canvas-node:not(.is-dragging):is(:hover, :focus-within) .sop-node-tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+.sop-node-tools button:hover {
+  color: var(--sop-primary);
+  background: var(--sop-primary-soft);
+}
+.sop-node-tools button:last-child:hover {
+  color: var(--el-color-danger);
+  background: var(--el-color-danger-light-9);
+}
+
+.sop-insert-after {
+  position: absolute;
+  right: -14px;
+  top: calc(50% + 20px);
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  padding: 0;
+  border: 2px solid var(--sop-surface);
+  background: var(--sop-primary);
+  color: var(--sop-icon-ink);
+  box-shadow: 0 2px 6px rgb(18 72 156 / 20%);
+  cursor: pointer;
+}
+.sop-insert-after:hover {
+  transform: scale(1.1);
+}
+.sop-canvas-controls button[aria-pressed="true"] {
+  background: var(--sop-primary-soft);
+  color: var(--sop-primary);
+}
+@media (max-width: 420px) {
+  .sop-canvas-controls button,
+  .sop-guide-link {
+    min-width: 30px;
+    padding-inline: 5px;
+  }
+}
+
+.sop-branch-edge rect {
+  fill: var(--sop-surface);
+  stroke: var(--sop-line);
+}
+.sop-branch-edge text {
+  fill: var(--sop-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.sop-branch-badge {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sop-primary);
+}
+
+.sop-canvas-edges > path.sop-wire-hit {
+  pointer-events: stroke;
+  stroke: transparent;
+  stroke-width: 16;
+  cursor: pointer;
+}
+.sop-canvas-edges > path.sop-wire-hit:hover {
+  stroke: var(--sop-primary);
+  opacity: 0.16;
+}
+.sop-canvas-node.is-drop-target {
+  outline: 3px solid var(--sop-primary);
+  box-shadow: 0 0 0 7px var(--sop-ring);
+}
+.sop-canvas-port {
+  touch-action: none;
+}
+.sop-cut-edge {
+  position: absolute;
+  z-index: 9;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: -16px;
+  border: 1px solid var(--sop-line);
+  background: var(--sop-surface);
+  color: var(--el-color-danger);
+  border-radius: 50%;
+  cursor: pointer;
+  box-shadow: var(--sop-shadow);
 }

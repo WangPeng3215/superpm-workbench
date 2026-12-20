@@ -1,5 +1,58 @@
 import { test, expect, type Page } from "@playwright/test";
 
+test("meeting screenshots survive immediate save and edit without linked requirements", async ({
+  page,
+}) => {
+  await page.goto("/meetings/new");
+  const editor = page.locator(
+    '.meeting-form .rich-document[aria-label="会议内容"]',
+  );
+  async function pasteScreenshot() {
+    await editor.click();
+    await editor.evaluate((element) => {
+      const bytes = Uint8Array.from(
+        atob(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+        ),
+        (c) => c.charCodeAt(0),
+      );
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(
+        new File([bytes], "shot.png", { type: "image/png" }),
+      );
+      element.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+  }
+  await pasteScreenshot();
+  await page
+    .getByPlaceholder("例如：第 42 周项目周例会")
+    .fill(`截图会议-${Date.now()}`);
+  await page.getByRole("button", { name: "保存会议" }).click();
+  const images = page.locator(
+    '.rich-document:visible img[src^="/api/meetings/images/"]',
+  );
+  await expect(
+    page.getByRole("button", { name: "编辑", exact: true }),
+  ).toBeVisible();
+  await expect(images).toHaveCount(1);
+  await page.getByRole("button", { name: "编辑", exact: true }).click();
+  await pasteScreenshot();
+  await page.getByRole("button", { name: "完成", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "编辑", exact: true }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(images).toHaveCount(2);
+  for (const img of await images.all())
+    await expect(img).toHaveJSProperty("naturalWidth", 1);
+});
+
 async function applyColor(page: Page) {
   await page.keyboard.press("ControlOrMeta+a");
   await page.getByRole("button", { name: "文字颜色", exact: true }).click();

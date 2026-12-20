@@ -108,9 +108,6 @@
   overflow: auto;
   margin-top: 18px;
 }
-.sop-editor-actions .sop-compact-menu {
-  padding-inline: 8px;
-}
 @media (max-width: 600px) {
   .sop-library-layout {
     grid-template-columns: minmax(0, 1fr);

@@ -1,3 +1,4 @@
+import { detectImageType } from "./image-type.js";
 import type Database from "better-sqlite3";
 import {
   assertRequirementAccess,
@@ -160,25 +161,6 @@ const TEXT_EXTENSIONS = new Set([
 ]);
 function isTextReadable(extension: string | null): boolean {
   return extension !== null && TEXT_EXTENSIONS.has(extension.toLowerCase());
-}
-// 图片类型按文件头识别（不信任前端声明的 MIME），与旧图片上传接口同一套校验
-function detectImageType(
-  buffer: Buffer,
-): { extension: string; mime: string } | null {
-  if (
-    buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-  )
-    return { extension: "png", mime: "image/png" };
-  if (buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255)
-    return { extension: "jpg", mime: "image/jpeg" };
-  if (/^GIF8[79]a$/.test(buffer.subarray(0, 6).toString()))
-    return { extension: "gif", mime: "image/gif" };
-  if (
-    buffer.subarray(0, 4).toString() === "RIFF" &&
-    buffer.subarray(8, 12).toString() === "WEBP"
-  )
-    return { extension: "webp", mime: "image/webp" };
-  return null;
 }
 // 图片基名清洗：去掉扩展名与非法字符，保证落盘文件名安全可读
 function sanitizeImageStem(fileName: string): string {
@@ -1758,6 +1740,41 @@ export class ArtifactService {
     return toNode(existing);
   }
 
+  private assertMemoryWritable(requirementId: number) {
+    const access = assertRequirementAccess(
+      this.db,
+      requirementId,
+      "artifact_write",
+    );
+    const indexedMemory = this.memoryNode(requirementId);
+    if (indexedMemory) {
+      const row = this.nodeRow(indexedMemory.id);
+      assertResourceWritable(
+        this.db,
+        requirementId,
+        row.user_id,
+        Boolean(row.is_final),
+      );
+    } else assertRequirementAccess(this.db, requirementId, "edit");
+    return { access, indexedMemory };
+  }
+
+  /** 内部追加核对必须检查全文，来源标记可能位于 MCP 读取上限之后。 */
+  readWritableMemory(requirementId: number) {
+    this.assertMemoryWritable(requirementId);
+    const memory = this.readMemory(requirementId, 100000);
+    if (!memory.truncated) return memory;
+    const path = this.resolvePathReadOnly(requirementId, artifactMemoryName);
+    const data = readFileSync(path);
+    if (this.hashOf(data) !== memory.version)
+      throw new DomainError(
+        "VERSION_CONFLICT",
+        "需求记忆已变化，请重新预览",
+        409,
+      );
+    return { ...memory, content: data.toString("utf8"), truncated: false };
+  }
+
   /**
    * 更新需求记忆（MCP 使用）：仅按需求 ID 定位根目录的 需求记忆.md。
    * - 文件已存在时必须匹配 expectedVersion；不存在时按初始化规则创建；
@@ -1770,21 +1787,8 @@ export class ArtifactService {
   ): ArtifactMemoryWriteResult {
     return this.db
       .transaction(() => {
-        const access = assertRequirementAccess(
-          this.db,
-          requirementId,
-          "artifact_write",
-        );
-        const indexedMemory = this.memoryNode(requirementId);
-        if (indexedMemory) {
-          const row = this.nodeRow(indexedMemory.id);
-          assertResourceWritable(
-            this.db,
-            requirementId,
-            row.user_id,
-            Boolean(row.is_final),
-          );
-        } else assertRequirementAccess(this.db, requirementId, "edit");
+        const { access, indexedMemory } =
+          this.assertMemoryWritable(requirementId);
         const data = artifactMemoryUpdateSchema.parse(input);
         const requirement = this.requirements.get(requirementId);
         const hadMapping = Boolean(this.directories.row(requirementId));

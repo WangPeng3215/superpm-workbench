@@ -18,6 +18,7 @@ const directory = mkdtempSync(join(tmpdir(), "superpm-browser-"));
 const app = await createApp({
   databasePath: join(directory, "test.sqlite"),
   workspacePath: join(directory, "workspace"),
+  skillRoots: { home: directory, project: directory },
   logger: false,
   serveWeb: true,
   dailyTaskNow: () => new Date(dailyTaskClock),

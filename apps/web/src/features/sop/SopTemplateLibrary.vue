@@ -17,12 +17,25 @@ import { sopApi } from "../../api/sop";
 import { errorMessage } from "../../api/client";
 import "./sop-library.css";
 
+import recommendedConfig from "./recommended-workflow.json";
+const recommended: SopLibraryTemplate = {
+  id: "builtin-standard-design",
+  kind: "workflow",
+  name: recommendedConfig.content.name,
+  description: recommendedConfig.content.description,
+  version: 1,
+  createdAt: "2026-12-21T00:00:00Z",
+  updatedAt: "2026-12-21T00:00:00Z",
+  config: sopConfigFileSchema.parse(recommendedConfig),
+};
+
 const props = defineProps<{
   skills: SopSkillSummary[];
   mcps?: SopMcp[];
   busy?: boolean;
 }>();
 const emit = defineEmits<{
+  closed: [];
   use: [value: SopLibraryTemplate];
   import: [value: SopConfigFile];
 }>();
@@ -55,7 +68,7 @@ let fileRequest = 0;
 let disposed = false;
 const blocked = computed(() => props.busy || working.value);
 const filtered = computed(() =>
-  templates.value.filter(
+  [recommended, ...templates.value].filter(
     (item) =>
       item.kind === kind.value &&
       `${item.name} ${item.description}`
@@ -162,7 +175,10 @@ async function selectTemplate(value: SopLibraryTemplateSummary) {
   loading.value = true;
   error.value = "";
   try {
-    const item = await sopApi.getLibraryTemplate(value.id);
+    const item =
+      value.id === recommended.id
+        ? recommended
+        : await sopApi.getLibraryTemplate(value.id);
     if (
       !current(context) ||
       request !== detailRequest ||
@@ -281,8 +297,10 @@ async function deleteTemplate() {
   }
 }
 function useTemplate() {
-  if (!blocked.value && detail.value)
-    emit("use", JSON.parse(JSON.stringify(detail.value)));
+  if (blocked.value || !detail.value) return;
+  if (detail.value.id === recommended.id)
+    emit("import", structuredClone(recommended.config));
+  else emit("use", JSON.parse(JSON.stringify(detail.value)));
 }
 function download(config: SopConfigFile, name: string) {
   const blob = new Blob([JSON.stringify(config)], {
@@ -319,7 +337,10 @@ async function exportTemplate() {
   working.value = true;
   error.value = "";
   try {
-    const value = await sopApi.exportLibraryTemplate(source.id);
+    const value =
+      source.id === recommended.id
+        ? recommended.config
+        : await sopApi.exportLibraryTemplate(source.id);
     if (current(context) && selectedId.value === source.id)
       download(value, source.name);
   } catch (cause) {
@@ -439,6 +460,7 @@ defineExpose({
 
 <template>
   <el-drawer
+    @closed="emit('closed')"
     v-model="libraryOpen"
     title="模板库"
     aria-label="模板库"
@@ -470,7 +492,7 @@ defineExpose({
         工作流模板
       </button>
     </div>
-    <p class="sop-muted">当前账号私有 · 使用模板会创建独立副本</p>
+    <p class="sop-muted">使用模板会创建独立副本，个人模板仅当前账号可见</p>
     <p v-if="error" class="sop-error" role="alert">{{ error }}</p>
     <div class="sop-library-layout">
       <section aria-label="模板列表">
@@ -490,7 +512,11 @@ defineExpose({
               :disabled="blocked"
               @click="selectTemplate(item)"
             >
-              <strong>{{ item.name }}</strong
+              <strong
+                ><el-tag v-if="item.id === recommended.id" size="small"
+                  >内置推荐</el-tag
+                >
+                {{ item.name }}</strong
               ><span>{{ item.description || "暂无说明" }}</span
               ><small>v{{ item.version }}</small>
             </button>
@@ -503,7 +529,9 @@ defineExpose({
           :rows="5"
           animated
         /><template v-else-if="detail">
+          <h3 v-if="detail.id === recommended.id">{{ detail.name }}</h3>
           <el-form
+            v-else
             label-position="top"
             :disabled="blocked"
             @submit.prevent="saveMetadata"
@@ -525,7 +553,7 @@ defineExpose({
               >保存模板信息</el-button
             ></el-form
           >
-          <p class="sop-muted">
+          <p v-if="detail.id !== recommended.id" class="sop-muted">
             模板名称仅用于库管理，内容名称：{{
               detail.config.content.name || "未命名"
             }}
@@ -589,6 +617,7 @@ defineExpose({
             ><el-button :disabled="blocked" @click="exportTemplate"
               >导出模板</el-button
             ><el-button
+              v-if="detail.id !== recommended.id"
               type="danger"
               text
               :disabled="blocked"

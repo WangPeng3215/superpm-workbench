@@ -8,6 +8,7 @@ import {
   type MeetingRequirementRef,
   type MeetingType,
 } from "@superpm/shared";
+import { meetingApi } from "../../api/meetings";
 import InlineRichTextEditor from "../requirements/InlineRichTextEditor.vue";
 import MeetingRequirementSelect from "./MeetingRequirementSelect.vue";
 import { defaultMeetingTime } from "./format";
@@ -41,6 +42,13 @@ const meetingTime = ref<Date | null>(
 const requirements = ref<MeetingRequirementRef[]>(
   props.meeting?.requirements.map((item) => ({ ...item })) ?? [],
 );
+const editor = ref<InstanceType<typeof InlineRichTextEditor>>();
+async function uploadImage(data: string) {
+  return (await meetingApi.uploadImage(data, props.meeting?.id)).src;
+}
+function waitForUpload() {
+  return editor.value?.waitForUpload();
+}
 const contentHtml = ref(props.meeting?.contentHtml ?? "");
 const formError = ref("");
 const dirty = ref(false);
@@ -109,7 +117,8 @@ function validate(): MeetingCreate | null {
   };
 }
 
-function submit() {
+async function submit() {
+  await waitForUpload();
   if (props.saving) return;
   const payload = validate();
   if (payload) emit("submit", payload);
@@ -127,6 +136,7 @@ onBeforeUnmount(() =>
 );
 
 defineExpose({
+  waitForUpload,
   isDirty,
   snapshot,
   blockedHint,
@@ -161,6 +171,8 @@ defineExpose({
       <div class="content-field">
         <span class="field-label">会议内容</span>
         <InlineRichTextEditor
+          ref="editor"
+          :upload-image="uploadImage"
           fill-height
           :html="contentHtml"
           label="会议内容"

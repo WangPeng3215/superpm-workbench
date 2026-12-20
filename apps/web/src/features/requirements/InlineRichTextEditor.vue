@@ -57,6 +57,7 @@ const props = withDefaults(
     html: string;
     text?: string;
     requirementId?: number;
+    uploadImage?: (data: string) => Promise<string>;
     // 当前编辑的文档节点：图片相对路径以文档所在目录为基准（文档 §12.4）
     nodeId?: number | null;
     label?: string;
@@ -114,7 +115,9 @@ const highlightPalette = computed(() =>
     ? ["#854d0e", "#166534", "#1e40af", "#9d174d", "#9a3412", "#5b21b6"]
     : ["#fef08a", "#bbf7d0", "#bfdbfe", "#fbcfe8", "#fed7aa", "#e9d5ff"],
 );
-const uploading = ref(false);
+const pendingUploads = ref(0);
+const uploading = computed(() => pendingUploads.value > 0);
+const canUploadImage = computed(() => !!(props.uploadImage || props.requirementId));
 const input = ref<HTMLInputElement>();
 const lastEmitted = ref("");
 const contentRevision = createContentRevision();
@@ -515,37 +518,36 @@ async function readBase64(file: File) {
     reader.readAsDataURL(file);
   });
 }
-// 粘贴、拖拽与文件选择共用：先上传到需求根目录 images/，再以可访问地址插入
+// 会议等独立编辑场景直接返回可展示、可保存的图片地址。
+async function uploadImage(file: File) {
+  const data = await readBase64(file);
+  if (props.uploadImage) return props.uploadImage(data);
+  if (!props.requirementId) throw new Error("请先保存需求，再插入本地图片");
+  const result = await artifactApi.uploadImage(props.requirementId, {
+    nodeId: props.nodeId ?? null,
+    mime: file.type,
+    data,
+    fileName: file.name,
+  });
+  return imageDisplayUrl(props.requirementId, result.relativePath, props.nodeId);
+}
 async function insertImages(files: File[], at?: number) {
   if (!files.length) return;
-  if (!props.requirementId) {
+  if (!canUploadImage.value) {
     ElMessage.info("请先保存需求，再插入本地图片");
     return;
   }
-  uploading.value = true;
+  pendingUploads.value += 1;
   try {
     const nodes = [];
     for (const file of files) {
       if (!file.type.startsWith("image/"))
         throw new Error("仅支持插入图片文件");
       if (file.size > 5 * 1024 * 1024) throw new Error("图片不能超过 5 MB");
-      const data = await readBase64(file);
-      // 后端写入需求根目录 images/，返回相对当前文档目录的路径（文档 §12.4）
-      const result = await artifactApi.uploadImage(props.requirementId, {
-        nodeId: props.nodeId ?? null,
-        mime: file.type,
-        data,
-        fileName: file.name,
-      });
       nodes.push({
         type: "image",
         attrs: {
-          // 编辑器内用可访问地址预览，保存时再转回相对路径
-          src: imageDisplayUrl(
-            props.requirementId,
-            result.relativePath,
-            props.nodeId,
-          ),
+          src: await uploadImage(file),
           alt: file.name,
         },
       });
@@ -557,7 +559,7 @@ async function insertImages(files: File[], at?: number) {
   } catch (error) {
     ElMessage.error(errorMessage(error));
   } finally {
-    uploading.value = false;
+    pendingUploads.value -= 1;
   }
 }
 function imageFilesFrom(data: DataTransfer | null) {
@@ -1097,11 +1099,11 @@ onBeforeUnmount(() => {
         </button>
         <button
           type="button"
-          :disabled="uploading || !requirementId"
+          :disabled="uploading || !canUploadImage"
           :title="
             uploading
               ? '图片上传中…'
-              : !requirementId
+              : !canUploadImage
                 ? '先保存需求后可插入图片'
                 : '插入图片（保存在本地工作区）'
           "

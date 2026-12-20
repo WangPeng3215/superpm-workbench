@@ -9,6 +9,7 @@ import {
 } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
+  sopGraph,
   toSopNodeConfig,
   toSopWorkflowConfig,
   type SopConfigFile,
@@ -39,6 +40,7 @@ const props = defineProps<{
   skills: SopSkillSummary[];
   mcps?: SopMcp[];
   lifecycleBusy?: boolean;
+  focused?: boolean;
 }>();
 const emit = defineEmits<{
   saved: [value: SopTemplate];
@@ -46,6 +48,9 @@ const emit = defineEmits<{
   "save-template": [value: SopConfigFile];
   "export-config": [value: SopConfigFile];
   "open-node-library": [];
+  records: [];
+  "toggle-focus": [];
+  "exit-focus": [];
 }>();
 const editableDefinition = (value: SopDefinitionInput): SopDefinitionInput => ({
   ...cloneDefinition(value),
@@ -57,11 +62,7 @@ const draft = ref<SopDefinitionInput>(editableDefinition(props.template.draft));
 const base = ref(JSON.stringify(draft.value));
 const baseVersion = ref(props.template.version);
 const selected = ref<string | undefined>(draft.value.nodes[0]?.id);
-const inspectorOpen = ref(
-  typeof window === "undefined" ||
-    !window.matchMedia ||
-    window.matchMedia("(min-width: 761px)").matches,
-);
+const inspectorOpen = ref(false);
 const inspectorTab = ref<"node" | "workflow">(
   draft.value.nodes.length ? "node" : "workflow",
 );
@@ -306,7 +307,7 @@ async function publish() {
   }
   try {
     await ElMessageBox.confirm(
-      "发布后，新试跑会固定使用这份配置及当前 Skill 和 MCP 要求。已有试跑继续使用其原始快照。",
+      "发布后，之后启动的工作流将使用这份配置及当前 Skill 和 MCP 要求。已有运行仍使用原版本。",
       "发布 SOP 版本",
       { confirmButtonText: "发布版本", cancelButtonText: "取消" },
     );
@@ -325,7 +326,7 @@ async function publish() {
       : await sopApi.publishDefinition(expectedVersion);
     if (!currentRequest(id, epoch)) return;
     if (acceptSavedTemplate(value, expectedVersion, reviewedDraft))
-      ElMessage.success("SOP 版本已发布，可以开始试跑");
+      ElMessage.success("SOP 版本已发布，可以开始运行");
   } catch (cause) {
     if (!currentRequest(id, epoch)) return;
     conflict.value = cause instanceof ApiError && cause.status === 409;
@@ -403,6 +404,14 @@ onBeforeUnmount(() => {
   window.removeEventListener("beforeunload", onBeforeUnload);
 });
 defineExpose({
+  addNode,
+  save,
+  publish,
+  showInspector,
+  requestSnapshot,
+  busy,
+  restored,
+  draftName: computed(() => draft.value.name),
   confirmLeave,
   isDirty: () => dirty.value,
   isBusy: () => Boolean(editingBusy.value),
@@ -416,6 +425,8 @@ function requestSnapshot(
   action: "save-template" | "export-config" = "save-template",
 ) {
   if (editingBusy.value || (kind === "node" && !node.value)) return;
+  if (kind === "node" && node.value?.branch)
+    ElMessage.info("单节点模板只保留节点配置，完整分支请保存为工作流模板");
   try {
     const config =
       kind === "node"
@@ -433,11 +444,9 @@ function insertTemplateNode(config: SopNodeConfigFile, context = editorEpoch) {
     ...JSON.parse(JSON.stringify(config.content)),
     id: crypto.randomUUID(),
   } as SopNode;
-  const index =
-    selectedIndex.value < 0
-      ? draft.value.nodes.length
-      : selectedIndex.value + 1;
-  draft.value.nodes.splice(index, 0, item);
+  materialize();
+  item.nextIds = [];
+  draft.value.nodes.push(item);
   selectNode(item.id);
   return true;
 }
@@ -458,17 +467,6 @@ function selectNode(id: string, openInspector = true) {
     inspectorTab.value = "node";
   }
 }
-function reorderNodes(ids: string[]) {
-  if (
-    editingBusy.value ||
-    ids.length !== draft.value.nodes.length ||
-    new Set(ids).size !== ids.length
-  )
-    return;
-  const items = new Map(draft.value.nodes.map((item) => [item.id, item]));
-  if (ids.some((id) => !items.has(id))) return;
-  draft.value.nodes = ids.map((id) => items.get(id)!);
-}
 function showInspector(tab: "node" | "workflow") {
   inspectorTab.value = tab;
   inspectorOpen.value = true;
@@ -487,9 +485,8 @@ async function revealIssue(nodeIndex?: number) {
     }
   } else showInspector("workflow");
 }
-function addNode() {
-  if (editingBusy.value) return;
-  const item: SopNode = {
+function blankNode(): SopNode {
+  return {
     id: crypto.randomUUID(),
     name: "",
     goal: "",
@@ -503,7 +500,85 @@ function addNode() {
     executionMode: "ai_review",
     skippable: false,
   };
-  draft.value.nodes.push(item);
+}
+const graph = computed(() => sopGraph(draft.value.nodes));
+function materialize() {
+  if (graph.value.explicit) return;
+  const { outgoing } = graph.value;
+  for (const n of draft.value.nodes) {
+    n.nextIds = [...outgoing.get(n.id)!];
+    if (n.branch) delete n.branch.joinId;
+  }
+}
+const targets = computed(() =>
+  node.value ? (graph.value.outgoing.get(node.value.id) ?? []) : [],
+);
+function setTargets(id: string, ids: string[]) {
+  if (editingBusy.value) return;
+  const n = draft.value.nodes.find((item) => item.id === id);
+  if (
+    !n ||
+    ids.some((to) => !graph.value.incoming.has(to)) ||
+    new Set(ids).size !== ids.length
+  )
+    return;
+  const seen = new Set<string>();
+  const queue = [...ids];
+  while (queue.length) {
+    const target = queue.pop()!;
+    if (target === id) {
+      ElMessage.warning("不能连接到自身或形成循环");
+      return;
+    }
+    if (!seen.has(target)) {
+      seen.add(target);
+      queue.push(...(graph.value.outgoing.get(target) ?? []));
+    }
+  }
+  materialize();
+  n.nextIds = ids;
+  if (n.branch && !ids.includes(n.branch.otherwiseId))
+    n.branch.otherwiseId = ids[1] ?? "";
+}
+function connect(id: string, to: string) {
+  const ids = graph.value.outgoing.get(id) ?? [];
+  if (ids.includes(to)) {
+    ElMessage.warning("这两个节点已经连接");
+    return;
+  }
+  setTargets(id, [...ids, to]);
+}
+function disconnect(id: string, to: string) {
+  setTargets(
+    id,
+    (graph.value.outgoing.get(id) ?? []).filter((target) => target !== to),
+  );
+}
+function toggleBranch() {
+  const n = node.value;
+  if (!n || editingBusy.value) return;
+  materialize();
+  if (n.branch) delete n.branch;
+  else
+    n.branch = {
+      source: "output",
+      operator: "equals",
+      value: "",
+      otherwiseId: n.nextIds?.[1] ?? "",
+    };
+}
+function addNode(afterId?: string) {
+  if (editingBusy.value) return;
+  const item = blankNode();
+  const index =
+    afterId === undefined
+      ? draft.value.nodes.length
+      : draft.value.nodes.findIndex((n) => n.id === afterId) + 1;
+  if (afterId !== undefined && index === 0) return;
+  materialize();
+  item.nextIds = [];
+  draft.value.nodes.splice(index, 0, item);
+  if (afterId) connect(afterId, item.id);
   selectNode(item.id);
 }
 function duplicateNode() {
@@ -512,28 +587,26 @@ function duplicateNode() {
     ...JSON.parse(JSON.stringify(node.value)),
     id: crypto.randomUUID(),
   };
+  delete item.branch;
+  materialize();
+  item.nextIds = [];
+  const source = node.value.id;
   draft.value.nodes.splice(selectedIndex.value + 1, 0, item);
+  connect(source, item.id);
   selectNode(item.id);
 }
 function deleteNode() {
   if (editingBusy.value || !node.value) return;
   const index = selectedIndex.value;
+  materialize();
+  const id = node.value.id;
+  for (const n of draft.value.nodes) {
+    n.nextIds = n.nextIds!.filter((to) => to !== id);
+    if (n.branch?.otherwiseId === id) n.branch.otherwiseId = "";
+  }
   draft.value.nodes.splice(index, 1);
   selected.value =
     draft.value.nodes[Math.min(index, draft.value.nodes.length - 1)]?.id;
-}
-function moveNode(direction: -1 | 1) {
-  const index = selectedIndex.value;
-  const target = index + direction;
-  if (
-    editingBusy.value ||
-    index < 0 ||
-    target < 0 ||
-    target >= draft.value.nodes.length
-  )
-    return;
-  const [item] = draft.value.nodes.splice(index, 1);
-  draft.value.nodes.splice(target, 0, item!);
 }
 const modes = [
   {
@@ -600,106 +673,6 @@ const fields: {
 
 <template>
   <div class="sop-definition sop-editor">
-    <div class="sop-banner sop-editor-toolbar">
-      <div class="sop-editor-title">
-        <span class="sop-editor-overline">WORKFLOW</span>
-        <strong :title="draft.name || '未命名工作流'">{{
-          draft.name || "未命名工作流"
-        }}</strong>
-        <span class="sop-editor-count"
-          >{{ draft.nodes.length }} 个节点 · 线性流程</span
-        >
-      </div>
-      <div class="sop-editor-actions">
-        <el-button
-          :disabled="editingBusy"
-          aria-label="添加节点"
-          @click="addNode"
-        >
-          <svg
-            width="15"
-            height="15"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            aria-hidden="true"
-          >
-            <path d="M12 5v14M5 12h14" />
-          </svg>
-          添加节点
-        </el-button>
-        <el-dropdown trigger="click" :disabled="editingBusy">
-          <el-button
-            class="sop-compact-menu"
-            :disabled="editingBusy"
-            aria-label="更多添加节点选项"
-            >⌄</el-button
-          >
-          <template #dropdown
-            ><el-dropdown-menu
-              ><el-dropdown-item @click="emit('open-node-library')"
-                >从节点模板插入</el-dropdown-item
-              ></el-dropdown-menu
-            ></template
-          >
-        </el-dropdown>
-        <el-button :disabled="editingBusy" @click="check">校验配置</el-button>
-        <el-dropdown trigger="click" :disabled="editingBusy">
-          <el-button :disabled="editingBusy" aria-label="更多操作"
-            >更多</el-button
-          >
-          <template #dropdown
-            ><el-dropdown-menu>
-              <el-dropdown-item @click="requestSnapshot('workflow')"
-                >保存为工作流模板</el-dropdown-item
-              >
-              <el-dropdown-item
-                @click="requestSnapshot('workflow', 'export-config')"
-                >导出当前配置</el-dropdown-item
-              >
-            </el-dropdown-menu></template
-          >
-        </el-dropdown>
-        <el-button
-          :disabled="!dirty || editingBusy"
-          :loading="busy"
-          @click="save"
-          >保存草稿</el-button
-        >
-        <el-button
-          type="primary"
-          :disabled="dirty || editingBusy"
-          :loading="busy"
-          @click="publish"
-          >发布版本</el-button
-        >
-      </div>
-      <div class="sop-editor-state">
-        <span
-          class="sop-editor-save-state"
-          :class="{ dirty }"
-          aria-live="polite"
-        >
-          {{ dirty ? "有未保存修改" : "配置已保存"
-          }}<span v-if="restored"> · 已恢复本机草稿</span>
-        </span>
-        <div class="sop-tags">
-          <el-tag size="small" effect="plain">草稿 v{{ baseVersion }}</el-tag>
-          <el-tag
-            size="small"
-            :type="template.published ? 'success' : 'info'"
-            effect="plain"
-            >{{
-              template.published
-                ? "已发布 v" + template.published.version
-                : "尚未发布"
-            }}</el-tag
-          >
-        </div>
-        <span v-if="dirty" class="sop-editor-save-hint">保存后可发布</span>
-      </div>
-    </div>
     <el-alert
       v-if="storageFailed"
       type="warning"
@@ -723,6 +696,12 @@ const fields: {
       <div class="sop-editor-canvas-area">
         <SopWorkflowCanvas
           ref="canvas"
+          :focused="focused"
+          @toggle-focus="emit('toggle-focus')"
+          @records="emit('records')"
+          @check="check"
+          @insert-after="addNode"
+          :inspecting="inspectorOpen && inspectorTab === 'node'"
           :nodes="draft.nodes"
           :selected-id="selected"
           :workflow-id="workflowId"
@@ -736,8 +715,26 @@ const fields: {
             )
           "
           @select="selectNode"
+          @exit-focus="emit('exit-focus')"
+          @clear="
+            inspectorOpen = false;
+            selected = undefined;
+          "
+          @duplicate="
+            (id) => {
+              selectNode(id, false);
+              duplicateNode();
+            }
+          "
+          @remove="
+            (id) => {
+              selectNode(id, false);
+              deleteNode();
+            }
+          "
           @add="addNode"
-          @reorder="reorderNodes"
+          @connect="connect"
+          @disconnect="disconnect"
         />
         <section
           v-if="validationOpen"
@@ -772,33 +769,13 @@ const fields: {
               >
                 {{
                   issue.nodeIndex !== undefined
-                    ? "第 " + (issue.nodeIndex + 1) + " 步："
+                    ? "节点 " + (issue.nodeIndex + 1) + "："
                     : "工作流："
                 }}{{ issue.message }}
               </button>
             </li>
           </ol>
         </section>
-        <button
-          v-if="!inspectorOpen"
-          class="sop-editor-open-inspector"
-          @click="inspectorOpen = true"
-          aria-label="打开配置面板"
-        >
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            aria-hidden="true"
-          >
-            <rect x="3" y="4" width="18" height="16" rx="2" />
-            <path d="M15 4v16" />
-          </svg>
-          配置面板
-        </button>
       </div>
       <aside
         v-show="inspectorOpen"
@@ -879,42 +856,42 @@ const fields: {
               </el-form-item>
               <div class="sop-editor-info">
                 <strong>发布与执行</strong>
+                <p>发布后启动的工作流使用新版本，已有运行保留原始配置。</p>
                 <p>
-                  保存草稿后发布，新试跑使用发布版本。已有试跑保留原始配置。
+                  拖动输出端口连接节点。多条普通出线依次执行，汇合节点只执行一次。
                 </p>
-                <p>节点按画布连线顺序执行，拖动位置只调整布局。</p>
               </div>
             </div>
             <div v-show="inspectorTab === 'node'">
               <template v-if="node">
                 <div class="sop-editor-section-title">
                   <span class="sop-eyebrow"
-                    >第 {{ selectedIndex + 1 }} /
-                    {{ draft.nodes.length }} 步</span
+                    >节点 {{ selectedIndex + 1 }} /
+                    {{ draft.nodes.length }}</span
                   >
                   <h2>{{ node.name || "未命名节点" }}</h2>
                   <div class="sop-editor-node-actions">
+                    <el-button
+                      class="sop-insert-mobile"
+                      size="small"
+                      title="在当前节点后添加"
+                      aria-label="在当前节点后添加"
+                      :disabled="editingBusy"
+                      @click="addNode(node.id)"
+                      ><svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 16 16"
+                        stroke="currentColor"
+                        stroke-width="1.6"
+                      >
+                        <path d="M8 2v12M2 8h12" /></svg
+                    ></el-button>
                     <el-button
                       size="small"
                       :disabled="editingBusy"
                       @click="requestSnapshot('node')"
                       >保存为节点模板</el-button
-                    >
-                    <el-button
-                      size="small"
-                      :disabled="editingBusy || selectedIndex <= 0"
-                      aria-label="上移节点"
-                      @click="moveNode(-1)"
-                      >前移</el-button
-                    >
-                    <el-button
-                      size="small"
-                      :disabled="
-                        editingBusy || selectedIndex >= draft.nodes.length - 1
-                      "
-                      aria-label="下移节点"
-                      @click="moveNode(1)"
-                      >后移</el-button
                     >
                     <el-button
                       size="small"
@@ -961,6 +938,88 @@ const fields: {
                     }}
                   </p>
                 </el-form-item>
+                <el-form-item
+                  label="后续节点"
+                  :error="fieldError('nextIds', selectedIndex)"
+                >
+                  <el-select
+                    multiple
+                    filterable
+                    :model-value="targets"
+                    aria-label="后续节点"
+                    placeholder="拖动输出端口或选择目标"
+                    @change="setTargets(node.id, $event)"
+                  >
+                    <el-option
+                      v-for="(other, i) in draft.nodes"
+                      :key="other.id"
+                      :disabled="other.id === node.id"
+                      :value="other.id"
+                      :label="i + 1 + ' · ' + (other.name || '未命名节点')"
+                    />
+                  </el-select>
+                </el-form-item>
+                <section class="sop-branch">
+                  <div class="sop-branch-head">
+                    <strong>条件分支</strong>
+                    <el-switch
+                      size="small"
+                      aria-label="启用条件分支"
+                      :model-value="!!node.branch"
+                      :disabled="editingBusy"
+                      @change="toggleBranch"
+                    />
+                  </div>
+                  <template v-if="node.branch">
+                    <div class="sop-branch-rule">
+                      <el-select
+                        v-model="node.branch.source"
+                        aria-label="判断依据"
+                      >
+                        <el-option
+                          label="已确认产物"
+                          value="output"
+                        /><el-option label="任务描述" value="brief" />
+                      </el-select>
+                      <el-select
+                        v-model="node.branch.operator"
+                        aria-label="判断方式"
+                      >
+                        <el-option label="等于" value="equals" /><el-option
+                          label="包含"
+                          value="contains"
+                        /><el-option label="不包含" value="excludes" />
+                      </el-select>
+                    </div>
+                    <el-input
+                      v-model="node.branch.value"
+                      aria-label="判断值"
+                      placeholder="填写判断值，如：通过"
+                      maxlength="200"
+                    />
+                    <label>否则进入</label>
+                    <el-select
+                      v-model="node.branch.otherwiseId"
+                      aria-label="否则进入"
+                      placeholder="选择一条出线"
+                    >
+                      <el-option
+                        v-for="other in draft.nodes.filter((n) =>
+                          targets.includes(n.id),
+                        )"
+                        :key="other.id"
+                        :value="other.id"
+                        :label="other.name || '未命名节点'"
+                      />
+                    </el-select>
+                    <p class="sop-hint">
+                      请连接两个后续节点。条件成立时走另一条线，汇合时将两条路径连到同一个节点。
+                    </p>
+                    <p v-if="fieldError('branch', selectedIndex)" role="alert">
+                      {{ fieldError("branch", selectedIndex) }}
+                    </p>
+                  </template>
+                </section>
                 <el-form-item
                   v-for="field in fields"
                   :key="field.key"
@@ -1024,8 +1083,7 @@ const fields: {
                       :value="skill.id"
                       :label="skill.name + ' · v' + skill.version"
                     >
-                      <span>{{ skill.name }}</span
-                      ><span class="sop-option-meta"
+                      <span>{{ skill.name }}</span><span class="sop-option-meta"
                         >v{{ skill.version }} ·
                         {{
                           skill.origin === "local_directory"

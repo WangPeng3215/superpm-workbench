@@ -7,6 +7,9 @@ import {
   sopDefinitionPublishSchemaForSkills,
   sopDefinitionInputSchema,
   sopHarnessBindingCreateSchema,
+  sopHarnessBindingPermissionsSchema,
+  sopRequirementSyncPreviewSchema,
+  sopRequirementSyncConfirmSchema,
   sopHarnessBindingIssuedSchema,
   sopHarnessBindingSchema,
   sopHarnessGetSchema,
@@ -229,6 +232,16 @@ describe("standalone product SOP", () => {
         .nodes.every((node) => node.executionMode === "ai_review"),
     ).toBe(true);
     expect(sopRunSchema.safeParse(legacyRun).success).toBe(true);
+    const requirement = { id: 42, requirementNo: "REQ-0042", name: "关联需求" };
+    expect(
+      sopRunSchema.parse({ ...legacyRun, requirement }).requirement,
+    ).toEqual(requirement);
+    expect(
+      sopRunSchema.safeParse({
+        ...legacyRun,
+        requirement: { ...requirement, description: "不应复制正文" },
+      }).success,
+    ).toBe(false);
     expect(sopRunSchema.parse(legacyRun)).toMatchObject({
       id: 4,
       currentNodeId: "intake",
@@ -352,7 +365,27 @@ describe("standalone product SOP", () => {
       }).success,
     ).toBe(true);
   });
-  it("accepts only a label and bounded lifetime when creating a Harness binding", () => {
+  it("allows only a label, bounded lifetime and explicit permissions when creating a Harness binding", () => {
+    const permissions = {
+      execute: false,
+      requirementRead: true,
+      memorySync: false,
+    };
+    expect(
+      sopHarnessBindingCreateSchema.parse({ name: "Reader", permissions })
+        .permissions,
+    ).toEqual(permissions);
+    for (const invalid of [
+      { ...permissions, role: "owner" },
+      { ...permissions, execute: 1 },
+      { execute: true },
+    ])
+      expect(
+        sopHarnessBindingCreateSchema.safeParse({
+          name: "Reader",
+          permissions: invalid,
+        }).success,
+      ).toBe(false);
     expect(
       sopHarnessBindingCreateSchema.safeParse({
         name: "Codex desktop",
@@ -379,6 +412,92 @@ describe("standalone product SOP", () => {
       }).success,
     ).toBe(false);
   });
+  it("accepts requirement linkage and strictly scoped Harness permissions", () => {
+    const start = {
+      title: "真实需求试跑",
+      brief: "用户反馈与现有约束",
+      idempotencyKey: "start-req-2026-001",
+      requirementId: 42,
+    };
+    expect(sopHarnessStartSchema.parse(start).requirementId).toBe(42);
+    expect(
+      sopHarnessStartSchema.safeParse({ ...start, requirementId: 0 }).success,
+    ).toBe(false);
+    expect(
+      sopHarnessStartSchema.safeParse({ ...start, userId: 7 }).success,
+    ).toBe(false);
+
+    expect(
+      sopHarnessBindingPermissionsSchema.safeParse({
+        execute: true,
+        requirementRead: false,
+        memorySync: true,
+      }).success,
+    ).toBe(true);
+    for (const extra of [
+      { userId: 7 },
+      { projectId: 8 },
+      { role: "owner" },
+      { path: "requirements/42" },
+      {
+        execute: true,
+        requirementRead: false,
+        memorySync: true,
+        unknown: true,
+      },
+    ])
+      expect(
+        sopHarnessBindingPermissionsSchema.safeParse({
+          execute: true,
+          requirementRead: false,
+          memorySync: true,
+          ...extra,
+        }).success,
+      ).toBe(false);
+  });
+
+  it("strictly validates requirement memory sync preview and confirmation inputs", () => {
+    const preview = {
+      bindingId: 7,
+      requirementId: 42,
+      nodeId: "intake",
+      revision: 2,
+      content: "已确认结论",
+      idempotencyKey: "memory-sync-2026-001",
+    };
+    expect(sopRequirementSyncPreviewSchema.safeParse(preview).success).toBe(
+      true,
+    );
+    for (const idempotencyKey of ["sync😀😀", "sync\0test"])
+      expect(
+        sopRequirementSyncPreviewSchema.safeParse({
+          ...preview,
+          idempotencyKey,
+        }).success,
+      ).toBe(false);
+    for (const forbidden of [
+      { userId: 1 },
+      { projectId: 2 },
+      { role: "owner" },
+      { path: "../需求记忆.md" },
+    ])
+      expect(
+        sopRequirementSyncPreviewSchema.safeParse({ ...preview, ...forbidden })
+          .success,
+      ).toBe(false);
+
+    expect(
+      sopRequirementSyncConfirmSchema.safeParse({ operationId: "op-2026-001" })
+        .success,
+    ).toBe(true);
+    expect(
+      sopRequirementSyncConfirmSchema.safeParse({
+        operationId: "op-2026-001",
+        requirementId: 42,
+      }).success,
+    ).toBe(false);
+  });
+
   it("accepts an optional published-version pin and requires an idempotency key to start through Harness", () => {
     const request = {
       title: "真实需求试跑",

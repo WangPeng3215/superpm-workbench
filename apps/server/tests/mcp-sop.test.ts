@@ -62,6 +62,12 @@ async function fixture(writeEnabled = true, configuredHarnessToken?: string) {
       status: "active",
       currentNodeId: "intake",
       harnessToken: token,
+      requirement: input.requirementId && {
+        id: input.requirementId,
+        requirementNo: "REQ-0042",
+        name: "选定需求",
+        description: "不应复制到运行元数据的正文",
+      },
       input,
     })),
     resumeHarnessExecution: vi.fn((token: string, input: any) => ({
@@ -452,12 +458,10 @@ describe("SOP MCP executor", () => {
   it("does not register submission while MCP writes are disabled", async () => {
     const f = await fixture(false, harnessToken);
     try {
-      expect((await f.client.listTools()).tools.map((t) => t.name)).toContain(
+      const names = (await f.client.listTools()).tools.map((t) => t.name);
+      expect(names.filter((name) => name.startsWith("sop."))).toEqual([
         "sop.execution.get",
-      );
-      expect(
-        (await f.client.listTools()).tools.map((t) => t.name),
-      ).not.toContain("sop.execution.submit");
+      ]);
       const get = await f.client.callTool({
         name: "sop.execution.get",
         arguments: { runId: 8 },
@@ -467,9 +471,49 @@ describe("SOP MCP executor", () => {
         harnessToken,
         8,
       );
-      expect(
-        (await f.client.listTools()).tools.map((t) => t.name),
-      ).not.toContain("sop.execution.start");
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("forwards an explicitly selected requirement and only exposes its reference", async () => {
+    const f = await fixture(true, harnessToken);
+    try {
+      const args = {
+        title: "关联需求",
+        brief: "执行已选择的需求",
+        requirementId: 42,
+        idempotencyKey: "selected-requirement-42",
+      };
+      const name = "sop.execution.start";
+      const started = await f.client.callTool({ name, arguments: args });
+      expect(f.sop.startHarnessExecution).toHaveBeenCalledWith(
+        harnessToken,
+        args,
+      );
+      expect(started.structuredContent).toHaveProperty("requirement", {
+        id: 42,
+        requirementNo: "REQ-0042",
+        name: "选定需求",
+      });
+      expect(JSON.stringify(started)).not.toContain("不应复制");
+      const tool = (await f.client.listTools()).tools.find(
+        (t) => t.name === name,
+      )!;
+      expect(tool.inputSchema.properties).toHaveProperty("requirementId");
+      expect(tool.description).toContain("sop.requirement.list");
+      for (const extra of [
+        { requirementId: 0 },
+        { projectId: 2 },
+        { userId: 1 },
+      ]) {
+        const invalid = await f.client.callTool({
+          name,
+          arguments: { ...args, ...extra },
+        });
+        expect(invalid.isError).toBe(true);
+      }
+      expect(f.sop.startHarnessExecution).toHaveBeenCalledTimes(1);
     } finally {
       await f.close();
     }
@@ -488,6 +532,7 @@ describe("SOP MCP executor", () => {
         },
       });
       expect(started.isError).toBeFalsy();
+      expect(started.structuredContent).not.toHaveProperty("requirement");
       expect(f.sop.startHarnessExecution).toHaveBeenCalledWith(
         harnessToken,
         expect.objectContaining({ title: "MCP Harness" }),

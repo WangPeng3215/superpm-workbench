@@ -148,17 +148,6 @@ export function reconcileCanvasPositions(
   });
   return result;
 }
-export function connectLinearNodes(
-  ids: string[],
-  source: string,
-  target: string,
-): string[] {
-  if (source === target || !ids.includes(source) || !ids.includes(target))
-    return [...ids];
-  const result = ids.filter((id) => id !== source);
-  result.splice(result.indexOf(target), 0, source);
-  return result;
-}
 export function zoomCanvasAt(
   view: CanvasViewport,
   zoom: number,
@@ -179,7 +168,7 @@ export function fitCanvas(
   const points = Object.values(positions);
   if (!points.length) return { x: 0, y: 0, zoom: 1 };
   const minX = Math.min(...points.map((p) => p.x)) - 200;
-  const maxX = Math.max(...points.map((p) => p.x)) + CANVAS_NODE_WIDTH + 200;
+  const maxX = Math.max(...points.map((p) => p.x)) + CANVAS_NODE_WIDTH;
   const minY = Math.min(...points.map((p) => p.y));
   const maxY = Math.max(...points.map((p) => p.y)) + CANVAS_NODE_HEIGHT;
   const zoom = Math.max(

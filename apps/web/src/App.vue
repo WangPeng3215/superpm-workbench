@@ -19,6 +19,7 @@ import { clearAuthUser } from "./stores/auth";
 import { clearTabs, restoreTabs, syncRoute, tabsStore } from "./stores/tabs";
 import AppSidebar from "./components/layout/AppSidebar.vue";
 import AppTopbar from "./components/layout/AppTopbar.vue";
+import WorkflowIcon from "./components/icons/WorkflowIcon.vue";
 import ProjectManagementIcon from "./components/icons/ProjectManagementIcon.vue";
 import GlobalToolbox from "./features/online-tools/GlobalToolbox.vue";
 import PendingCleanupActions from "./features/settings/PendingCleanupActions.vue";
@@ -31,7 +32,7 @@ import {
 const route = useRoute();
 const router = useRouter();
 const connected = ref(false);
-const bareLayout = computed(() => Boolean(route.meta.public));
+const bareLayout = computed(() => Boolean(route.meta.public || route.meta.standalone));
 const cacheTabs = computed(() =>
   tabsStore.tabs.filter(
     (tab) =>
@@ -71,6 +72,7 @@ restoreTabs();
 watch(
   () => route.path,
   (path) => {
+    if (route.meta.standalone) return;
     if (route.meta.public) clearTabs(true);
     else {
       restoreTabs();
@@ -89,7 +91,7 @@ const navigation = [
   { path: "/meetings", label: "会议记录", icon: TeamOutlined },
   { path: "/notes", label: "待办事项", icon: FileTextOutlined },
   { path: "/online-tools", label: "工具箱", icon: ToolOutlined },
-  { path: "/sop", label: "SOP 试验室", icon: ProjectOutlined },
+  { path: "/sop", label: "SOP 试验室", icon: WorkflowIcon },
 ];
 onMounted(async () => {
   try {

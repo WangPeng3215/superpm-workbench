@@ -21,7 +21,12 @@ import type {
   SopCapabilityCreate,
   SopCapabilityUpdate,
   SopSkillPreview,
+  SopHarnessBindingPermissions,
+  SopRequirementReference,
+  SopRequirementSyncPreview,
+  SopRunSummary,
 } from "@superpm/shared";
+import { sopRequirementSyncPreviewSchema } from "@superpm/shared";
 import { request } from "./client";
 
 export interface SopHarnessBindingSummary {
@@ -31,6 +36,18 @@ export interface SopHarnessBindingSummary {
   expiresAt: string;
   revokedAt: string | null;
   lastUsedAt: string | null;
+  permissions?: SopHarnessBindingPermissions;
+}
+export interface SopRequirementSyncResult {
+  operationId: string;
+  requirementId: number;
+  version: string;
+  created: boolean;
+}
+export interface SopRequirementListQuery {
+  q?: string;
+  page?: number;
+  pageSize?: number;
 }
 export interface SopHarnessBindingCreated extends SopHarnessBindingSummary {
   harnessToken: string;
@@ -55,7 +72,7 @@ const runPath = (id: number) => `/sop/runs/${id}`;
 const workflowPath = (id: string) => `/sop/workflows/${encodeURIComponent(id)}`;
 const libraryPath = (id: string) =>
   `/sop/library-templates/${encodeURIComponent(id)}`;
-const queryString = (query: SopFeedbackList = {}) => {
+const queryString = (query: SopFeedbackList | SopRequirementListQuery = {}) => {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query))
     if (value !== undefined && value !== "") params.set(key, String(value));
@@ -63,12 +80,28 @@ const queryString = (query: SopFeedbackList = {}) => {
   return suffix ? `?${suffix}` : "";
 };
 
+import type {
+  Deployment,
+  DeploymentPreview,
+  LocalSkill,
+  SkillVersion,
+} from "@superpm/shared";
 export const sopApi = {
+  scanSkills: (roots: string[]) =>
+    post<LocalSkill[]>("/sop/skill-manager/scan", { roots }),
+  skillVersions: (id: string) =>
+    request<SkillVersion[]>(
+      "/sop/skill-manager/" + encodeURIComponent(id) + "/versions",
+    ),
+  previewDeployment: (input: Deployment) =>
+    post<DeploymentPreview>("/sop/skill-manager/preview", input),
+  deploySkill: (input: Deployment & { expectedDigest: string }) =>
+    post<DeploymentPreview>("/sop/skill-manager/deploy", input),
   listCapabilities: () =>
     request<{ capabilities: SopCapability[] }>("/sop/capabilities"),
   getCapability: (id: string) =>
     request<SopCapability>(`/sop/capabilities/${encodeURIComponent(id)}`),
-  previewSkill: (payload: { directory: string }) =>
+  previewSkill: (payload: { directory: string; capturePackage?: boolean }) =>
     post<SopSkillPreview>("/sop/capabilities/skill-preview", payload),
   createCapability: (payload: SopCapabilityCreate) =>
     post<SopCapability>("/sop/capabilities", payload),
@@ -173,11 +206,73 @@ export const sopApi = {
       "/sop/definition/versions/" + version + "/restore",
       { expectedVersion },
     ),
+  decideSession: (
+    id: number,
+    expectedVersion: number,
+    requestId: string,
+    approve: boolean,
+  ) =>
+    post<SopRun>(runPath(id) + "/session-decision", {
+      expectedVersion,
+      requestId,
+      approve,
+    }),
   getRun: (id: number) => request<SopRun>(runPath(id)),
+  approveRun: (id: number, expectedVersion: number, revision: number) =>
+    post<SopRun>(runPath(id) + "/approve", { expectedVersion, revision }),
+  returnRun: (
+    id: number,
+    expectedVersion: number,
+    nodeId: string,
+    reason: string,
+  ) =>
+    post<SopRun>(runPath(id) + "/return", { expectedVersion, nodeId, reason }),
   harnessBindings: () =>
     request<{ bindings: SopHarnessBindingSummary[] }>("/sop/harness-bindings"),
-  createHarnessBinding: (payload: { name: string; expiresInDays: number }) =>
-    post<SopHarnessBindingCreated>("/sop/harness-bindings", payload),
+  createHarnessBinding: (payload: {
+    name: string;
+    expiresInDays: number;
+    permissions?: SopHarnessBindingPermissions;
+  }) => post<SopHarnessBindingCreated>("/sop/harness-bindings", payload),
+  updateHarnessBindingPermissions: (
+    id: number,
+    permissions: SopHarnessBindingPermissions,
+  ) =>
+    request<SopHarnessBindingSummary>(`/sop/harness-bindings/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(permissions),
+    }),
+  listHarnessRequirements: (id: number, query: SopRequirementListQuery = {}) =>
+    request<{
+      items: SopRequirementReference[];
+      total: number;
+      page: number;
+      pageSize: number;
+    }>(`/sop/harness-bindings/${id}/requirements${queryString(query)}`),
+  listRunsForRequirement: (id: number) =>
+    request<{ runs: SopRunSummary[] }>(`/sop/requirements/${id}/runs`),
+  previewRequirementSync: (
+    runId: number,
+    payload: {
+      bindingId: number;
+      requirementId: number;
+      nodeId: string;
+      revision: number;
+      content: string;
+      idempotencyKey: string;
+    },
+  ) => {
+    const input = sopRequirementSyncPreviewSchema.parse(payload);
+    return post<SopRequirementSyncPreview>(
+      `/sop/runs/${runId}/requirement-sync/preview`,
+      input,
+    );
+  },
+  confirmRequirementSync: (runId: number, payload: { operationId: string }) =>
+    post<SopRequirementSyncResult>(
+      `/sop/runs/${runId}/requirement-sync/confirm`,
+      payload,
+    ),
   revokeHarnessBinding: (id: number) =>
     request<void>(`/sop/harness-bindings/${id}`, { method: "DELETE" }),
   feedback: (query: SopFeedbackList = {}) =>

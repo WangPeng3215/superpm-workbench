@@ -90,6 +90,7 @@ test("每日任务：创建、筛选、完成、编辑、小结复制与删除",
     "梳理需求优先级",
   );
   await summaryDialog.getByRole("button", { name: "复制全文" }).click();
+  await expect(summaryDialog.getByRole("status")).toHaveText("工作小结已复制");
   const clipboard = await page.evaluate(() => navigator.clipboard.readText());
   expect(clipboard).toContain("【每日工作总结】");
   expect(clipboard).toContain("整理晨会纪要");

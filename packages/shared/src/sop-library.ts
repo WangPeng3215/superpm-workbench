@@ -1,24 +1,57 @@
 import { z } from "zod";
 import {
   sopNodeSchema,
+  sopGraph,
   sopDefinitionDraftSchema,
   type SopNode,
   type SopDefinitionInput,
 } from "./sop.js";
 
 export const SOP_CONFIG_MAX_BYTES = 2 * 1024 * 1024;
-export const sopPortableNodeSchema = sopNodeSchema.omit({ id: true });
+export const sopPortableNodeSchema = sopNodeSchema.omit({
+  id: true,
+  branch: true,
+  nextIds: true,
+});
 export type SopPortableNode = z.infer<typeof sopPortableNodeSchema>;
-export const sopPortableWorkflowSchema = z
+const portableWorkflow = z
   .object({
     name: z.string().trim().max(100),
     description: z.string().max(5000),
-    nodes: z.array(sopPortableNodeSchema),
+    nodes: z.array(sopNodeSchema.omit({ id: true })),
   })
   .strict();
+// Templates reference positions, never account-specific node IDs.
+const slot = (i: number) => "step-" + (i + 1);
+export const sopPortableWorkflowSchema = portableWorkflow.superRefine(
+  ({ nodes }, ctx) => {
+    sopGraph(
+      nodes.map((n, i) => ({ ...n, id: slot(i) })),
+      ctx,
+    );
+  },
+);
+function remapConnections(
+  node: Pick<SopNode, "branch" | "nextIds">,
+  ids: Map<string, string>,
+) {
+  const b = node.branch;
+  const edges = node.nextIds
+    ? { nextIds: node.nextIds.map((id) => ids.get(id)!) }
+    : {};
+  if (!b) return edges;
+  return {
+    ...edges,
+    branch: {
+      ...b,
+      otherwiseId: b.otherwiseId ? ids.get(b.otherwiseId)! : "",
+      ...(b.joinId ? { joinId: ids.get(b.joinId)! } : {}),
+    },
+  };
+}
 export type SopPortableWorkflow = z.infer<typeof sopPortableWorkflowSchema>;
 const legacyPortableNodeSchema = sopPortableNodeSchema.omit({ mcpIds: true });
-const legacyPortableWorkflowSchema = sopPortableWorkflowSchema
+const legacyPortableWorkflowSchema = portableWorkflow
   .extend({ nodes: z.array(legacyPortableNodeSchema) })
   .strict();
 const nodeConfigSchema = z
@@ -141,6 +174,7 @@ export function toSopNodeConfig(node: SopNode): SopNodeConfigFile {
 export function toSopWorkflowConfig(
   definition: SopDefinitionInput,
 ): SopWorkflowConfigFile {
+  const ids = new Map(definition.nodes.map((n, i) => [n.id, slot(i)]));
   const config = sopConfigFileSchema.parse({
     format: "superpm.sop-config",
     formatVersion: 2,
@@ -148,7 +182,10 @@ export function toSopWorkflowConfig(
     content: {
       name: definition.name,
       description: definition.description,
-      nodes: definition.nodes.map((node) => toSopNodeConfig(node).content),
+      nodes: definition.nodes.map((node) => ({
+        ...toSopNodeConfig(node).content,
+        ...remapConnections(node, ids),
+      })),
     },
   });
   return config as SopWorkflowConfigFile;
@@ -158,9 +195,14 @@ export function instantiateSopWorkflow(
   createId: () => string,
 ): SopDefinitionInput {
   const parsed = sopPortableWorkflowSchema.parse(content);
+  const ids = new Map(parsed.nodes.map((_, i) => [slot(i), createId()]));
   return sopDefinitionDraftSchema.parse({
     ...parsed,
-    nodes: parsed.nodes.map((node) => ({ ...node, id: createId() })),
+    nodes: parsed.nodes.map((node, i) => ({
+      ...node,
+      id: ids.get(slot(i)),
+      ...remapConnections(node, ids),
+    })),
   });
 }
 export function getSopMissingSkills(

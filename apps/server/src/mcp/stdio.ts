@@ -92,7 +92,12 @@ async function main() {
     );
     process.exit(0);
   }
-  const container = createServiceContainer();
+  const container = createServiceContainer({
+    sopSessionId:
+      process.env.CODEX_THREAD_ID?.trim() ||
+      process.env.CODEX_SESSION_ID?.trim() ||
+      process.env.SUPERPM_SOP_SESSION_ID?.trim(),
+  });
   // 写入默认关闭；只有显式设置 SUPERPM_MCP_WRITE=1 才注册写工具。
   const writeEnabled = process.env.SUPERPM_MCP_WRITE === "1";
   const registration = registerMcpProcess(homePath, {

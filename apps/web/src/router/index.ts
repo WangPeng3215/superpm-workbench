@@ -82,6 +82,11 @@ export const router = createRouter({
       meta: { title: "工具箱" },
     },
     {
+      path: "/sop/tutorial",
+      component: () => import("../pages/SopTutorialPage.vue"),
+      meta: { title: "SOP 实用教程", standalone: true },
+    },
+    {
       path: "/sop",
       component: () => import("../pages/SopPage.vue"),
       meta: { title: "SOP 试验室" },

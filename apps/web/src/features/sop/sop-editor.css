@@ -9,77 +9,6 @@
   border: 0;
   border-radius: 0;
 }
-.sop-editor .sop-editor-toolbar {
-  flex: none;
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  min-height: 46px;
-  padding: 6px 14px;
-  background: var(--sop-surface);
-  border: 0;
-  border-bottom: 1px solid var(--sop-line);
-  border-radius: 0;
-}
-.sop-editor-title {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 1 auto;
-  max-width: 38%;
-}
-.sop-editor-title strong {
-  font-size: 14px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 600;
-  color: var(--sop-ink);
-}
-.sop-editor-overline {
-  flex: none;
-  color: var(--text-secondary);
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  font-weight: 650;
-}
-.sop-editor-count {
-  flex: none;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-.sop-editor-actions {
-  order: 2;
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.sop-editor-actions .el-button {
-  height: 32px;
-  padding-inline: 12px;
-  border-radius: var(--sop-radius-control);
-  box-shadow: 0 1px 2px rgb(45 87 157 / 3%);
-}
-.sop-editor-actions .el-button + .el-button {
-  margin-left: 0;
-}
-.sop-editor-actions svg {
-  margin-right: 5px;
-}
-.sop-editor-state {
-  order: 1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex-wrap: wrap;
-  font-size: 12px;
-}
 .sop-editor-save-state {
   color: var(--text-secondary);
 }
@@ -139,8 +68,7 @@
   gap: 4px;
 }
 .sop-editor-inspector-tabs button,
-.sop-editor-close,
-.sop-editor-open-inspector {
+.sop-editor-close {
   color: var(--sop-muted);
   font: inherit;
   border: 0;
@@ -256,21 +184,7 @@
   font-size: 13px;
   line-height: 1.7;
 }
-.sop-editor-open-inspector {
-  position: absolute;
-  right: 14px;
-  top: 14px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 36px;
-  padding: 8px 12px;
-  background: var(--sop-surface);
-  border: 1px solid var(--sop-line);
-  box-shadow: var(--sop-shadow);
-  color: var(--sop-ink);
-  border-radius: var(--sop-radius-control);
-}
+
 .sop-editor-notice {
   margin: 8px 12px;
   flex: none;
@@ -289,45 +203,12 @@
   outline: 2px solid var(--el-color-primary);
   outline-offset: 2px;
 }
-@media (min-width: 1180px) {
-  .sop-editor .sop-editor-toolbar {
-    flex-wrap: nowrap;
-  }
-  .sop-editor-title {
-    flex: 1 1 0;
-    max-width: none;
-  }
-  .sop-editor-state {
-    flex: none;
-    flex-wrap: nowrap;
-  }
-  .sop-editor-save-state {
-    white-space: nowrap;
-  }
-  .sop-editor-actions {
-    flex: none;
-  }
-}
-@media (min-width: 1180px) and (max-width: 1399px) {
-  .sop-editor-overline,
-  .sop-editor-count,
-  .sop-editor-save-hint {
-    display: none;
-  }
-}
 @media (max-width: 1180px) {
   .sop-editor-workspace {
     grid-template-columns: minmax(0, 1fr) 320px;
   }
-  .sop-editor-actions {
-    flex-wrap: wrap;
-  }
 }
 @media (max-width: 760px) {
-  .sop-editor .sop-editor-toolbar {
-    padding: 7px 10px;
-    gap: 6px 10px;
-  }
   .sop-editor-workspace {
     display: block;
     min-height: 280px;
@@ -351,42 +232,38 @@
   .sop-editor-close {
     width: 40px;
   }
-  .sop-editor-actions {
-    flex-basis: 100%;
-    gap: 6px;
-  }
-  .sop-editor-actions .el-button {
-    padding: 8px 10px;
-    min-height: 36px;
-  }
-  .sop-editor-title {
-    flex-basis: 100%;
-    max-width: none;
-    gap: 6px;
-  }
-  .sop-editor-overline {
-    display: none;
-  }
-  .sop-editor-state {
-    gap: 7px;
-  }
-  .sop-editor-save-hint {
+}
+
+@media (min-width: 761px) {
+  .sop-editor-node-actions .sop-insert-mobile {
     display: none;
   }
 }
-@media (max-width: 560px) {
-  .sop-editor-actions {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .sop-editor-actions > .el-dropdown {
-    display: flex;
-    min-width: 0;
-    width: 100%;
-  }
-  .sop-editor-actions .el-button {
-    min-width: 0;
-    width: 100%;
-    padding-inline: 6px;
-  }
+
+.sop-branch {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--sop-primary-soft);
+  font-size: 12px;
+}
+.sop-branch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.sop-branch-rule {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 6px;
+}
+.sop-branch .sop-hint {
+  margin: 0;
+  line-height: 1.6;
+}
+.sop-branch [role="alert"] {
+  color: var(--el-color-danger);
+  margin: 0;
 }

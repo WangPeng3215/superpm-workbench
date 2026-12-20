@@ -105,6 +105,7 @@ describe("SOP local execution bridge", () => {
     home: string,
     legacy: string,
     options: {
+      thread?: string;
       command?: string;
       token?: string;
       submission?: unknown;
@@ -125,6 +126,7 @@ describe("SOP local execution bridge", () => {
     }
     const env: NodeJS.ProcessEnv = {
       ...process.env,
+      CODEX_THREAD_ID: options.thread ?? "bridge-a",
       SUPERPM_HOME: home,
       SUPERPM_HOME_SOURCE: "env",
       SUPERPM_DATA_DIR: options.dataDir ?? "data",
@@ -383,7 +385,22 @@ describe("SOP local execution bridge", () => {
       expect(loaded.status, loaded.stderr).toBe(0);
       expect(JSON.parse(loaded.stdout).run.id).toBe(metadata.runId);
       expect(loaded.stdout + loaded.stderr).not.toContain(binding.harnessToken);
-      expect(own(() => service.getRun(metadata.runId)).status).toBe("active");
+      const current = bridge(home, legacy, {
+        command: "current",
+        token: binding.harnessToken,
+      });
+      expect(current.status, current.stderr).toBe(0);
+      expect(JSON.parse(current.stdout).run).toEqual(metadata);
+      const takeover = bridge(home, legacy, {
+        command: "takeover",
+        thread: "bridge-b",
+        token: binding.harnessToken,
+        submission: { runId: metadata.runId },
+      });
+      expect(takeover.status, takeover.stderr).toBe(0);
+      expect(own(() => service.getRun(metadata.runId)).takeover?.label).toBe(
+        JSON.parse(takeover.stdout).label,
+      );
     } finally {
       db.close();
     }

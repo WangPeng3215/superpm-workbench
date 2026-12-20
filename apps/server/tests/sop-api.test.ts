@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { createApp } from "../src/app.js";
+import { runAsUser } from "../src/db/scope.js";
+import { createServiceContainer } from "../src/services/container.js";
 import { AuthService } from "../src/services/auth.js";
 import Database from "better-sqlite3";
 import { SopService } from "../src/services/sop.js";
@@ -342,6 +344,43 @@ describe("standalone SOP API", () => {
     expect(listed.json().bindings).toHaveLength(1);
     expect(listed.body).not.toContain(token);
 
+    const permissions = {
+      execute: true,
+      requirementRead: true,
+      memorySync: false,
+    };
+    const path = `/api/sop/harness-bindings/${created.json().id}`;
+    const patch = (session: string, payload: object) =>
+      app.inject({
+        method: "PATCH",
+        url: path,
+        headers: { cookie: session },
+        payload,
+      });
+    expect(listed.json().bindings[0].permissions).toEqual({
+      ...permissions,
+      requirementRead: false,
+    });
+    expect(
+      (await patch(cookie, { ...permissions, userId: 2 })).statusCode,
+    ).toBe(400);
+    const updated = await patch(cookie, permissions);
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json().permissions).toEqual(permissions);
+    expect(updated.body).not.toContain(token);
+    expect(
+      (
+        await app.inject({
+          url: `${path}/requirements?projectId=1`,
+          headers: { cookie },
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await app.inject({ url: `${path}/requirements`, headers: { cookie } })
+      ).json(),
+    ).toMatchObject({ items: [], total: 0 });
     const raw = new Database(join(directory, "db.sqlite"));
     new AuthService(raw).register({
       username: "binding_other",
@@ -363,6 +402,15 @@ describe("standalone SOP API", () => {
     });
     expect(otherList.statusCode).toBe(200);
     expect(otherList.json().bindings).toEqual([]);
+    expect((await patch(otherCookie, permissions)).statusCode).toBe(404);
+    expect(
+      (
+        await app.inject({
+          url: `${path}/requirements`,
+          headers: { cookie: otherCookie },
+        })
+      ).statusCode,
+    ).toBe(403);
     expect(
       (
         await app.inject({
@@ -392,6 +440,119 @@ describe("standalone SOP API", () => {
     expect(
       (await app.inject({ url: "/api/sop/harness-bindings" })).statusCode,
     ).toBe(401);
+  });
+
+  it("only accepts the signed-in owner's frozen operation for HTTP memory confirmation", async () => {
+    const services = createServiceContainer({
+      databasePath: join(directory, "db.sqlite"),
+      workspacePath: join(directory, "workspace"),
+    });
+    try {
+      const credentials = { username: "other_sync", password: "secret123" };
+      services.auth.register({ ...credentials, displayName: "其他用户" });
+      const login = await app.inject({
+        method: "POST",
+        url: "/api/auth/login",
+        payload: credentials,
+      });
+      const peer = login.cookies
+        .map((item) => `${item.name}=${item.value}`)
+        .join("; ");
+      const owner = <T>(fn: () => T) =>
+        runAsUser({ userId: 1, isAdmin: true }, fn);
+      const { binding, requirementId } = owner(() => {
+        const requirement = services.requirements.create({
+          name: "待同步需求",
+          proposedAt: "2026-12-14",
+        });
+        services.sop.publish({ expectedVersion: 1 });
+        return {
+          requirementId: requirement.id,
+          binding: services.sop.createHarnessBinding({
+            name: "HTTP",
+            permissions: {
+              execute: true,
+              requirementRead: true,
+              memorySync: true,
+            },
+          }),
+        };
+      });
+      const { runId } = services.sop.startHarnessExecution(
+        binding.harnessToken,
+        {
+          requirementId,
+          title: "受控同步",
+          brief: "简报",
+          idempotencyKey: "http-sync-start",
+        },
+      );
+      const { run, node, skills } = services.sop.getExecutionForHarness(
+        binding.harnessToken,
+        runId,
+      );
+      const submitted = services.sop.submitExecutionForHarness(
+        binding.harnessToken,
+        {
+          runId,
+          expectedVersion: run.version,
+          nodeId: node!.id,
+          status: "review",
+          content: "已确认结论",
+          idempotencyKey: "http-sync-submission",
+          skillReceipts: skills.map(({ id, digest }) => ({ id, digest })),
+        },
+      );
+      owner(() =>
+        services.sop.approve(runId, {
+          expectedVersion: submitted.version,
+          revision: 1,
+        }),
+      );
+      const post = (
+        action: "preview" | "confirm",
+        payload: object,
+        session = cookie,
+      ) =>
+        app.inject({
+          method: "POST",
+          url: `/api/sop/runs/${runId}/requirement-sync/${action}`,
+          headers: { cookie: session },
+          payload,
+        });
+      const input = {
+        bindingId: binding.id,
+        requirementId,
+        nodeId: node!.id,
+        revision: 1,
+        content: "用户核对的结论",
+        idempotencyKey: "http-sync-preview",
+      };
+      expect((await post("preview", input, peer)).statusCode).toBe(404);
+      const preview = await post("preview", input);
+      expect(preview.statusCode).toBe(200);
+      const { operationId } = preview.json();
+      expect((await post("confirm", { operationId }, "")).statusCode).toBe(401);
+      const denied = await post("confirm", { operationId }, peer);
+      expect(denied.statusCode).toBe(404);
+      expect(denied.body).not.toContain(input.content);
+      for (const patch of [
+        { requirementId: requirementId + 1 },
+        { content: "修改正文" },
+        { bindingId: binding.id },
+        { userId: 1 },
+      ])
+        expect(
+          (await post("confirm", { operationId, ...patch })).statusCode,
+        ).toBe(400);
+      const memory = () =>
+        owner(() => services.artifacts.readMemory(requirementId));
+      expect(memory().exists).toBe(false);
+      expect((await post("confirm", { operationId })).statusCode).toBe(200);
+      expect(memory().content).toContain(preview.json().appendBlock);
+    } finally {
+      services.close();
+    }
   });
 
   it("isolates owner templates and all run actions from other login accounts", async () => {

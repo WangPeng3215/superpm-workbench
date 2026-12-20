@@ -921,6 +921,7 @@ test("workbench shell uses compact native theme and collapsed navigation", async
     "会议记录",
     "待办事项",
     "工具箱",
+    "SOP 试验室",
   ]);
   await expect(page.locator(".topbar")).toHaveCSS("height", "52px");
   await expect(page.locator(".topbar-tabs")).toHaveCSS(

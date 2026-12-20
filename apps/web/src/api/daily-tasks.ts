@@ -4,6 +4,8 @@ import type {
   DailyTaskCalendar,
   DailyTaskCreate,
   DailyTaskDay,
+  DailyTaskSummaryGroup,
+  DailyTaskSummaryGroupName,
   DailyTaskSummaryText,
   DailyTaskUpdate,
   DailyTimeEntry,
@@ -25,6 +27,11 @@ export const dailyTaskApi = {
   summary: (date: string) =>
     request<DailyTaskSummaryText>(
       `/daily-tasks/summary-text?date=${encodeURIComponent(date)}`,
+    ),
+  groupSummary: (date: string, group: DailyTaskSummaryGroupName, signal?: AbortSignal) =>
+    request<DailyTaskSummaryGroup>(
+      `/daily-tasks/summary-group?date=${encodeURIComponent(date)}&group=${encodeURIComponent(group)}`,
+      { signal },
     ),
   create: (data: DailyTaskCreate) =>
     request<DailyTask>("/daily-tasks", {

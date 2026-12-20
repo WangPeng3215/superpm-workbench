@@ -1,5 +1,6 @@
+import { chooseAction } from "./sop-actions";
 import { test, expect } from "@playwright/test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SopRun, SopWorkflowDetail } from "@superpm/shared";
@@ -22,6 +23,7 @@ test("能力中心登记与画布绑定形成固定发布，目录刷新保留�
       join(directory, "SKILL.md"),
       "# Browser Skill\nOnly use actual supplied evidence.\n",
     );
+    writeFileSync(join(directory, "asset.bin"), Buffer.from([255, 0]));
     const created = await request.post("/api/sop/workflows", {
       data: { name: `能力流程 ${unique}` },
     });
@@ -60,7 +62,7 @@ test("能力中心登记与画布绑定形成固定发布，目录刷新保留�
     await expect(page.locator(".sop-editor-save-state")).toContainText(
       "有未保存修改",
     );
-    await page.getByRole("button", { name: "能力中心", exact: true }).click();
+    await chooseAction(page, "能力中心");
     const center = page.getByRole("dialog", { name: "能力中心", exact: true });
     await expect(center).toBeVisible();
     await center
@@ -71,7 +73,7 @@ test("能力中心登记与画布绑定形成固定发布，目录刷新保留�
     await center.getByLabel("能力声明版本", { exact: true }).fill("1.0");
     await center.getByLabel("Skill 绝对目录", { exact: true }).fill(directory);
     await center
-      .getByRole("button", { name: "预览 SKILL.md", exact: true })
+      .getByRole("button", { name: "预览完整包", exact: true })
       .click();
     await expect(center.locator("pre")).toContainText(
       "Only use actual supplied evidence",
@@ -86,8 +88,19 @@ test("能力中心登记与画布绑定形成固定发布，目录刷新保留�
     expect(skill.skill).toMatchObject({
       origin: "local_directory",
       delivery: "managed",
-      sourceDirectory: directory,
+      originalDirectory: directory,
+      packageDigest: skill.digest,
+      resources: [{ path: "asset.bin", encoding: "base64", content: "/wA=" }],
     });
+    expect(skill.skill.sourceDirectory).not.toBe(directory);
+    await center.getByRole("button", { name: "历史版本与部署" }).click();
+    const deployment = page.getByRole("dialog", { name: "部署完整版本" });
+    await deployment.getByText("Codex", { exact: true }).click();
+    await deployment.getByRole("button", { name: "预览部署" }).click();
+    await expect(deployment).toContainText("共享目录");
+    await deployment.getByRole("button", { name: "确认部署" }).click();
+    await expect(deployment).not.toBeVisible();
+    writeFileSync(join(directory, "asset.bin"), "changed");
     await center.getByRole("button", { name: "登记 MCP", exact: true }).click();
     await center.getByLabel("能力 ID", { exact: true }).fill(mcpId);
     await center.getByLabel("能力名称", { exact: true }).fill(mcpName);
@@ -167,9 +180,10 @@ test("能力中心登记与画布绑定形成固定发布，目录刷新保留�
       toolNames: ["search", "fetch"],
     });
     expect(run.skills[0].digest).toBe(skill.digest);
+    expect(run.skills[0].resources).toEqual(skill.skill.resources);
     await page.goto(`/sop?workflowId=${flow.id}&run=${run.id}`);
     await expect(
-      page.getByRole("region", { name: "试跑详情", exact: true }),
+      page.getByRole("region", { name: "运行详情", exact: true }),
     ).toContainText("knowledge_server");
     expect(errors).toEqual([]);
   } finally {
@@ -177,11 +191,37 @@ test("能力中心登记与画布绑定形成固定发布，目录刷新保留�
   }
 });
 
+test("发现本机 Skill 并批量登记后刷新状态", async ({ page }) => {
+  const root = mkdtempSync(join(tmpdir(), "skill-discover-"));
+  try {
+    for (const id of ["sample-one", "sample-two"]) {
+      const dir = join(root, id);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "SKILL.md"), "# " + id);
+    }
+    await page.goto("/sop");
+    await chooseAction(page, "能力中心");
+    await page.getByRole("button", { name: "发现本机 Skill" }).click();
+    const dialog = page.getByRole("dialog", { name: "发现本机 Skill" });
+    await dialog.getByPlaceholder(/附加扫描根目录/).fill(root);
+    await dialog.getByRole("button", { name: "重新扫描" }).click();
+    await expect(dialog.getByRole("cell", { name: /^未登记/ })).toHaveCount(2);
+    await dialog.locator("thead .el-checkbox").click();
+    await dialog.getByRole("button", { name: "登记所选（2）" }).click();
+    await expect(dialog.getByRole("cell", { name: /^已登记/ })).toHaveCount(2);
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await expect(page.locator(".sop-capability-list")).toContainText(
+      "sample-two",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 test("能力中心宽窄屏和暗色可操作，内置只读", async ({ page }) => {
   await page.goto("/sop");
   for (const width of [1400, 760, 560]) {
     await page.setViewportSize({ width, height: 900 });
-    await page.getByRole("button", { name: "能力中心", exact: true }).click();
+    await chooseAction(page, "能力中心");
     const center = page.getByRole("dialog", { name: "能力中心", exact: true });
     await center.getByRole("button", { name: "内置", exact: true }).click();
     await center.locator(".sop-capability-list button").first().click();
@@ -198,7 +238,7 @@ test("能力中心宽窄屏和暗色可操作，内置只读", async ({ page }) 
     await expect(center).toBeHidden();
   }
   await page.evaluate(() => document.documentElement.classList.add("dark"));
-  await page.getByRole("button", { name: "能力中心", exact: true }).click();
+  await chooseAction(page, "能力中心");
   const center = page.getByRole("dialog", { name: "能力中心", exact: true });
   await center.getByRole("button", { name: "登记 MCP", exact: true }).click();
   await expect(

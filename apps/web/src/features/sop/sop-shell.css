@@ -114,3 +114,21 @@ html.dark .is-sop-workspace {
     padding: 0 8px 10px;
   }
 }
+
+/* Only the active SOP canvas can expand into the surrounding application shell. */
+.app-layout.is-sop-workspace:has(.sop-studio.is-focused) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.is-sop-workspace:has(.sop-studio.is-focused) :is(.sidebar, .topbar),
+body:has(.is-sop-workspace .sop-studio.is-focused) > .toolbox-fab {
+  display: none;
+}
+.is-sop-workspace .page-content:has(.sop-studio.is-focused) {
+  padding: 0;
+}
+.sop-studio.is-focused {
+  border: none;
+  border-radius: 0;
+  outline: none;
+}

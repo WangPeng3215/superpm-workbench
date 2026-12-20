@@ -1,6 +1,8 @@
 import type Database from "better-sqlite3";
 import { requirementVisibilitySql } from "./requirement-access.js";
-import { ownerFilterSql } from "../db/scope.js";
+import { randomUUID } from "node:crypto";
+import { detectImageType } from "./image-type.js";
+import { currentUserScope, ownerFilterSql } from "../db/scope.js";
 import {
   meetingCreateSchema,
   meetingListSchema,
@@ -149,6 +151,54 @@ export class MeetingService {
       pageSize: query.pageSize,
       hasMore: offset + rows.length < total,
     };
+  }
+
+  uploadImage(data: string, meetingId?: number) {
+    const buffer = Buffer.from(data, "base64");
+    if (!buffer.length || buffer.length > 5 * 1024 * 1024)
+      throw new DomainError("VALIDATION_ERROR", "图片大小应为 1 字节至 5 MB");
+    const type = detectImageType(buffer);
+    if (!type)
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        "仅支持 PNG、JPEG、GIF 和 WebP 图片",
+      );
+
+    // 管理员代编辑时，图片也应归会议所有者。
+    let userId = currentUserScope()?.userId;
+    if (meetingId !== undefined) {
+      const owner = ownerFilterSql("m");
+      const row = this.db
+        .prepare(`SELECT m.user_id FROM meetings m WHERE m.id = ? ${owner.sql}`)
+        .get(meetingId, ...owner.params) as { user_id: number } | undefined;
+      if (!row) throw new DomainError("NOT_FOUND", "会议记录不存在", 404);
+      userId = row.user_id;
+    }
+    if (!userId) throw new DomainError("UNAUTHORIZED", "请先登录", 401);
+    const id = randomUUID();
+    // 新建会议可先上传。后续上传时清理超过一周且没有正文引用的图片。
+    this.db
+      .prepare(
+        `DELETE FROM meeting_images
+      WHERE user_id = ? AND created_at < datetime('now', '-7 days')
+        AND NOT EXISTS (SELECT 1 FROM meetings m WHERE m.user_id = meeting_images.user_id
+          AND instr(m.content_html, meeting_images.id) > 0)`,
+      )
+      .run(userId);
+    this.db
+      .prepare(
+        "INSERT INTO meeting_images (id, user_id, mime, data) VALUES (?, ?, ?, ?)",
+      )
+      .run(id, userId, type.mime, buffer);
+    return { src: `/api/meetings/images/${id}` };
+  }
+
+  image(id: string) {
+    const image = this.db
+      .prepare("SELECT mime, data FROM meeting_images WHERE id = ?")
+      .get(id) as { mime: string; data: Buffer } | undefined;
+    if (!image) throw new DomainError("NOT_FOUND", "会议图片不存在", 404);
+    return image;
   }
 
   get(id: number): Meeting {

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { sopWorkflowIdSchema } from "@superpm/shared";
 import type { SopService } from "../services/sop.js";
 import { registerSopLibraryRoutes } from "./sop-library.js";
+import { registerSkillManagerRoutes } from "./sop-skill-manager.js";
 import { registerSopCapabilityRoutes } from "./sop-capabilities.js";
 
 const params = z.object({
@@ -29,6 +30,7 @@ export function registerSopRoutes(
 ): void {
   registerSopLibraryRoutes(app, service.library);
   registerSopCapabilityRoutes(app, service.capabilities);
+  registerSkillManagerRoutes(app, service.skillManager);
   app.get("/api/sop", async () => service.overview());
   app.get("/api/sop/workflows", async () => service.listWorkflows());
   app.post("/api/sop/workflows", async (request, reply) =>
@@ -101,6 +103,25 @@ export function registerSopRoutes(
   app.post("/api/sop/harness-bindings", async (request, reply) =>
     reply.code(201).send(service.createHarnessBinding(request.body)),
   );
+  app.patch("/api/sop/harness-bindings/:id", async (request) =>
+    service.updateHarnessBindingPermissions(
+      params.parse(request.params).id,
+      request.body,
+    ),
+  );
+  const requirementQuery = z
+    .object({
+      q: z.string().trim().max(200).optional(),
+      page: z.coerce.number().int().positive().optional(),
+      pageSize: z.coerce.number().int().positive().max(100).optional(),
+    })
+    .strict();
+  app.get("/api/sop/harness-bindings/:id/requirements", async (request) =>
+    service.listHarnessRequirements(
+      params.parse(request.params).id,
+      requirementQuery.parse(request.query),
+    ),
+  );
   app.delete("/api/sop/harness-bindings/:id", async (request, reply) => {
     service.revokeHarnessBinding(params.parse(request.params).id);
     return reply.code(204).send();
@@ -126,11 +147,32 @@ export function registerSopRoutes(
       ),
     }),
   );
+  app.get("/api/sop/requirements/:id/runs", async (request) =>
+    service.listRunsForRequirement(params.parse(request.params).id),
+  );
   app.post("/api/sop/runs", async (request, reply) =>
     reply.code(201).send(service.start(request.body)),
   );
   app.get("/api/sop/runs/:id", async (request) =>
     service.getRun(params.parse(request.params).id),
+  );
+  app.post("/api/sop/runs/:id/session-decision", async (request) =>
+    service.decideSessionTakeover(
+      params.parse(request.params).id,
+      request.body,
+    ),
+  );
+  app.post("/api/sop/runs/:id/requirement-sync/preview", async (request) =>
+    service.previewRequirementSync(
+      params.parse(request.params).id,
+      request.body,
+    ),
+  );
+  app.post("/api/sop/runs/:id/requirement-sync/confirm", async (request) =>
+    service.confirmRequirementSync(
+      params.parse(request.params).id,
+      request.body,
+    ),
   );
   app.post("/api/sop/runs/:id/input", async (request) =>
     service.addInput(params.parse(request.params).id, request.body),

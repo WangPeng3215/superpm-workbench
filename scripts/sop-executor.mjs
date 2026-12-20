@@ -10,6 +10,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const command = args.shift();
 const controlCommands = new Set([
+  "takeover",
   "input",
   "confirm",
   "skip",
@@ -33,9 +34,10 @@ try {
   const file = option("--file");
   if (
     args.length ||
-    (!["get", "submit"].includes(command) && !controlCommands.has(command)) ||
+    (!["get", "current", "submit"].includes(command) &&
+      !controlCommands.has(command)) ||
     (["submit", ...controlCommands].includes(command) && !file) ||
-    false
+    (command === "current" && !!file)
   )
     throw new Error("INVALID_ARGUMENTS");
   const entry = resolve(root, "apps/server/dist/mcp/stdio.js");
@@ -57,7 +59,9 @@ try {
   const harnessMode = /^sop_harness_[A-Za-z0-9_-]{43}$/.test(executionToken);
   const legacyMode = /^sop_[A-Za-z0-9_-]{43}$/.test(executionToken);
   if (!harnessMode && !legacyMode) throw new Error("INVALID_CREDENTIAL");
-  if ((harnessMode || command !== "get") && !file)
+  if (["current", "takeover"].includes(command) && !harnessMode)
+    throw new Error("INVALID_CREDENTIAL");
+  if (command !== "current" && (harnessMode || command !== "get") && !file)
     throw new Error("INVALID_ARGUMENTS");
   const submission = file
     ? JSON.parse(readFileSync(resolve(file), "utf8").replace(/^\uFEFF/, ""))
@@ -72,7 +76,7 @@ try {
   env.SUPERPM_SOP_BRIDGE = "1";
   if (harnessMode) env.SUPERPM_SOP_HARNESS_TOKEN = executionToken;
   // Harness get is read-only; mutations require the explicit local write switch.
-  env.SUPERPM_MCP_WRITE = command === "get" ? "0" : "1";
+  env.SUPERPM_MCP_WRITE = ["get", "current"].includes(command) ? "0" : "1";
   client = new Client({ name: "superpm-sop-codex-bridge", version: "1" });
   const transport = new StdioClientTransport({
     command: process.execPath,

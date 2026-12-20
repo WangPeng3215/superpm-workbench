@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { defaultSopNodes, type SopNode, type SopRun } from "@superpm/shared";
+import {
+  instantiateSopWorkflow,
+  toSopWorkflowConfig,
+  defaultSopNodes,
+  type SopNode,
+  type SopRun,
+} from "@superpm/shared";
 import { migrate } from "../src/db/migrate.js";
 import { runAsUser } from "../src/db/scope.js";
 import { AuthService } from "../src/services/auth.js";
@@ -60,6 +66,122 @@ describe("workflow-bound SOP execution", () => {
       });
     });
   }
+  it("isolates simultaneous runs of one workflow and transfers control only after owner approval", () => {
+    const workflowId = workflow().id;
+    const client = (thread: string) =>
+      new SopService(db, undefined, undefined, thread);
+    const a = client("thread-a"),
+      b = client("thread-b"),
+      c = client("thread-c");
+    const input = (title: string) => ({
+      workflowId,
+      title,
+      brief: "并行任务",
+      idempotencyKey: "session-test-" + title,
+    });
+    const first = a.startHarnessExecution(token, input("task-a"));
+    expect(() => a.startHarnessExecution(token, input("task-b"))).toThrow(
+      /已有运行/,
+    );
+    const second = b.startHarnessExecution(token, input("task-b"));
+    expect(a.currentHarnessSession(token).run).toEqual(first);
+    expect(b.currentHarnessSession(token).run).toEqual(second);
+    expect(() => b.getExecutionForHarness(token, first.runId)).toThrow(
+      /申请接管/,
+    );
+    expect(() => service.getExecutionForHarness(token, first.runId)).toThrow(
+      /申请接管/,
+    );
+    expect(() => b.requestSessionTakeover(token, first.runId)).toThrow(
+      /已有运行/,
+    );
+    const read = () => own(() => service.getRun(first.runId));
+    const request = c.requestSessionTakeover(token, first.runId);
+    expect(c.requestSessionTakeover(token, first.runId)).toEqual(request);
+    expect(read().version).toBe(first.version);
+    expect(read().session?.label).toBe(a.currentHarnessSession(token).label);
+    expect(read().takeover?.label).toBe(request.label);
+    const decide = (requestId: string, approve: boolean) =>
+      own(() =>
+        service.decideSessionTakeover(first.runId, {
+          expectedVersion: read().version,
+          requestId,
+          approve,
+        }),
+      );
+    const old = read().takeover!.requestId;
+    expect(decide(old, false).takeover).toBeUndefined();
+    c.requestSessionTakeover(token, first.runId);
+    expect(() => decide(old, true)).toThrow(/失效/);
+    expect(a.getExecutionForHarness(token, first.runId).run.id).toBe(
+      first.runId,
+    );
+    const changed = decide(read().takeover!.requestId, true);
+    expect(changed.session?.label).toBe(request.label);
+    expect(a.currentHarnessSession(token).run).toBeNull();
+    expect(() =>
+      a.submitExecutionForHarness(token, {
+        runId: first.runId,
+        nodeId: first.currentNodeId,
+        expectedVersion: changed.version,
+        idempotencyKey: "session-old-submit",
+        content: "过期会话",
+        status: "review",
+        skillReceipts: [],
+      }),
+    ).toThrow(/申请接管/);
+    expect(c.getExecutionForHarness(token, first.runId).run.id).toBe(
+      first.runId,
+    );
+    expect(b.currentHarnessSession(token).run).toEqual(second);
+  });
+  it("rechecks the session slot on resume and approval and expires pending requests", () => {
+    const workflowId = workflow().id;
+    const a = new SopService(db, undefined, undefined, "slot-a");
+    const b = new SopService(db, undefined, undefined, "slot-b");
+    const input = (title: string) => ({
+      workflowId,
+      title,
+      brief: "并行",
+      idempotencyKey: "slot-key-" + title,
+    });
+    const { runId, version } = a.startHarnessExecution(
+      token,
+      input("original"),
+    );
+    b.requestSessionTakeover(token, runId);
+    const read = () => own(() => service.getRun(runId));
+    const requestId = read().takeover!.requestId;
+    const decide = () =>
+      own(() =>
+        service.decideSessionTakeover(runId, {
+          expectedVersion: version,
+          requestId,
+          approve: true,
+        }),
+      );
+    b.startHarnessExecution(token, input("another"));
+    expect(decide).toThrow(/已有运行/);
+    expect(read().takeover?.requestId).toBe(requestId);
+    db.prepare(
+      "UPDATE sop_session_requests SET expires_at=? WHERE run_id=?",
+    ).run("2000-01-01T00:00:00.000Z", runId);
+    expect(decide).toThrow(/失效/);
+    expect(read().takeover).toBeUndefined();
+    const paused = own(() =>
+      service.lifecycle(runId, { expectedVersion: version, action: "pause" }),
+    );
+    expect(a.currentHarnessSession(token).run).toBeNull();
+    const next = a.startHarnessExecution(token, input("next"));
+    expect(() =>
+      a.resumeHarnessExecution(token, {
+        runId,
+        expectedVersion: paused.version,
+        idempotencyKey: "slot-resume-original",
+      }),
+    ).toThrow(/已有运行/);
+    expect(a.currentHarnessSession(token).run).toEqual(next);
+  });
   function start(
     workflowId: string,
     extra: Record<string, unknown> = {},
@@ -95,6 +217,186 @@ describe("workflow-bound SOP execution", () => {
       ...extra,
     });
   }
+
+  const decision: SopNode = {
+    ...node("decision"),
+    branch: {
+      source: "output",
+      operator: "equals",
+      value: "通过",
+      otherwiseId: "no",
+      joinId: "merge",
+    },
+  };
+  it("routes approved output, rejoins, and re-evaluates after a return", () => {
+    const flow = workflow([decision, node("yes"), node("no"), node("merge")]);
+    let run = confirm(submit(start(flow.id), { content: "通过" }));
+    expect(run.currentNodeId).toBe("yes");
+    run = confirm(submit(run));
+    expect(run.currentNodeId).toBe("merge");
+    expect(run.steps[2].branchExcluded).toBe(true);
+    const back = (nodeId: string) =>
+      service.returnExecutionForHarness(token, {
+        runId: run.id,
+        expectedVersion: run.version,
+        nodeId,
+        reason: "重新判断",
+      });
+    expect(() => back("no")).toThrow();
+    run = confirm(submit(back("decision"), { content: "未通过" }));
+    expect(run.currentNodeId).toBe("no");
+    expect(run.steps[1].branchExcluded).toBe(true);
+    expect(run.steps[2].branchExcluded).toBeUndefined();
+    run = confirm(submit(run));
+    expect(run.currentNodeId).toBe("merge");
+    expect(confirm(submit(run)).status).toBe("completed");
+  });
+  it("uses brief, supports multiple steps per path and a terminal join", () => {
+    const source = {
+      ...decision,
+      branch: {
+        ...decision.branch!,
+        source: "brief" as const,
+        operator: "contains" as const,
+        value: "需求",
+        joinId: undefined,
+      },
+    };
+    const flow = workflow([source, node("yes"), node("more"), node("no")]);
+    let run = confirm(submit(start(flow.id)));
+    expect(run.currentNodeId).toBe("yes");
+    run = confirm(submit(run));
+    expect(run.currentNodeId).toBe("more");
+    expect(confirm(submit(run)).status).toBe("completed");
+  });
+  it("skipping an output decision takes the fallback, then runs the next decision independently", () => {
+    const second: SopNode = {
+      ...node("merge"),
+      branch: {
+        source: "brief",
+        operator: "excludes",
+        value: "无需",
+        otherwiseId: "fallback",
+      },
+    };
+    const flow = workflow([
+      decision,
+      node("yes"),
+      node("no"),
+      second,
+      node("next"),
+      node("fallback"),
+    ]);
+    let run = start(flow.id);
+    run = service.skipExecutionForHarness(token, {
+      runId: run.id,
+      expectedVersion: run.version,
+      reason: "不提供产物",
+    });
+    expect(run.currentNodeId).toBe("no");
+    expect(run.steps[1].branchExcluded).toBe(true);
+    run = confirm(submit(run));
+    expect(run.currentNodeId).toBe("merge");
+    run = confirm(submit(run));
+    expect(run.currentNodeId).toBe("next");
+    run = confirm(submit(run));
+    expect(run.status).toBe("completed");
+    expect(run.events.filter((e) => e.type === "branch")).toHaveLength(2);
+    expect(run.steps.at(-1)?.branchExcluded).toBe(true);
+  });
+  it("runs explicit edges in topological order, with no implied successors or duplicate joins", () => {
+    const nodes = [
+      { ...node("merge"), nextIds: [] },
+      { ...node("B"), nextIds: ["merge"] },
+      { ...node("A"), nextIds: ["B", "C"] },
+      { ...node("C"), nextIds: ["merge"] },
+    ];
+    const flow = workflow(nodes);
+    let run = start(flow.id);
+    for (const id of ["A", "B", "C", "merge"]) {
+      expect(run.currentNodeId).toBe(id);
+      run = confirm(submit(run));
+    }
+    expect(run.status).toBe("completed");
+    const config = toSopWorkflowConfig({
+      nodes,
+      name: "自由连接",
+      description: "",
+    });
+    let i = 0;
+    const draft = instantiateSopWorkflow(config.content, () => "new-" + ++i);
+    expect(draft.nodes.map((n) => n.nextIds)).toEqual([
+      [],
+      ["new-1"],
+      ["new-2", "new-4"],
+      ["new-1"],
+    ]);
+  });
+  it("resolves real branch edges and replays through a different path on return", () => {
+    const flow = workflow([
+      {
+        ...decision,
+        branch: { ...decision.branch!, joinId: undefined },
+        nextIds: ["yes", "no"],
+      },
+      { ...node("merge"), nextIds: [] },
+      { ...node("no"), nextIds: ["merge"] },
+      { ...node("yes"), nextIds: ["merge"] },
+    ]);
+    let run = confirm(submit(start(flow.id), { content: "通过" }));
+    expect(run.currentNodeId).toBe("yes");
+    run = confirm(submit(run));
+    expect(run.currentNodeId).toBe("merge");
+    run = service.returnExecutionForHarness(token, {
+      runId: run.id,
+      expectedVersion: run.version,
+      nodeId: "decision",
+      reason: "重选",
+    });
+    run = confirm(submit(run, { content: "不通过" }));
+    expect(run.currentNodeId).toBe("no");
+    expect(run.steps.find((s) => s.nodeId === "yes")?.branchExcluded).toBe(
+      true,
+    );
+    expect(confirm(submit(run)).currentNodeId).toBe("merge");
+  });
+  it("rejects cycles, missing targets, duplicate edges and disconnected publications", () => {
+    for (const [a, b] of [
+      [["b"], ["a"]],
+      [["missing"], []],
+      [["b", "b"], []],
+      [[], []],
+    ] as [string[], string[]][]) {
+      expect(() =>
+        workflow([
+          { ...node("a"), nextIds: a },
+          { ...node("b"), nextIds: b },
+        ]),
+      ).toThrow();
+    }
+  });
+  it("rejects broken paths and remaps both boundaries in templates", () => {
+    expect(() => workflow([decision, node("no"), node("merge")])).toThrow();
+    expect(() =>
+      workflow([
+        { ...decision, branch: { ...decision.branch!, value: " " } },
+        node("yes"),
+        node("no"),
+        node("merge"),
+      ]),
+    ).toThrow();
+    const config = toSopWorkflowConfig({
+      name: "审批",
+      description: "",
+      nodes: [decision, node("yes"), node("no"), node("merge")],
+    });
+    let i = 0;
+    const restored = instantiateSopWorkflow(config.content, () => "new-" + ++i);
+    expect(restored.nodes[0].branch).toMatchObject({
+      otherwiseId: "new-3",
+      joinId: "new-4",
+    });
+  });
 
   it("starts at a selected node of a 13-node workflow and freezes identity, order and publication", () => {
     const first = workflow(

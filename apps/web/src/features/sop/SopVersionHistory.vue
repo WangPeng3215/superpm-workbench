@@ -121,7 +121,7 @@ async function restoreSelected() {
     await ElMessageBox.confirm(
       "将发布版本 v" +
         selectedVersion.value +
-        " 的配置写入当前 SOP 草稿。此操作不会自动发布；已有试跑仍使用原版本。",
+        " 的配置写入当前 SOP 草稿。此操作不会自动发布；已有运行仍使用原版本。",
       "恢复为 SOP 草稿",
       { confirmButtonText: "恢复到草稿", cancelButtonText: "取消" },
     );
@@ -336,7 +336,7 @@ defineExpose({
             </el-button>
             <span class="sop-hint">
               将使用草稿 v{{ template.version }}
-              作为并发校验；恢复后需另行发布才会用于新试跑。
+              作为并发校验；恢复后需另行发布才会用于新的运行。
             </span>
           </div>
         </section>

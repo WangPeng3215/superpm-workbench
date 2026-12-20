@@ -228,6 +228,19 @@ export interface DailyTaskSummaryText {
   text: string;
 }
 
+export const dailyTaskSummaryGroupNames = ["completed", "incomplete"] as const;
+export type DailyTaskSummaryGroupName =
+  (typeof dailyTaskSummaryGroupNames)[number];
+export const dailyTaskSummaryGroupSchema = z.enum(dailyTaskSummaryGroupNames);
+
+export interface DailyTaskSummaryGroup {
+  date: string;
+  group: DailyTaskSummaryGroupName;
+  actorUserId: number;
+  taskCount: number;
+  text: string;
+}
+
 export interface DailyTaskRef {
   id: number;
   title: string;

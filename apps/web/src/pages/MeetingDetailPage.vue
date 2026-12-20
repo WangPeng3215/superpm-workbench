@@ -137,6 +137,7 @@ watch(id, load, { immediate: true });
  */
 async function confirmDiscard() {
   if (!editing.value) return true;
+  await form.value?.waitForUpload();
   if (await autoSave.flush()) return true;
   try {
     await ElMessageBox.confirm(
@@ -181,6 +182,7 @@ function closeEdit() {
 
 /** 完成编辑：确认最后一次改动已落盘后才退出 */
 async function finishEdit() {
+  await form.value?.waitForUpload();
   if (saveState.value === "blocked") {
     ElMessage.warning(form.value?.blockedHint() || "请先补全必填项");
     return;

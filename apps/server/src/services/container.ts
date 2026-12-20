@@ -31,8 +31,10 @@ import { SopService } from "./sop.js";
 export interface ServiceContainerOptions {
   /** Deterministic business clock for integration tests; omitted in production. */
   dailyTaskNow?: () => Date;
+  sopSessionId?: string;
   databasePath?: string;
   workspacePath?: string;
+  skillRoots?: import("./sop-skill-manager.js").SkillRoots;
 }
 
 export interface ServiceContainer {
@@ -130,6 +132,12 @@ export function createServiceContainer(
   );
   const deliveries = new DeliveryService(rawDb, files);
   const projectDocuments = new ProjectDocumentService(rawDb);
+  const progress = new RequirementProgressService(
+    requirements,
+    issues,
+    artifacts,
+    directories,
+  );
   let closed = false;
   return {
     databasePath,
@@ -152,12 +160,7 @@ export function createServiceContainer(
     files,
     issues,
     artifacts,
-    progress: new RequirementProgressService(
-      requirements,
-      issues,
-      artifacts,
-      directories,
-    ),
+    progress,
     dailyTasks,
     notes: new NoteService(db, dailyTasks),
     todos: new TodoService(rawDb),
@@ -168,7 +171,12 @@ export function createServiceContainer(
     preferences,
     notifications: new NotificationService(rawDb),
     home: new HomeService(rawDb, options.dailyTaskNow),
-    sop: new SopService(rawDb),
+    sop: new SopService(
+      rawDb,
+      { requirements, artifacts, progress },
+      { ...options.skillRoots, workspace: workspacePath },
+      options.sopSessionId,
+    ),
     close() {
       if (closed) return;
       closed = true;

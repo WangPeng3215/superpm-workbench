@@ -2,6 +2,8 @@ import type Database from "better-sqlite3";
 import { requirementVisibilitySql } from "./requirement-access.js";
 import {
   dailyLimitSeconds,
+  dailyDateSchema,
+  dailyTaskSummaryGroupSchema,
   dailyTaskCreateSchema,
   dailyTaskOrderSchema,
   dailyTaskUpdateSchema,
@@ -16,6 +18,8 @@ import {
   type DailyTaskStats,
   type DailyTaskStatus,
   type DailyTaskSummaryText,
+  type DailyTaskSummaryGroup,
+  type DailyTaskSummaryGroupName,
   type DailyTimeEntry,
   type DailyTimeEntryEndReason,
   type DailyTimeEntryStatus,
@@ -75,6 +79,15 @@ interface ActiveTimerRow extends TimeEntryRow {
   task_plan_date: string;
 }
 
+interface SummaryGroupTaskRow {
+  id: number;
+  title: string;
+  status: string;
+  estimated_minutes: number;
+  has_history: number;
+  has_active: number;
+}
+
 export interface DailyTaskServiceOptions {
   now?: () => Date;
   projectTaskAccess?: (
@@ -109,6 +122,25 @@ function formatHours(seconds: number) {
 
 function floorSeconds(milliseconds: number) {
   return Math.max(0, Math.floor(milliseconds / 1000));
+}
+
+function invalidSummaryData(): never {
+  throw new DomainError(
+    "DAILY_SUMMARY_DATA_INVALID",
+    "任务数据不一致，请稍后重试或检查任务数据",
+    409,
+  );
+}
+
+function formatSummaryGroupHours(hours: number) {
+  if (!Number.isFinite(hours) || hours < 0) invalidSummaryData();
+  if (hours === 0) return "0h";
+  if (hours < 0.01) return "<0.01h";
+  // Locale formatting avoids scientific notation even for legacy large values.
+  return `${hours.toLocaleString("en-US", {
+    useGrouping: false,
+    maximumFractionDigits: 2,
+  })}h`;
 }
 
 export class DailyTaskService {
@@ -445,6 +477,117 @@ export class DailyTaskService {
     this.reconcile(now);
     const day = this.buildDay(date, now);
     return { date, text: day.summaryText };
+  }
+
+  summaryGroup(
+    date: string,
+    group: DailyTaskSummaryGroupName,
+  ): Omit<DailyTaskSummaryGroup, "actorUserId"> {
+    date = dailyDateSchema.parse(date);
+    group = dailyTaskSummaryGroupSchema.parse(group);
+    const now = this.now();
+    this.reconcile(now);
+    const start = businessDayStart(date).toISOString();
+    const end = nextBusinessDayStart(date).toISOString();
+    return this.transaction(() => {
+      const owner = ownerFilterSql("t");
+      // Each EXISTS has explicit task/entry ownership; a foreign record must not
+      // establish membership, suppress a preset or make an active-data conflict.
+      const tasks = this.db
+        .prepare(
+          `SELECT t.id, t.title, t.status, t.estimated_minutes,
+             EXISTS (SELECT 1 FROM daily_time_entries h
+               WHERE h.task_id = t.id AND h.user_id = t.user_id) AS has_history,
+             EXISTS (SELECT 1 FROM daily_time_entries a
+               WHERE a.task_id = t.id AND a.user_id = t.user_id
+                 AND a.status = 'active') AS has_active,
+             (SELECT MIN(e.started_at) FROM daily_time_entries e
+               WHERE e.task_id = t.id AND e.user_id = t.user_id
+                 AND e.started_at >= ? AND e.started_at < ?) AS first_started_at
+           FROM daily_tasks t
+           WHERE t.deleted_at IS NULL${owner.sql}
+             AND (t.plan_date = ? OR EXISTS (SELECT 1 FROM daily_time_entries d
+               WHERE d.task_id = t.id AND d.user_id = t.user_id
+                 AND d.started_at >= ? AND d.started_at < ?))
+           ORDER BY CASE WHEN t.plan_date = ? THEN 0 ELSE 1 END,
+             CASE WHEN t.plan_date = ? THEN t.sort_order END,
+             CASE WHEN t.plan_date <> ? THEN first_started_at END, t.id`,
+        )
+        .all(
+          start,
+          end,
+          ...owner.params,
+          date,
+          start,
+          end,
+          date,
+          date,
+          date,
+        ) as SummaryGroupTaskRow[];
+      for (const task of tasks)
+        if (!["completed", "pending", "in_progress"].includes(task.status))
+          invalidSummaryData();
+      const selected = tasks.filter((task) =>
+        group === "completed"
+          ? task.status === "completed"
+          : task.status !== "completed",
+      );
+      const secondsByTask = new Map<number, number>();
+      if (group === "completed" && selected.length) {
+        const entries = this.db
+          .prepare(
+            `SELECT e.task_id, e.duration_seconds, e.status
+             FROM daily_time_entries e
+             JOIN daily_tasks t ON t.id = e.task_id AND t.user_id = e.user_id
+             WHERE t.deleted_at IS NULL AND t.status = 'completed'${owner.sql}
+               AND e.started_at >= ? AND e.started_at < ?`,
+          )
+          .all(...owner.params, start, end) as Pick<
+          TimeEntryRow,
+          "task_id" | "duration_seconds" | "status"
+        >[];
+        for (const entry of entries) {
+          if (
+            entry.status !== "completed" ||
+            !Number.isFinite(entry.duration_seconds) ||
+            !Number.isInteger(entry.duration_seconds) ||
+            entry.duration_seconds < 0
+          )
+            invalidSummaryData();
+          const total =
+            (secondsByTask.get(entry.task_id) ?? 0) + entry.duration_seconds;
+          if (!Number.isFinite(total)) invalidSummaryData();
+          secondsByTask.set(entry.task_id, total);
+        }
+      }
+      const lines = selected.map((task, index) => {
+        if (typeof task.title !== "string") invalidSummaryData();
+        const title = task.title.replace(/\s+/g, " ").trim();
+        if (!title) invalidSummaryData();
+        const numbered = `${index + 1}. ${title}`;
+        if (group === "incomplete") return numbered;
+        if (task.has_active) invalidSummaryData();
+        if (task.has_history)
+          return `${numbered}（${formatSummaryGroupHours((secondsByTask.get(task.id) ?? 0) / 3600)}）`;
+        if (
+          !Number.isFinite(task.estimated_minutes) ||
+          task.estimated_minutes <= 0
+        )
+          invalidSummaryData();
+        return `${numbered}（${formatSummaryGroupHours(task.estimated_minutes / 60)}，预设）`;
+      });
+      return {
+        date,
+        group,
+        taskCount: selected.length,
+        text: lines.length
+          ? [
+              `${date} ${group === "completed" ? "已完成" : "未完成"}`,
+              ...lines,
+            ].join("\n")
+          : "",
+      };
+    });
   }
 
   start(taskId: number): DailyTaskActiveState {

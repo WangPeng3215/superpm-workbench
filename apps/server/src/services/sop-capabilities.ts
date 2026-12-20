@@ -1,3 +1,10 @@
+import {
+  readPackage,
+  materialize,
+  statIfPresent,
+  checkDirectory,
+} from "./skill-packages.js";
+import { resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -63,7 +70,30 @@ const mcpDigest = (mcp: Pick<SopMcp, "serverKey" | "toolNames">) =>
 
 /** Explicit account predicates also keep administrator registrations private. */
 export class SopCapabilityService {
-  constructor(private readonly db: Database.Database) {}
+  constructor(
+    private readonly db: Database.Database,
+    private readonly workspace?: string,
+  ) {}
+  assertSource(directory: string, recursive = true) {
+    if (!this.workspace) return;
+    const vault = resolve(this.workspace, "skill-versions").toLowerCase();
+    const source = resolve(directory).toLowerCase();
+    if (
+      source === vault ||
+      source.startsWith(vault + sep) ||
+      (recursive &&
+        vault.startsWith(source.endsWith(sep) ? source : source + sep))
+    )
+      invalid("来源不能包含版本库或位于版本库内");
+  }
+  private capture(directory: string, full = false) {
+    this.assertSource(directory, full);
+    if (full) {
+      if (!this.workspace) invalid("未配置版本库");
+      return readPackage(directory);
+    }
+    return this.readSkill(directory);
+  }
 
   list(): { capabilities: SopCapability[] } {
     return {
@@ -76,9 +106,17 @@ export class SopCapabilityService {
     return this.getForOwner(this.owner(), id);
   }
 
-  previewSkill(directory: string): SopSkillPreview {
+  previewSkill(directory: string, full = false): SopSkillPreview {
     this.owner();
-    return this.readSkill(directory);
+    const preview = this.capture(directory, full);
+    return {
+      directory: preview.directory,
+      digest: preview.digest,
+      instructions: preview.instructions,
+      ...("fileCount" in preview
+        ? { fileCount: preview.fileCount, totalBytes: preview.totalBytes }
+        : {}),
+    };
   }
 
   create(input: unknown): SopCapability {
@@ -91,7 +129,7 @@ export class SopCapabilityService {
         if (this.row(userId, parsed.id)) invalid("能力标识已存在");
         let content: SopSkill | SopMcp;
         if (parsed.kind === "skill") {
-          const preview = this.readSkill(parsed.directory);
+          const preview = this.capture(parsed.directory, parsed.capturePackage);
           if (preview.digest !== parsed.expectedDigest)
             throw new DomainError(
               "PREVIEW_CONFLICT",
@@ -152,7 +190,10 @@ export class SopCapabilityService {
           if (parsed.serverKey !== undefined || parsed.toolNames !== undefined)
             invalid("Skill 不能设置 MCP 连接要求");
           if (parsed.directory !== undefined) {
-            const preview = this.readSkill(parsed.directory);
+            const preview = this.capture(
+              parsed.directory,
+              parsed.capturePackage,
+            );
             if (preview.digest !== parsed.expectedDigest)
               throw new DomainError(
                 "PREVIEW_CONFLICT",
@@ -289,6 +330,7 @@ export class SopCapabilityService {
     let fd: number | undefined;
     try {
       const resolved = realpathSync(directory);
+      this.assertSource(resolved, false);
       if (!lstatSync(resolved).isDirectory()) invalid("Skill 来源必须是目录");
       const file = join(resolved, "SKILL.md");
       const stat = lstatSync(file);
@@ -331,8 +373,48 @@ export class SopCapabilityService {
   }
   private localSkill(
     metadata: Pick<SopSkill, "id" | "name" | "version">,
-    preview: SopSkillPreview,
+    preview: SopSkillPreview | ReturnType<typeof readPackage>,
   ): SopSkill {
+    if ("resources" in preview) {
+      const user = this.owner();
+      const path = join(
+        this.workspace!,
+        "skill-versions",
+        String(user),
+        createHash("sha256").update(metadata.id).digest("hex"),
+        preview.digest,
+      );
+      checkDirectory(path);
+      if (!statIfPresent(path)) materialize(path, preview);
+      else if (readPackage(path, true).digest !== preview.digest)
+        invalid("版本库内容已被修改");
+      const skill: SopSkill = {
+        id: metadata.id,
+        name: metadata.name,
+        version: metadata.version,
+        digest: preview.digest,
+        packageDigest: preview.digest,
+        source: "本地完整快照",
+        instructions: preview.instructions,
+        resources: preview.resources,
+        delivery: "managed",
+        origin: "local_directory",
+        originalDirectory: preview.directory,
+        sourceDirectory: path,
+      };
+      this.db
+        .prepare(
+          "INSERT INTO sop_skill_versions(user_id,skill_id,digest,version,content_json) VALUES(?,?,?,?,?) ON CONFLICT(user_id,skill_id,digest) DO NOTHING",
+        )
+        .run(
+          user,
+          metadata.id,
+          skill.digest,
+          skill.version,
+          JSON.stringify(skill),
+        );
+      return skill;
+    }
     return {
       id: metadata.id,
       name: metadata.name,
@@ -411,7 +493,7 @@ export class SopCapabilityService {
         : { mcp: JSON.parse(row.content_json) as SopMcp }),
     };
   }
-  private owner(): number {
+  owner(): number {
     const scope = currentUserScope();
     if (
       !scope ||

@@ -34,6 +34,21 @@ afterEach(() => {
 });
 
 describe("SOP standalone navigation", () => {
+  it("connects requirement detail to the account's SOP runs and back", async () => {
+    const detail = readFileSync(
+      new URL("../src/pages/RequirementDetailPage.vue", import.meta.url),
+      "utf8",
+    );
+    expect(detail).toContain("SopRequirementRuns");
+    expect(detail).toContain(':requirement-id="item.id"');
+    await router.push("/requirements/42");
+    expect(router.currentRoute.value.params.id).toBe("42");
+    await router.push("/sop?run=7");
+    expect(router.currentRoute.value.query).toEqual({ run: "7" });
+    await router.push("/requirements/42");
+    expect(router.currentRoute.value.fullPath).toBe("/requirements/42");
+  });
+
   it("registers a lazy protected SOP page and sidebar entry", () => {
     const app = readFileSync(
       new URL("../src/App.vue", import.meta.url),

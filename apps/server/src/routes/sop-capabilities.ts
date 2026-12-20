@@ -11,11 +11,10 @@ export function registerSopCapabilityRoutes(
   service: SopCapabilityService,
 ): void {
   app.get("/api/sop/capabilities", async () => service.list());
-  app.post("/api/sop/capabilities/skill-preview", async (request) =>
-    service.previewSkill(
-      sopSkillPreviewInputSchema.parse(request.body).directory,
-    ),
-  );
+  app.post("/api/sop/capabilities/skill-preview", async (request) => {
+    const input = sopSkillPreviewInputSchema.parse(request.body);
+    return service.previewSkill(input.directory, input.capturePackage);
+  });
   app.get("/api/sop/capabilities/:id", async (request) =>
     service.get(params.parse(request.params).id),
   );

@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { sopApi, type SopHarnessBindingSummary } from "../../api/sop";
+import type { SopHarnessBindingPermissions } from "@superpm/shared";
 import { errorMessage } from "../../api/client";
+import { authStore } from "../../stores/auth";
 
 const bindings = ref<SopHarnessBindingSummary[]>([]);
 const name = ref("Local Harness");
@@ -10,20 +12,54 @@ const expiresInDays = ref(90);
 const oneTimeToken = ref("");
 const busy = ref(false);
 const error = ref("");
+const newPermissions = ref<SopHarnessBindingPermissions>({
+  execute: true,
+  requirementRead: false,
+  memorySync: false,
+});
 const tokenOpen = computed(() => oneTimeToken.value.length > 0);
 const envLine = computed(() =>
   oneTimeToken.value
     ? ["SUPERPM_SOP_HARNESS_TOKEN=", oneTimeToken.value].join("")
     : "",
 );
+const permissionOptions: {
+  key: keyof SopHarnessBindingPermissions;
+  label: string;
+  description: string;
+}[] = [
+  {
+    key: "execute",
+    label: "SOP 执行",
+    description: "允许 Harness 启动和继续已授权的 SOP 运行。",
+  },
+  {
+    key: "requirementRead",
+    label: "需求读取",
+    description:
+      "允许读取绑定账号当前有权读取的全部个人和项目需求，不限于运行关联的需求。",
+  },
+  {
+    key: "memorySync",
+    label: "需求记忆同步",
+    description:
+      "允许申请预览并在逐项满足现有写入权限后，由用户确认追加运行结论。",
+  },
+];
+let loadRequest = 0;
+let disposed = false;
 
 async function load() {
+  const request = ++loadRequest;
+  const userId = authStore.user?.id;
   error.value = "";
   try {
     const result = await sopApi.harnessBindings();
-    bindings.value = result.bindings;
+    if (!disposed && request === loadRequest && userId === authStore.user?.id)
+      bindings.value = result.bindings;
   } catch (cause) {
-    error.value = errorMessage(cause);
+    if (!disposed && request === loadRequest && userId === authStore.user?.id)
+      error.value = errorMessage(cause);
   }
 }
 
@@ -39,11 +75,14 @@ async function create() {
   }
   busy.value = true;
   error.value = "";
+  const userId = authStore.user?.id;
   try {
     const created = await sopApi.createHarnessBinding({
       name: name.value.trim(),
       expiresInDays: expiresInDays.value,
+      permissions: { ...newPermissions.value },
     });
+    if (disposed || userId !== authStore.user?.id) return;
     const { harnessToken, ...summary } = created;
     bindings.value = [
       summary,
@@ -52,6 +91,46 @@ async function create() {
     oneTimeToken.value = harnessToken;
   } catch (cause) {
     error.value = errorMessage(cause);
+  } finally {
+    busy.value = false;
+  }
+}
+
+function bindingPermissions(binding: SopHarnessBindingSummary) {
+  return {
+    execute: binding.permissions?.execute ?? true,
+    requirementRead: binding.permissions?.requirementRead ?? false,
+    memorySync: binding.permissions?.memorySync ?? false,
+  };
+}
+
+async function updatePermission(
+  id: number,
+  permission: keyof SopHarnessBindingPermissions,
+  enabled: boolean,
+) {
+  const binding = bindings.value.find((item) => item.id === id);
+  if (busy.value || !binding || bindingStatus(binding) !== "有效") return;
+  const permissions = { ...bindingPermissions(binding), [permission]: enabled };
+  busy.value = true;
+  error.value = "";
+  try {
+    const updated = await sopApi.updateHarnessBindingPermissions(
+      id,
+      permissions,
+    );
+    if (disposed || !bindings.value.some((item) => item.id === id)) return;
+    bindings.value = bindings.value.map((item) =>
+      item.id === id
+        ? {
+            ...item,
+            ...updated,
+            permissions: updated.permissions ?? permissions,
+          }
+        : item,
+    );
+  } catch (cause) {
+    if (!disposed) error.value = errorMessage(cause);
   } finally {
     busy.value = false;
   }
@@ -107,7 +186,26 @@ function formatBindingDate(value: string) {
     : date.toLocaleString("zh-CN", { hour12: false });
 }
 
+watch(
+  () => authStore.user?.id,
+  () => {
+    ++loadRequest;
+    dismissToken();
+    bindings.value = [];
+    newPermissions.value = {
+      execute: true,
+      requirementRead: false,
+      memorySync: false,
+    };
+    if (authStore.user) void load();
+  },
+  { flush: "sync" },
+);
 onMounted(() => void load());
+onBeforeUnmount(() => {
+  disposed = true;
+  ++loadRequest;
+});
 </script>
 
 <template>
@@ -142,6 +240,29 @@ onMounted(() => void load());
             :disabled="busy"
           />
         </el-form-item>
+        <div
+          class="sop-binding-permissions"
+          role="group"
+          aria-label="新授权权限"
+        >
+          <div
+            v-for="permission in permissionOptions"
+            :key="permission.key"
+            class="sop-binding-permission"
+          >
+            <span
+              ><strong>{{ permission.label }}</strong
+              ><small>{{ permission.description }}</small></span
+            >
+            <el-switch
+              v-model="newPermissions[permission.key]"
+              :aria-label="`新授权 · ${permission.label}`"
+              :disabled="busy"
+              :active-value="true"
+              :inactive-value="false"
+            />
+          </div>
+        </div>
         <el-button
           type="primary"
           :disabled="busy || !name.trim()"
@@ -170,6 +291,32 @@ onMounted(() => void load());
             >最近使用 {{ formatBindingDate(binding.lastUsedAt) }}</small
           >
           <small v-else class="sop-muted">尚未使用</small>
+          <div
+            class="sop-binding-permissions"
+            role="group"
+            :aria-label="`${binding.name} 的独立权限`"
+          >
+            <div
+              v-for="permission in permissionOptions"
+              :key="permission.key"
+              class="sop-binding-permission"
+            >
+              <span
+                ><strong>{{ permission.label }}</strong
+                ><small>{{ permission.description }}</small></span
+              >
+              <el-switch
+                :model-value="bindingPermissions(binding)[permission.key]"
+                :aria-label="`${binding.name} · ${permission.label}`"
+                :disabled="busy || bindingStatus(binding) !== '有效'"
+                :active-value="true"
+                :inactive-value="false"
+                @change="
+                  updatePermission(binding.id, permission.key, Boolean($event))
+                "
+              />
+            </div>
+          </div>
         </div>
         <el-button
           v-if="!binding.revokedAt && bindingStatus(binding) === '有效'"

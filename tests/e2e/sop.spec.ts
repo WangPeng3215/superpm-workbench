@@ -1,3 +1,4 @@
+import { chooseAction } from "./sop-actions";
 import {
   test,
   expect,
@@ -86,6 +87,7 @@ test.afterAll(async () => {
 });
 
 type HarnessCommand =
+  | "takeover"
   | "start"
   | "resume"
   | "get"
@@ -100,6 +102,7 @@ async function bridge(
   command: HarnessCommand,
   token: string,
   payload: Record<string, unknown>,
+  thread = test.info().testId,
 ) {
   const file = join(directory, "request-" + command + ".json");
   writeFileSync(file, JSON.stringify(payload));
@@ -114,6 +117,7 @@ async function bridge(
   return new Promise<{ code: number | null; data: any }>(
     (resolveResult, reject) => {
       const child = spawn(process.execPath, args, {
+        env: { ...process.env, CODEX_THREAD_ID: thread },
         stdio: ["pipe", "pipe", "pipe"],
       });
       let stdout = "";
@@ -186,6 +190,7 @@ async function submit(
   expect((await bridge("submit", token, payload)).data).toEqual(saved.data);
   return loaded;
 }
+
 const current = (page: Page) => page.locator(".sop-step-detail h3");
 
 type CanvasLayout = {
@@ -220,10 +225,14 @@ test("空白工作流编排十三节点，按模式执行并保持跨工作流�
   await page
     .getByRole("button", { name: "新建空白工作流", exact: true })
     .click();
-  await page.getByRole("button", { name: "工作流设置", exact: true }).click();
+  await expect(page.locator(".sop-workflow-picker")).toHaveText("未命名工作流");
+  await chooseAction(page, "工作流设置");
   await page
     .getByLabel("工作流名称", { exact: true })
     .fill("E2E 自定义十三节点");
+  await expect(page.locator(".sop-workflow-picker")).toHaveText(
+    "E2E 自定义十三节点",
+  );
   await expect(page).toHaveURL(/workflowId=/);
   const workflowId = new URL(page.url()).searchParams.get("workflowId")!;
   expect(workflowId).toBeTruthy();
@@ -259,8 +268,6 @@ test("空白工作流编排十三节点，按模式执行并保持跨工作流�
   for (let index = 0; index < 10; index++)
     await page.getByRole("button", { name: "复制节点", exact: true }).click();
   await page.getByRole("button", { name: "删除节点", exact: true }).click();
-  await page.getByRole("button", { name: "上移节点", exact: true }).click();
-  await page.getByRole("button", { name: "下移节点", exact: true }).click();
   await expect(page.locator(".sop-canvas-node")).toHaveCount(13);
   await page.getByRole("button", { name: "保存草稿", exact: true }).click();
   await expect(
@@ -296,7 +303,7 @@ test("空白工作流编排十三节点，按模式执行并保持跨工作流�
   const published = (await (
     await api.get("/api/sop/workflows/" + workflowId)
   ).json()) as SopWorkflowDetail;
-  await page.getByRole("tab", { name: "Harness 授权", exact: true }).click();
+  await chooseAction(page, "Harness 授权");
   await page
     .getByRole("button", { name: "签发 Harness 授权", exact: true })
     .click();
@@ -429,9 +436,27 @@ test("空白工作流编排十三节点，按模式执行并保持跨工作流�
     "/api/sop/feedback?workflowId=" + workflowId,
   ])
     expect(await (await api.get(endpoint)).text()).not.toContain(token);
+  const transfer = await bridge(
+    "takeover",
+    token,
+    { runId: id },
+    "replacement-thread",
+  );
+  expect(transfer.code, JSON.stringify(transfer.data)).toBe(0);
   await page.goto(url + "/sop?workflowId=" + workflowId + "&run=" + id);
+  const header = page.locator(".sop-run-header");
+  await expect(header).toContainText("最近活跃");
+  await expect(header).toContainText(transfer.data.label);
+  await header.getByRole("button", { name: "确认接管" }).click();
+  await page.getByRole("button", { name: "允许接管" }).click();
+  await expect(header.getByText("确认接管")).toHaveCount(0);
+  await expect(header).toContainText(transfer.data.label);
+  expect(
+    (await bridge("get", token, { runId: id }, "replacement-thread")).code,
+  ).toBe(0);
   await expect(current(page)).toHaveText("人工检查");
   await expect(page.locator(".sop-run-header")).toContainText("13");
+  await expect(page.locator(".sop-record-drawer")).not.toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(current(page)).toBeVisible();
   expect(
@@ -512,7 +537,7 @@ test("真实 bridge 检查 MCP 阻断评审、回报等待并在同一环境重�
   expect(published.status()).toBe(200);
   workflow = (await published.json()) as SopWorkflowDetail;
   await page.goto(`${url}/sop?workflowId=${workflow.id}`);
-  await page.getByRole("tab", { name: "Harness 授权", exact: true }).click();
+  await chooseAction(page, "Harness 授权");
   await page
     .getByRole("button", { name: "签发 Harness 授权", exact: true })
     .click();
@@ -673,7 +698,7 @@ test("没有工作流时仍可打开账号的 Harness 授权管理", async ({ pa
   ).toBeVisible();
 });
 
-test("Harness 驱动 SOP，superPM 管理版本、授权和只读运行记录", async ({
+test("Harness 驱动 SOP，superPM 管理版本、授权和画布运行记录", async ({
   page,
 }) => {
   test.setTimeout(120000);
@@ -693,14 +718,12 @@ test("Harness 驱动 SOP，superPM 管理版本、授权和只读运行记录", 
     ).ok(),
   ).toBe(true);
   await page.goto(url + "/sop?workflowId=legacy-1");
-  await expect(
-    page.getByRole("heading", { name: "SOP 工作流", exact: true }),
-  ).toBeVisible();
+  await expect(page.locator(".sop-studio-heading")).toBeVisible();
   await expect(page.locator(".sop-canvas-node")).toHaveCount(12);
-  await page.getByRole("button", { name: "工作流设置", exact: true }).click();
+  await chooseAction(page, "工作流设置");
   await page.getByLabel("工作流名称", { exact: true }).fill("E2E 产品流程 v1");
   await page.reload();
-  await page.getByRole("button", { name: "工作流设置", exact: true }).click();
+  await chooseAction(page, "工作流设置");
   await expect(page.getByLabel("工作流名称", { exact: true })).toHaveValue(
     "E2E 产品流程 v1",
   );
@@ -715,7 +738,7 @@ test("Harness 驱动 SOP，superPM 管理版本、授权和只读运行记录", 
     .click();
 
   // Binding secrets are displayed once and then passed to the local bridge via stdin.
-  await page.getByRole("tab", { name: "Harness 授权", exact: true }).click();
+  await chooseAction(page, "Harness 授权");
   await page
     .getByRole("button", { name: "签发 Harness 授权", exact: true })
     .click();
@@ -753,9 +776,31 @@ test("Harness 驱动 SOP，superPM 管理版本、授权和只读运行记录", 
   expect(id).toBeGreaterThan(0);
   expect((await bridge("start", token, startPayload)).data.runId).toBe(id);
 
-  await page.getByRole("tab", { name: "试跑工作区" }).click();
-  await page.goto(url + "/sop?workflowId=legacy-1&run=" + id);
+  await chooseAction(page, "SOP 配置");
+  await chooseAction(page, "工作流设置");
+  await page.getByLabel("工作流名称", { exact: true }).fill("保留未保存的草稿");
+  await page.getByRole("button", { name: "运行记录", exact: true }).click();
+  await page
+    .locator(".sop-run-button")
+    .filter({ hasText: startPayload.title })
+    .click();
+  await expect(page.locator(".sop-run-detail .is-running")).toContainText(
+    "需求接收与澄清",
+  );
   await expect(current(page)).toHaveText("需求接收与澄清");
+  await expect(page.locator(".sop-workflow-picker")).toContainText(
+    "E2E 产品流程 v1",
+  );
+  await page.getByRole("button", { name: "返回编辑" }).click();
+  await expect(page.getByLabel("工作流名称", { exact: true })).toHaveValue(
+    "保留未保存的草稿",
+  );
+  await page.getByLabel("工作流名称", { exact: true }).fill("E2E 产品流程 v1");
+  await page.getByRole("button", { name: "运行记录", exact: true }).click();
+  await page
+    .locator(".sop-run-button")
+    .filter({ hasText: startPayload.title })
+    .click();
   await expect(
     page.getByRole("button", { name: "复制 Harness 续接说明", exact: true }),
   ).toBeVisible();
@@ -794,17 +839,11 @@ test("Harness 驱动 SOP，superPM 管理版本、授权和只读运行记录", 
     "# 演练需求简报\n目标：内部反馈收集。范围：先手工整理反馈；待验证：用户规模。",
   );
   expect(review.step!.inputs.length).toBe(1);
-  const reviewed = await execution(token, id);
-  const confirmation = await bridge("confirm", token, {
-    runId: id,
-    expectedVersion: reviewed.run.version,
-    revision: reviewed.step!.revision,
-    reason: "自动化夹具：用户明确确认这一版成果",
-  });
-  expect(confirmation.code).toBe(0);
-  expect(confirmation.data.currentNodeId).toBe("research-plan");
-  await page.reload();
+  await page.getByRole("button", { name: "刷新运行", exact: true }).click();
+  await page.getByRole("button", { name: "确认产物", exact: true }).click();
+  await page.getByRole("button", { name: "确认通过", exact: true }).click();
   await expect(current(page)).toHaveText("用户研究准备");
+  const confirmation = { data: await run(id) };
   const next = await execution(token, id);
   expect(next.acceptedArtifacts).toHaveLength(1);
   expect(next.acceptedArtifacts[0].nodeId).toBe("intake");
@@ -834,15 +873,16 @@ test("Harness 驱动 SOP，superPM 管理版本、授权和只读运行记录", 
   );
   await page.reload();
   await expect(page.locator(".sop-step-detail")).toContainText("等待实际结果");
-  const beforeReturn = await execution(token, id);
-  const returned = await bridge("return", token, {
-    runId: id,
-    expectedVersion: beforeReturn.run.version,
-    nodeId: "intake",
-    reason: "演练：回看问题定义，保留已有历史",
-  });
-  expect(returned.code).toBe(0);
-  expect(returned.data.currentNodeId).toBe("intake");
+  await page.locator(".sop-run-detail .sop-canvas-node-select").first().click();
+  await expect(page.locator(".sop-artifact")).toContainText("演练需求简报");
+  await page.getByRole("button", { name: "退回修改", exact: true }).click();
+  await page
+    .getByPlaceholder("填写退回原因")
+    .fill("演练：回看问题定义，保留已有历史");
+  await page.getByRole("button", { name: "确认退回", exact: true }).click();
+  await expect(page.locator(".sop-run-detail .is-running")).toContainText(
+    "需求接收与澄清",
+  );
   const history = await run(id);
   expect(history.steps[0].submissions).toHaveLength(2);
   expect(history.steps.every((step) => step.acceptedRevision === null)).toBe(
@@ -852,8 +892,8 @@ test("Harness 驱动 SOP，superPM 管理版本、授权和只读运行记录", 
   await expect(page.locator(".sop-artifact")).toContainText("演练需求简报");
 
   // A later publication cannot rewrite a running snapshot.
-  await page.getByRole("tab", { name: "SOP 配置", exact: true }).click();
-  await page.getByRole("button", { name: "工作流设置", exact: true }).click();
+  await chooseAction(page, "SOP 配置");
+  await chooseAction(page, "工作流设置");
   await page.getByLabel("工作流名称", { exact: true }).fill("E2E 产品流程 v2");
   await page.getByRole("button", { name: "保存草稿", exact: true }).click();
   await expect(
@@ -874,11 +914,17 @@ test("Harness 驱动 SOP，superPM 管理版本、授权和只读运行记录", 
       expect.objectContaining({ type: "rejection", runId: id }),
     ]),
   );
-  await page.getByRole("tab", { name: "干预反馈", exact: true }).click();
+  await chooseAction(page, "干预反馈");
   await expect(page.getByLabel("SOP 干预反馈")).toContainText(
     "演练：回看问题定义",
   );
-  await page.getByRole("tab", { name: "试跑工作区" }).click();
+  await chooseAction(page, "SOP 配置");
+  await page.getByRole("button", { name: "运行记录", exact: true }).click();
+  await page
+    .locator(".sop-run-button")
+    .filter({ hasText: startPayload.title })
+    .click();
+  await expect(page.locator(".sop-record-drawer")).not.toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(current(page)).toBeVisible();
   expect(
@@ -886,6 +932,9 @@ test("Harness 驱动 SOP，superPM 管理版本、授权和只读运行记录", 
       .locator(".sop-page")
       .evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
   ).toBe(true);
+  await expect(page.locator(".sop-run-detail .is-running")).toBeInViewport({
+    ratio: 0.99,
+  });
   await page.screenshot({
     path: "test-results/sop-mobile.png",
     fullPage: true,
@@ -957,7 +1006,7 @@ test("结构化干预反馈按运行和证据条件筛选并复制当前证据",
     data: { username: "admin", password: "admin123" },
   });
   await page.goto(url + "/sop?workflowId=legacy-1");
-  await page.getByRole("tab", { name: "干预反馈", exact: true }).click();
+  await chooseAction(page, "干预反馈");
   const panel = page.getByLabel("SOP 干预反馈", { exact: true });
   const items = panel.locator(".sop-feedback-list > li");
   const choose = async (label: string, option: string) => {
@@ -1081,9 +1130,9 @@ test("结构化干预反馈按运行和证据条件筛选并复制当前证据",
   await expect(page).toHaveURL(
     url + "/sop?workflowId=legacy-1&run=" + firstRun.id,
   );
-  await expect(
-    page.getByRole("tab", { name: "试跑工作区", exact: true }),
-  ).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".sop-current-section")).toContainText(
+    "运行 #" + firstRun.id,
+  );
   await expect(page.locator(".sop-run-header")).toContainText(firstRun.title);
 });
 
@@ -1153,7 +1202,7 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
     data: { username: "admin", password: "admin123" },
   });
   await page.goto(url + "/sop?workflowId=legacy-1");
-  await page.getByRole("tab", { name: "版本历史", exact: true }).click();
+  await chooseAction(page, "版本历史");
   const history = page.getByLabel("SOP 版本历史", { exact: true });
   await expect(history).toBeVisible();
   await expect(history.getByText("12 个节点", { exact: true })).toBeVisible();
@@ -1201,12 +1250,12 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
     );
   }
 
-  await page.getByRole("tab", { name: "SOP 配置", exact: true }).click();
-  await page.getByRole("button", { name: "工作流设置", exact: true }).click();
+  await chooseAction(page, "SOP 配置");
+  await chooseAction(page, "工作流设置");
   const editorName = page.getByLabel("工作流名称", { exact: true });
   const unsavedName = secondTemplate.draft.name + " · 未保存历史草稿";
   await editorName.fill(unsavedName);
-  await page.getByRole("tab", { name: "版本历史", exact: true }).click();
+  await chooseAction(page, "版本历史");
   await expect(
     history.getByText(/未保存修改/, { exact: false }).first(),
   ).toBeVisible();
@@ -1223,21 +1272,21 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
   await history.getByRole("button", { name: "刷新版本", exact: true }).click();
   expect((await refreshedVersion).status()).toBe(200);
   await expect(restoreButton).toBeDisabled();
-  await page.getByRole("tab", { name: /^SOP 配置/ }).click();
+  await chooseAction(page, "SOP 配置");
   await expect(editorName).toHaveValue(unsavedName);
   const stillPublished = (await (
     await api.get("/api/sop")
   ).json()) as SopOverview;
   expect(stillPublished.template).toEqual(secondTemplate);
   await editorName.fill(secondTemplate.draft.name);
-  await page.getByRole("tab", { name: "版本历史", exact: true }).click();
+  await chooseAction(page, "版本历史");
   await expect(restoreButton).toBeEnabled();
 
   await restoreButton.click();
   const restoreDialog = page.getByRole("dialog", { name: "恢复为 SOP 草稿" });
   await expect(restoreDialog).toBeVisible();
   await expect(restoreDialog).toContainText("不会自动发布");
-  await expect(restoreDialog).toContainText("已有试跑仍使用原版本");
+  await expect(restoreDialog).toContainText("已有运行仍使用原版本");
   const restoreResponse = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname ===
@@ -1247,14 +1296,14 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
     .getByRole("button", { name: "恢复到草稿", exact: true })
     .click();
   expect((await restoreResponse).status()).toBe(200);
-  await page.getByRole("tab", { name: "SOP 配置", exact: true }).click();
+  await chooseAction(page, "SOP 配置");
   await page.getByRole("button", { name: "节点配置", exact: true }).click();
   await expect(page.getByLabel("节点名称", { exact: true })).toHaveValue(
     firstDefinition.nodes[0].name,
   );
   await expect(
     page
-      .locator(".sop-banner")
+      .locator(".sop-studio-heading")
       .getByText(`已发布 v${secondVersion}`, { exact: true }),
   ).toBeVisible();
 
@@ -1264,14 +1313,14 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
   expect(restored.template.draft).toEqual(firstDefinition);
   await expect(
     page
-      .locator(".sop-banner")
+      .locator(".sop-studio-heading")
       .getByText("草稿 v" + restored.template.version, { exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "保存草稿", exact: true }),
   ).toBeDisabled();
   // The comparison remains based on the current publication after draft restoration.
-  await page.getByRole("tab", { name: "版本历史", exact: true }).click();
+  await chooseAction(page, "版本历史");
   await expect(rows.nth(0).locator("summary")).toContainText(
     `${firstDefinition.nodes[0].name} → ${secondDefinition.nodes[0].name}`,
   );
@@ -1334,18 +1383,22 @@ test("配置校验浮窗常驻且可关闭，点击异常可重复定位节点�
     name: "配置校验结果",
     exact: true,
   });
-  const check = page.getByRole("button", { name: "校验配置", exact: true });
+  const check = () =>
+    page
+      .locator(".sop-canvas-controls")
+      .getByRole("button", { name: "校验配置", exact: true })
+      .click();
   await expect(canvas.locator(".sop-canvas-node")).toHaveCount(3);
   await page.getByRole("button", { name: "适应画布", exact: true }).click();
   const before = (await canvas.boundingBox())!;
-  await check.click();
+  await check();
   await expect(validation).toBeVisible();
   await expect(validation).toContainText("请先修正 1 项配置");
   const after = (await canvas.boundingBox())!;
   expect(after.y).toBeCloseTo(before.y, 0);
   expect(after.height).toBeCloseTo(before.height, 0);
 
-  const nodeIssue = validation.getByRole("button", { name: /^第 3 步/ });
+  const nodeIssue = validation.getByRole("button", { name: /^节点 3：/ });
   const targetIsInCanvas = async () => {
     const bounds = (await viewport.boundingBox())!;
     const nodeBounds = (await target.boundingBox())!;
@@ -1379,12 +1432,12 @@ test("配置校验浮窗常驻且可关闭，点击异常可重复定位节点�
     .getByRole("button", { name: "关闭校验结果", exact: true })
     .click();
   await expect(validation).toBeHidden();
-  await check.click();
+  await check();
   await expect(validation).toBeVisible();
   await page
     .getByLabel("节点提示词", { exact: true })
     .fill("核对实际交付结果。");
-  await check.click();
+  await check();
   await expect(validation).toContainText("配置校验通过，可以保存并发布");
   await page.waitForTimeout(4000);
   await expect(validation).toBeVisible();
@@ -1394,9 +1447,9 @@ test("配置校验浮窗常驻且可关闭，点击异常可重复定位节点�
   await expect(validation).toBeHidden();
 
   // Definition-level errors target workflow settings instead of a node.
-  await page.getByRole("button", { name: "工作流设置", exact: true }).click();
+  await chooseAction(page, "工作流设置");
   await page.getByLabel("工作流名称", { exact: true }).fill("");
-  await check.click();
+  await check();
   await expect(validation).toContainText("工作流名称不能为空");
   await page.getByRole("button", { name: "节点配置", exact: true }).click();
   await validation.getByRole("button", { name: /工作流名称不能为空/ }).click();
@@ -1409,7 +1462,7 @@ test("配置校验浮窗常驻且可关闭，点击异常可重复定位节点�
   await page.getByLabel("工作流名称", { exact: true }).fill(created.name);
   await page.setViewportSize({ width: 375, height: 812 });
   await page.getByRole("button", { name: "关闭配置面板", exact: true }).click();
-  for (const name of ["添加节点", "校验配置", "保存草稿", "发布版本"]) {
+  for (const name of ["添加节点", "更多操作", "保存草稿", "发布版本"]) {
     const action = page.getByRole("button", { name, exact: true });
     await expect(action).toBeVisible();
     const actionBounds = (await action.boundingBox())!;
@@ -1419,17 +1472,17 @@ test("配置校验浮窗常驻且可关闭，点击异常可重复定位节点�
     expect(actionBounds.y + actionBounds.height).toBeLessThanOrEqual(812);
     if (await action.isEnabled()) await action.click({ trial: true });
   }
-  await check.click();
+  await check();
   await expect(validation).toContainText("配置校验通过，可以保存并发布");
   await validation
     .getByRole("button", { name: "关闭校验结果", exact: true })
     .click();
   await expect(validation).toBeHidden();
-  await page.getByRole("button", { name: "打开配置面板", exact: true }).click();
+  await chooseAction(page, "工作流设置");
   await page.getByRole("button", { name: "节点配置", exact: true }).click();
   await page.getByLabel("节点提示词", { exact: true }).fill("");
   await page.getByRole("button", { name: "关闭配置面板", exact: true }).click();
-  await check.click();
+  await check();
   await nodeIssue.click();
   await expect(page.getByLabel("节点名称", { exact: true })).toHaveValue(
     "核对交付",
@@ -1490,7 +1543,7 @@ test("短画布多项校验异常定位后节点完整显示且不被浮窗遮�
   await expect(validation).toContainText("请先修正 15 项配置");
   expect((await validation.boundingBox())!.height).toBeGreaterThan(240);
   await validation
-    .getByRole("button", { name: /^第 3 步/ })
+    .getByRole("button", { name: /^节点 3：/ })
     .first()
     .click();
   await expect(page.getByLabel("节点名称", { exact: true })).toHaveValue(
@@ -1589,19 +1642,39 @@ test("无限画布可拖动、平移缩放并按连线保存执行顺序", async
     page.getByRole("button", { name: "保存草稿", exact: true }),
   ).toBeDisabled();
 
-  // Blank space pans, visible buttons zoom, and the layout survives a full reload.
+  await expect(page.locator(".sop-editor-inspector")).toBeHidden();
+  await page.locator(".sop-add-split .el-dropdown__caret-button").click();
+  await expect(
+    page.getByRole("menuitem", { name: "从节点模板插入" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await handle.click();
+  await expect(page.locator(".sop-editor-inspector")).toBeVisible();
+  await viewport.click({ position: { x: 12, y: 70 } });
+  await expect(page.locator(".sop-editor-inspector")).toBeHidden();
+  await page.getByRole("button", { name: "专注模式", exact: true }).click();
+  await expect(page.locator(".sidebar")).toBeHidden();
+  await expect(page.locator(".topbar")).toBeHidden();
+  await expect(page.locator(".toolbox-fab")).toBeHidden();
+  await expect
+    .poll(async () => Math.round((await canvas.boundingBox())!.width))
+    .toBe(page.viewportSize()!.width);
+  await viewport.focus();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".sidebar")).toBeVisible();
+  // Right drag pans, unmodified wheel zooms, and the layout survives a full reload.
   const bounds = (await viewport.boundingBox())!;
   await page.mouse.move(bounds.x + 25, bounds.y + bounds.height - 105);
-  await page.mouse.down();
+  await page.mouse.down({ button: "right" });
   await page.mouse.move(bounds.x + 70, bounds.y + bounds.height - 80, {
     steps: 6,
   });
-  await page.mouse.up();
+  await page.mouse.up({ button: "right" });
   await expect
     .poll(async () => (await canvasLayout(page, created.id))?.viewport.x)
     .not.toBe(moved.viewport.x);
   const zoomBefore = Number(await viewport.getAttribute("data-zoom"));
-  await page.getByRole("button", { name: "放大画布", exact: true }).click();
+  await page.mouse.wheel(0, -100);
   await expect
     .poll(async () => Number(await viewport.getAttribute("data-zoom")))
     .toBeGreaterThan(zoomBefore);
@@ -1642,10 +1715,10 @@ test("无限画布可拖动、平移缩放并按连线保存执行顺序", async
   // Connection handles change the real chain; saving persists that order.
   await page.getByRole("button", { name: "适应画布", exact: true }).click();
   await page
-    .getByRole("button", { name: "连接 人工评审 的输出", exact: true })
+    .getByRole("button", { name: "连接 接收资料 的输出", exact: true })
     .click();
   await page
-    .getByRole("button", { name: "连接到 接收资料 的输入", exact: true })
+    .getByRole("button", { name: "连接到 人工评审 的输入", exact: true })
     .click();
   await expect(
     page.getByRole("button", { name: "保存草稿", exact: true }),
@@ -1654,11 +1727,10 @@ test("无限画布可拖动、平移缩放并按连线保存执行顺序", async
   await expect(
     page.getByRole("button", { name: "保存草稿", exact: true }),
   ).toBeDisabled();
-  await expect
-    .poll(storedOrder)
-    .toEqual([originalIds[2], originalIds[0], originalIds[1]]);
+  await expect.poll(storedOrder).toEqual(originalIds);
+  await expect(page.locator(".sop-wire-hit")).toHaveCount(3);
 
-  // Keyboard selection/nudging and inspector order buttons provide drag alternatives.
+  // Keyboard movement does not change connections.
   const keyboardHandle = node(originalIds[2]!).locator(
     ".sop-canvas-node-select",
   );
@@ -1677,11 +1749,6 @@ test("无限画布可拖动、平移缩放并按连线保存执行顺序", async
         (await canvasLayout(page, created.id))?.positions[originalIds[2]!]?.x,
     )
     .toBeGreaterThan(keyboardBefore.x);
-  await page.getByRole("button", { name: "下移节点", exact: true }).click();
-  await page.getByRole("button", { name: "保存草稿", exact: true }).click();
-  await expect
-    .poll(storedOrder)
-    .toEqual([originalIds[0], originalIds[2], originalIds[1]]);
   await page.getByRole("button", { name: "自动排列节点", exact: true }).click();
   await expect
     .poll(
@@ -1689,11 +1756,7 @@ test("无限画布可拖动、平移缩放并按连线保存执行顺序", async
         (await canvasLayout(page, created.id))?.positions[originalIds[2]!],
     )
     .not.toEqual(keyboardBefore);
-  expect(await storedOrder()).toEqual([
-    originalIds[0],
-    originalIds[2],
-    originalIds[1],
-  ]);
+  expect(await storedOrder()).toEqual(originalIds);
 
   await page.screenshot({
     path: "test-results/sop-canvas-desktop.png",
@@ -1703,9 +1766,7 @@ test("无限画布可拖动、平移缩放并按连线保存执行顺序", async
   await page.getByRole("button", { name: "关闭配置面板", exact: true }).click();
   await expect(canvas).toBeVisible();
   await page.getByRole("button", { name: "适应画布", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "打开配置面板", exact: true }),
-  ).toBeVisible();
+  await expect(page.locator(".sop-editor-inspector")).toBeHidden();
   for (const tool of await canvas
     .locator(".sop-canvas-controls button")
     .all()) {
@@ -1736,18 +1797,14 @@ test("无限画布可拖动、平移缩放并按连线保存执行顺序", async
         (await canvasLayout(page, created.id))?.positions[originalIds[2]!],
     )
     .not.toEqual(mobileBefore);
-  expect(await storedOrder()).toEqual([
-    originalIds[0],
-    originalIds[2],
-    originalIds[1],
-  ]);
+  expect(await storedOrder()).toEqual(originalIds);
   await mobileHandle.click();
   await expect(page.getByLabel("节点名称", { exact: true })).toHaveValue(
     "人工评审",
   );
   await expect(page.locator(".sop-editor-inspector")).toBeVisible();
   await page.getByRole("button", { name: "关闭配置面板", exact: true }).click();
-  await page.getByRole("button", { name: "打开配置面板", exact: true }).click();
+  await mobileHandle.click();
   await expect(page.getByLabel("节点名称", { exact: true })).toBeVisible();
   expect(
     await page.evaluate(
@@ -1760,5 +1817,151 @@ test("无限画布可拖动、平移缩放并按连线保存执行顺序", async
     path: "test-results/sop-canvas-mobile.png",
     fullPage: true,
   });
+  expect(errors).toEqual([]);
+});
+
+test("关联需求的运行可双向跳转，记忆冲突后必须重新预览并明确确认", async ({
+  page,
+}) => {
+  test.setTimeout(90000);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.context().request.post(url + "/api/auth/login", {
+    data: { username: "admin", password: "admin123" },
+  });
+  const creation = await api.post("/api/requirements", {
+    data: { name: "浏览器验收需求", proposedAt: "2026-12-14" },
+  });
+  expect(creation.status()).toBe(201);
+  const { id: requirementId, requirementNo, name } = await creation.json();
+  const memoryNode = await (
+    await api.get(`/api/requirements/${requirementId}/memory`)
+  ).json();
+  const contentPath = `/api/artifacts/nodes/${memoryNode.id}/content`;
+  const read = async () => (await api.get(contentPath)).json();
+  const before = await read();
+  const created = await api.post("/api/sop/workflows", {
+    data: { name: "需求衔接验收" },
+  });
+  let workflow = (await created.json()) as SopWorkflowDetail;
+  const saved = await api.patch(`/api/sop/workflows/${workflow.id}`, {
+    data: {
+      expectedVersion: workflow.draftVersion,
+      definition: {
+        name: workflow.name,
+        description: "单节点验收",
+        nodes: [
+          {
+            id: "linkage",
+            name: "确认结论",
+            goal: "核对需求",
+            prompt: "根据材料输出结论",
+            input: "验收材料",
+            output: "已确认结论",
+            completion: "用户确认",
+            questions: "缺少材料时等待",
+            deliveryFormat: "markdown",
+            skillIds: [],
+            executionMode: "ai_review",
+            skippable: false,
+          },
+        ],
+      },
+    },
+  });
+  expect(saved.status()).toBe(200);
+  workflow = await saved.json();
+  const publication = await api.post(
+    `/api/sop/workflows/${workflow.id}/publish`,
+    { data: { expectedVersion: workflow.draftVersion } },
+  );
+  expect(publication.status()).toBe(200);
+  const issued = await api.post("/api/sop/harness-bindings", {
+    data: {
+      name: "需求衔接专用授权",
+      permissions: { execute: true, requirementRead: true, memorySync: true },
+    },
+  });
+  expect(issued.status()).toBe(201);
+  const { harnessToken: token } = await issued.json();
+  const title = "个人需求的浏览器运行";
+  const started = await bridge("start", token, {
+    workflowId: workflow.id,
+    title,
+    brief: "临时测试简报",
+    requirementId,
+    idempotencyKey: "linkage-e2e-start",
+  });
+  expect(started.code).toBe(0);
+  expect(started.data.requirement).toEqual({
+    id: requirementId,
+    requirementNo,
+    name,
+  });
+  const runId = started.data.runId as number;
+  await submit(token, runId, "review", "当前已确认交付物");
+  const review = await execution(token, runId);
+  const approval = await bridge("confirm", token, {
+    runId,
+    expectedVersion: review.run.version,
+    revision: review.step!.revision,
+    reason: "测试明确确认",
+  });
+  expect(approval.code).toBe(0);
+  await page.goto(`${url}/sop?workflowId=${workflow.id}&run=${runId}`);
+  const detail = page.locator(".sop-run-detail");
+  await expect(detail.locator(".sop-linked-requirement a")).toContainText(
+    requirementNo,
+  );
+  await page.getByRole("button", { name: "运行记录", exact: true }).click();
+  await expect(
+    page
+      .locator(".sop-runs")
+      .getByRole("link", { name: new RegExp(requirementNo) }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await detail.getByRole("button", { name: "预览同步已确认结论" }).click();
+  const dialog = page.getByRole("dialog", { name: "预览并确认同步需求记忆" });
+  await dialog.locator(".sop-memory-sync-binding").click();
+  await page.getByRole("option", { name: /需求衔接专用授权/ }).click();
+  const conclusion = "经人工核对后追加的结论";
+  await dialog
+    .getByRole("textbox", { name: "编辑将追加的结论" })
+    .fill(conclusion);
+  const preview = dialog.getByRole("button", { name: /^(生成预览|重新预览)$/ });
+  const confirm = dialog.getByRole("button", {
+    name: "我已核对，确认并追加需求记忆",
+  });
+  await preview.click();
+  const block = dialog.locator(".sop-memory-sync-preview pre");
+  await expect(block).toContainText(`sop-run:${runId}:node:linkage:revision:1`);
+  await expect(block).toContainText(conclusion);
+  await expect(dialog).toContainText(before.version);
+  expect((await read()).version).toBe(before.version);
+  const concurrent = await api.put(contentPath, {
+    data: {
+      content: before.content + "\n并发编辑保留",
+      expectedVersion: before.version,
+    },
+  });
+  expect(concurrent.ok()).toBe(true);
+  await confirm.click();
+  await expect(dialog.getByRole("alert")).toContainText("重新预览");
+  await expect(confirm).toHaveCount(0);
+  expect((await read()).content).not.toContain(conclusion);
+  await preview.click();
+  await expect(block).toContainText(conclusion);
+  await confirm.click();
+  await expect(dialog).toBeHidden();
+  const after = await read();
+  expect(after.content).toContain("并发编辑保留");
+  expect(after.content.split(conclusion)).toHaveLength(2);
+  await detail.locator(".sop-linked-requirement a").click();
+  await expect(page).toHaveURL(new RegExp(`/requirements/${requirementId}`));
+  await page
+    .locator(".sop-requirement-runs")
+    .getByRole("link", { name: title })
+    .click();
+  await expect(detail.getByRole("heading", { name: title })).toBeVisible();
   expect(errors).toEqual([]);
 });

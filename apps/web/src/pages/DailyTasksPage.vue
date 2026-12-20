@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
@@ -20,10 +20,14 @@ import type {
   DailyTaskDay,
   DailyTaskStatus,
   DailyTaskSummaryText,
+  DailyTaskSummaryGroupName,
 } from "@superpm/shared";
 import { dailyLimitSeconds } from "@superpm/shared";
 import { dailyTaskApi } from "../api/daily-tasks";
+import { fetchMe } from "../api/auth";
 import { errorMessage } from "../api/client";
+import { authStore, clearAuthUser } from "../stores/auth";
+import { createDailyCopyFocusScope, createDailyDayRequestGuard, createDailyGroupCopy, writeDailyTaskClipboard } from "../features/daily-tasks/group-copy";
 import XlyEmpty from "../components/ease-ui/xly-empty/index.vue";
 import { decorative } from "../components/decorativeIcon";
 import DayCalendar from "../features/daily-tasks/DayCalendar.vue";
@@ -52,6 +56,7 @@ const selectedDate = ref("");
 const month = ref("");
 const calendar = ref<DailyTaskCalendar | null>(null);
 const loading = ref(false);
+const dayRequests = createDailyDayRequestGuard(loading);
 const calendarLoading = ref(false);
 const loadError = ref("");
 const statusFilter = ref<"all" | DailyTaskStatus>("all");
@@ -69,6 +74,47 @@ const summaryOpen = ref(false);
 const summary = ref<DailyTaskSummaryText | null>(null);
 const summaryLoading = ref(false);
 const summaryError = ref("");
+const pageActive = ref(!document.hidden);
+const identityReloadRequired = ref(false);
+let summarySeq = 0;
+let activationSeq = 0;
+const copyFocusScope = createDailyCopyFocusScope();
+const groupCopy = createDailyGroupCopy({
+  date: () => selectedDate.value,
+  identity: () => authStore.user,
+  canCopy: () => pageActive.value && !loading.value && !loadError.value && Boolean(day.value && day.value.date === selectedDate.value),
+  fetchMe,
+  fetchGroup: dailyTaskApi.groupSummary,
+  write: writeDailyTaskClipboard,
+  feedback: () => {},
+  onUnauthorized: () => {
+    invalidatePage();
+    clearAuthUser();
+    void router.replace({ path: "/login", query: { redirect: route.fullPath } });
+  },
+  onIdentityMismatch: () => {
+    identityReloadRequired.value = true;
+    invalidatePage();
+    loadError.value = "登录身份已变化，请重新加载每日任务";
+  },
+});
+const copyState = groupCopy.state;
+const dateLocked = computed(() => copyState.phase === "writing");
+const copyBusy = computed(() => copyState.phase !== "idle");
+const copyAvailable = computed(() => copyState.ready && pageActive.value && !loading.value && !loadError.value && Boolean(day.value && day.value.date === selectedDate.value));
+
+function invalidatePage() {
+  copyFocusScope.clear();
+  dayRequests.invalidate(); summarySeq++; calendarSeq++; activationSeq++;
+  day.value = null; calendar.value = null; summary.value = null;
+  summaryOpen.value = false; summaryLoading.value = false; loading.value = false;
+}
+
+async function recoverPage() {
+  if (identityReloadRequired.value) { window.location.reload(); return; }
+  if (dateLocked.value) return;
+  await initializePage();
+}
 
 const stats = computed(
   () =>
@@ -174,27 +220,36 @@ async function loadDay(
   options: { background?: boolean; notify?: boolean } = {},
 ) {
   const { background = false, notify = false } = options;
+  if (!pageActive.value || (dateLocked.value && !background)) return null;
+  const request = dayRequests.begin(background);
+  const target = date;
   if (!background) {
-    loading.value = true;
-    loadError.value = "";
+    // Invalidate at the user's navigation intent, before the new day responds.
+    groupCopy.invalidate();
+    summarySeq++; summary.value = null; summaryOpen.value = false;
+    summaryLoading.value = false; summaryError.value = "";
+    selectedDate.value = date ?? "";
   }
+  if (request.blocking) loadError.value = "";
   try {
     const data = await dailyTaskApi.day(date);
+    if (!request.current() || !pageActive.value || (target && selectedDate.value !== target)) return null;
     applyDay(data);
     const targetMonth = monthOf(data.date);
     if (!month.value || month.value !== targetMonth) {
       month.value = targetMonth;
-      await loadCalendar();
+      void loadCalendar();
     } else if (!calendar.value) {
       void loadCalendar();
     }
-    return data;
+    return request.current() && pageActive.value && selectedDate.value === data.date ? data : null;
   } catch (error) {
+    if (!request.current() || !pageActive.value) return null;
     if (notify) ElMessage.error(errorMessage(error));
-    else if (!background) loadError.value = errorMessage(error);
+    else if (request.blocking) loadError.value = errorMessage(error);
     return null;
   } finally {
-    if (!background) loading.value = false;
+    request.finish();
   }
 }
 
@@ -208,7 +263,7 @@ async function reloadAfterChange() {
 
 let refreshBusy = false;
 async function refreshBackground() {
-  if (refreshBusy || loading.value) return;
+  if (refreshBusy || loading.value || !pageActive.value || !copyState.ready || dateLocked.value) return;
   refreshBusy = true;
   try {
     await loadDay(selectedDate.value, { background: true });
@@ -230,25 +285,27 @@ async function refreshAtBoundary() {
 }
 
 async function selectDate(date: string) {
-  if (!date) return;
+  if (!date || dateLocked.value) return;
   if (monthOf(date) !== month.value) {
     month.value = monthOf(date);
     void loadCalendar();
   }
-  if (date === selectedDate.value && day.value) return;
+  if (date === selectedDate.value && day.value?.date === date && !loadError.value) return;
   await loadDay(date);
 }
 
 function moveDay(delta: number) {
-  if (!day.value) return;
-  void selectDate(shiftDate(day.value.date, delta));
+  if (!selectedDate.value || dateLocked.value) return;
+  void selectDate(shiftDate(selectedDate.value, delta));
 }
 
 async function goToday() {
+  if (dateLocked.value) return;
   await loadDay();
 }
 
 function onMonthChange(next: string) {
+  if (dateLocked.value) return;
   month.value = next;
   void loadCalendar();
 }
@@ -425,48 +482,79 @@ function onEntrySaved() {
 }
 
 async function openSummary() {
+  if (!copyAvailable.value || copyBusy.value) return;
+  const date = selectedDate.value;
+  const seq = ++summarySeq;
   summaryOpen.value = true;
   summaryLoading.value = true;
   summaryError.value = "";
   summary.value = null;
   try {
-    summary.value = await dailyTaskApi.summary(selectedDate.value);
+    const result = await dailyTaskApi.summary(date);
+    if (seq !== summarySeq || selectedDate.value !== date || !pageActive.value) return;
+    if (result.date !== date) throw new Error("工作小结日期不匹配，请重试");
+    summary.value = result;
   } catch (error) {
-    summaryError.value = errorMessage(error);
+    if (seq === summarySeq && selectedDate.value === date && pageActive.value) summaryError.value = errorMessage(error);
   } finally {
-    summaryLoading.value = false;
+    if (seq === summarySeq) summaryLoading.value = false;
   }
 }
 
-async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.position = "fixed";
-    area.style.opacity = "0";
-    document.body.appendChild(area);
-    area.select();
-    const copied = document.execCommand("copy");
-    area.remove();
-    if (!copied) throw new Error("copy failed");
+async function runCopyWithFocus(action: () => Promise<void>, event?: Event) {
+  const origin = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+  const restore = copyFocusScope.capture(origin);
+  const date = selectedDate.value; const activation = activationSeq;
+  try { await action(); }
+  finally {
+    await nextTick();
+    restore(pageActive.value && copyState.ready && activation === activationSeq && date === selectedDate.value);
   }
 }
 
-async function copySummary(text?: string) {
+async function copyGroup(group: DailyTaskSummaryGroupName, event: Event) {
+  if (!copyAvailable.value || copyBusy.value) return;
+  await runCopyWithFocus(() => groupCopy.copyGroup(group), event);
+}
+
+async function copySummary(text?: string, event?: Event) {
+  if (!copyAvailable.value || copyBusy.value) return;
+  if (text !== undefined && summary.value?.date !== selectedDate.value) return;
   const value = text ?? day.value?.summaryText ?? "";
   if (!value) return;
-  try {
-    await copyText(value);
-    ElMessage.success("工作小结已复制");
-  } catch {
-    ElMessage.error("复制失败，请打开全文手动选择");
+  await runCopyWithFocus(() => groupCopy.copyFullText(value), event);
+}
+
+function suspendPage() {
+  copyFocusScope.clear();
+  pageActive.value = false;
+  dayRequests.invalidate(); summarySeq++; calendarSeq++; activationSeq++;
+  loading.value = false; summaryLoading.value = false;
+  summary.value = null; summaryOpen.value = false;
+  groupCopy.deactivate();
+}
+
+async function initializePage() {
+  if (!pageActive.value) return;
+  const seq = ++activationSeq;
+  loading.value = true;
+  const ready = await groupCopy.activate();
+  if (seq !== activationSeq || !pageActive.value) return;
+  if (!ready || !pageActive.value) {
+    loading.value = false;
+    if (!identityReloadRequired.value) loadError.value = copyState.message || "身份校验失败，请重新加载";
+    return;
   }
+  // An earlier system write cannot be cancelled; keep its lock until it settles.
+  await groupCopy.whenWritable();
+  if (seq !== activationSeq || !pageActive.value || !copyState.ready) return;
+  if (deepLinkParams()) await openDeepLinkedTask();
+  else await loadDay(selectedDate.value || undefined);
 }
 
 function onVisibilityChange() {
-  if (!document.hidden) void refreshBackground();
+  if (document.hidden) suspendPage();
+  else { pageActive.value = true; void initializePage(); }
 }
 
 function deepLinkParams() {
@@ -498,8 +586,16 @@ async function openDeepLinkedTask() {
 watch(
   () => [route.query.date, route.query.task],
   () => {
-    if (deepLinkParams()) void openDeepLinkedTask();
+    if (deepLinkParams() && !dateLocked.value && copyState.ready) void openDeepLinkedTask();
   },
+);
+watch(
+  () => authStore.user ? `${authStore.user.id}:${authStore.user.isAdmin}` : "",
+  () => {
+    groupCopy.deactivate(); identityReloadRequired.value = true; invalidatePage();
+    loadError.value = "登录身份已变化，请重新加载每日任务";
+  },
+  { flush: "sync" },
 );
 
 watch(nowMs, () => {
@@ -512,8 +608,7 @@ watch(nowMs, () => {
 let tickTimer = 0;
 let pollTimer = 0;
 onMounted(() => {
-  if (deepLinkParams()) void openDeepLinkedTask();
-  else void loadDay();
+  void initializePage();
   tickTimer = window.setInterval(() => {
     nowMs.value = Date.now();
   }, 1000);
@@ -522,7 +617,14 @@ onMounted(() => {
   }, 30_000);
   document.addEventListener("visibilitychange", onVisibilityChange);
 });
+let wasDeactivated = false;
+onDeactivated(() => { wasDeactivated = true; suspendPage(); });
+onActivated(() => {
+  if (wasDeactivated) { wasDeactivated = false; pageActive.value = !document.hidden; void initializePage(); }
+});
 onUnmounted(() => {
+  copyFocusScope.clear();
+  groupCopy.dispose(); dayRequests.invalidate(); summarySeq++; calendarSeq++; activationSeq++;
   window.clearInterval(tickTimer);
   window.clearInterval(pollTimer);
   document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -542,7 +644,7 @@ onUnmounted(() => {
       :closable="false"
       show-icon
     />
-    <el-button type="primary" @click="loadDay()">重新加载</el-button>
+    <el-button type="primary" :disabled="dateLocked" @click="recoverPage">重新加载</el-button>
   </section>
   <div v-else-if="day" class="daily-page">
     <section class="daily-hero">
@@ -570,18 +672,19 @@ onUnmounted(() => {
           </p>
           <div class="hero-controls">
             <div class="date-nav">
-              <button type="button" aria-label="前一天" @click="moveDay(-1)">
+              <button type="button" aria-label="前一天" :disabled="dateLocked" @click="moveDay(-1)">
                 <el-icon aria-hidden="true"><LeftOutlined /></el-icon>
               </button>
               <button
                 type="button"
                 class="today-btn"
                 :class="{ current: isToday }"
+                :disabled="dateLocked"
                 @click="goToday"
               >
                 今天
               </button>
-              <button type="button" aria-label="后一天" @click="moveDay(1)">
+              <button type="button" aria-label="后一天" :disabled="dateLocked" @click="moveDay(1)">
                 <el-icon aria-hidden="true"><RightOutlined /></el-icon>
               </button>
             </div>
@@ -678,6 +781,7 @@ onUnmounted(() => {
             v-if="activeTimer.taskPlanDate !== day.date"
             type="button"
             class="timer-link"
+            :disabled="dateLocked"
             @click="goToActiveTask"
           >
             前往 {{ activeTimer.taskPlanDate }}
@@ -890,10 +994,11 @@ onUnmounted(() => {
           :today="day.today"
           :calendar="calendar"
           :loading="calendarLoading"
+          :disabled="dateLocked"
           @select="selectDate"
           @update:month="onMonthChange"
         />
-        <section class="summary-card surface">
+        <section class="summary-card surface" :aria-busy="copyBusy">
           <div class="summary-head">
             <span class="summary-icon">
               <el-icon aria-hidden="true"><FileTextOutlined /></el-icon>
@@ -903,16 +1008,30 @@ onUnmounted(() => {
               <small>按完成情况与工时自动汇总</small>
             </div>
           </div>
+          <p class="summary-scope">{{ selectedDate || day.date }} · 分组复制不受列表状态筛选影响</p>
+          <div class="summary-group-actions">
+            <el-button :disabled="!copyAvailable || copyBusy" :icon="CopyIcon" @click="copyGroup('completed', $event)">
+              复制已完成
+            </el-button>
+            <el-button :disabled="!copyAvailable || copyBusy" :icon="CopyIcon" @click="copyGroup('incomplete', $event)">
+              复制未完成
+            </el-button>
+          </div>
+          <p v-if="!summaryOpen" class="summary-group-feedback" role="status" aria-live="polite" aria-atomic="true" :class="copyState.messageKind">
+            {{ copyState.phase === 'generating' ? '正在生成并校验身份…' : copyState.phase === 'writing' ? '正在写入剪贴板…' : copyState.message }}
+          </p>
+          <el-button v-if="!copyState.ready" text size="small" :disabled="dateLocked" @click="recoverPage">重新校验身份</el-button>
           <p class="summary-preview">{{ summaryPreview }}</p>
           <div class="summary-actions">
-            <el-button text size="small" @click="openSummary">
+            <el-button text size="small" :disabled="!copyAvailable || copyBusy" @click="openSummary">
               查看全文
             </el-button>
             <el-button
               text
               size="small"
               :icon="CopyIcon"
-              @click="copySummary()"
+              :disabled="!copyAvailable || copyBusy"
+              @click="copySummary(undefined, $event)"
             >
               复制
             </el-button>
@@ -953,13 +1072,14 @@ onUnmounted(() => {
         show-icon
       />
       <pre v-else class="summary-text">{{ summary?.text }}</pre>
+      <p class="summary-group-feedback" role="status" aria-live="polite" aria-atomic="true">{{ copyState.phase === 'writing' ? '正在写入剪贴板…' : copyState.message }}</p>
       <template #footer>
         <el-button @click="summaryOpen = false">关闭</el-button>
         <el-button
           type="primary"
           :icon="CopyIcon"
-          :disabled="summaryLoading || Boolean(summaryError)"
-          @click="copySummary(summary?.text)"
+          :disabled="summaryLoading || Boolean(summaryError) || !summary || !copyAvailable || copyBusy"
+          @click="copySummary(summary?.text, $event)"
         >
           复制全文
         </el-button>
@@ -1706,6 +1826,39 @@ html.dark .hero-aurora {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 6;
 }
+.summary-scope {
+  margin: 0 0 10px;
+  padding-right: 64px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.summary-group-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.summary-group-actions .el-button {
+  min-width: 0;
+  height: auto;
+  min-height: 34px;
+  margin: 0;
+  padding: 8px 6px;
+  font-size: 12px;
+  white-space: normal;
+}
+.summary-group-feedback {
+  min-height: 18px;
+  margin: 7px 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.summary-group-feedback.error { color: var(--el-color-danger); }
+.summary-group-feedback.success { color: var(--tone-green-fg); }
+.date-nav button:disabled, .timer-link:disabled { opacity: 0.5; cursor: not-allowed; }
 .summary-actions {
   display: flex;
   justify-content: flex-end;

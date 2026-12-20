@@ -2,6 +2,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import {
   defaultSopNodes,
+  sopBranches,
+  sopGraph,
   sopApproveSchema,
   sopDefinitionUpdateSchema,
   sopDefinitionInputSchema,
@@ -18,12 +20,17 @@ import {
   sopLifecycleSchema,
   sopHarnessApproveSchema,
   sopHarnessBindingCreateSchema,
+  sopHarnessBindingPermissionsSchema,
+  sopRequirementSyncPreviewSchema,
+  sopRequirementSyncConfirmSchema,
+  type RequirementListQuery,
   sopHarnessInputSchema,
   sopHarnessLifecycleSchema,
   sopHarnessResumeSchema,
   sopHarnessReturnSchema,
   sopHarnessSkipSchema,
   sopHarnessStartSchema,
+  sopSessionDecisionSchema,
   sopHarnessSubmitSchema,
   sopCapabilityReportSchema,
   sopHarnessCapabilityReportSchema,
@@ -40,6 +47,10 @@ import {
   type SopExecutionPackage,
   type SopOverview,
   type SopRun,
+  type SopRunSummary,
+  type SopHarnessBindingPermissions,
+  type SopRequirementSyncPreview,
+  type SopRequirementReference,
   type SopSkill,
   type SopStep,
   type SopSubmit,
@@ -60,11 +71,25 @@ import {
   type SopCapabilityCheck,
   type SopCapabilityRequirement,
 } from "@superpm/shared";
-import { currentUserScope } from "../db/scope.js";
+import { currentUserScope, type UserScope } from "../db/scope.js";
+import {
+  SopSessions,
+  summarySession,
+  type SessionColumns,
+} from "./sop-sessions.js";
 import { DomainError } from "./domain-error.js";
 import { getSopSkills } from "./sop-skills.js";
 import { SopLibraryService } from "./sop-library.js";
+import {
+  SopSkillManagerService,
+  type SkillRoots,
+} from "./sop-skill-manager.js";
 import { SopCapabilityService } from "./sop-capabilities.js";
+import { RequirementService } from "./requirements.js";
+import { RequirementProgressService } from "./requirement-progress.js";
+import { ArtifactService } from "./artifacts.js";
+import { assertRequirementAccess } from "./requirement-access.js";
+import { SopRequirementService } from "./sop-requirements.js";
 
 interface TemplateRow {
   version: number;
@@ -88,6 +113,10 @@ interface HarnessBindingRow {
   id: number;
   user_id: number;
   expires_at: string;
+  is_admin: number;
+  can_execute: number;
+  can_read_requirements: number;
+  can_sync_memory: number;
 }
 interface HarnessStartRow {
   request_hash: string;
@@ -129,28 +158,77 @@ type SopHarnessRunMetadata = Pick<
 >;
 interface SopHarnessRunMetadataWithId extends SopHarnessRunMetadata {
   runId: number;
+  requirement?: SopRun["requirement"];
+}
+interface RequirementSyncResult {
+  operationId: string;
+  requirementId: number;
+  version: string;
+  created: boolean;
+}
+interface RequirementSyncOperationRow {
+  operation_id: string;
+  user_id: number;
+  run_id: number;
+  binding_id: number;
+  requirement_id: number;
+  target_hash: string;
+  node_id: string;
+  revision: number;
+  append_block: string | null;
+  append_block_hash: string;
+  expected_memory_version: string | null;
+  status: "pending" | "completed" | "conflict" | "expired";
+  idempotency_key: string;
+  expires_at: string;
+  result_json: string | null;
 }
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
+function syncMarkers(runId: number, nodeId: string, revision: number) {
+  const source = `sop-run:${runId}:node:${nodeId}:revision:${revision}`;
+  return { start: `<!-- ${source} -->`, end: `<!-- /${source} -->` };
+}
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 /** Explicit ownership is mandatory even for administrators and local MCP callers. */
 export class SopService {
+  private readonly sessions: SopSessions;
   readonly library: SopLibraryService;
   readonly capabilities: SopCapabilityService;
+  readonly skillManager: SopSkillManagerService;
+  readonly requirementReads?: SopRequirementService;
 
-  constructor(private readonly db: Database.Database) {
-    this.capabilities = new SopCapabilityService(db);
+  constructor(
+    private readonly db: Database.Database,
+    private readonly requirementServices?: {
+      requirements: RequirementService;
+      artifacts: ArtifactService;
+      progress: RequirementProgressService;
+    },
+    options?: SkillRoots & { workspace: string },
+    sessionId?: string,
+  ) {
+    this.sessions = new SopSessions(db, sessionId);
+    this.capabilities = new SopCapabilityService(db, options?.workspace);
+    this.skillManager = new SopSkillManagerService(
+      db,
+      this.capabilities,
+      options,
+    );
     this.library = new SopLibraryService(db, this);
+    if (requirementServices)
+      this.requirementReads = new SopRequirementService(
+        requirementServices.requirements,
+        requirementServices.artifacts,
+        requirementServices.progress,
+        (token) => this.requirementReadScopeForHarness(token),
+      );
   }
 
   overview(): SopOverview {
     const userId = this.owner();
-    const runs = this.db
-      .prepare(
-        "SELECT document_json FROM sop_runs WHERE user_id=? ORDER BY updated_at DESC,id DESC",
-      )
-      .all(userId) as RunRow[];
+    this.expireSyncPreviews(userId);
     return {
       workflows: this.listWorkflows().workflows,
       template: this.template(userId),
@@ -161,37 +239,83 @@ export class SopService {
             instructions: _instructions,
             resources: _resources,
             sourceDirectory: _sourceDirectory,
+            originalDirectory: _originalDirectory,
             ...summary
           }) => summary,
         ),
       mcps: this.capabilities.mcpsForOwner(userId),
-      runs: runs.map((row) => {
-        const run = this.normalizeRun(row.document_json, userId);
-        const {
-          id,
-          title,
-          status,
-          currentNodeId,
-          sopVersion,
-          updatedAt,
-          workflowId,
-          workflowName,
-        } = run;
-        return {
-          id,
-          title,
-          status,
-          currentNodeId,
-          currentNodeName:
-            run.definition.nodes.find((node) => node.id === currentNodeId)
-              ?.name ?? null,
-          sopVersion,
-          updatedAt,
-          workflowId,
-          workflowName,
-        };
-      }),
+      runs: this.runSummaries(userId),
     };
+  }
+
+  listRunsForRequirement(requirementId: number): { runs: SopRunSummary[] } {
+    const userId = this.owner();
+    this.readableRequirement(requirementId);
+    this.expireSyncPreviews(userId);
+    return { runs: this.runSummaries(userId, requirementId) };
+  }
+
+  private readableRequirement(requirementId: number): SopRequirementReference {
+    try {
+      const row = assertRequirementAccess(this.db, requirementId);
+      return {
+        id: row.id,
+        requirementNo: row.requirement_no as string,
+        name: row.name as string,
+      };
+    } catch (error) {
+      if (error instanceof DomainError && error.code === "NOT_FOUND")
+        throw new DomainError("NOT_FOUND", "需求不存在", 404);
+      throw error;
+    }
+  }
+
+  private runSummaries(
+    userId: number,
+    requirementId?: number,
+  ): SopRunSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT r.document_json,s.session_key,s.last_active_at,q.request_id,q.session_key AS request_key,q.expires_at
+      FROM sop_runs r LEFT JOIN sop_run_sessions s ON s.run_id=r.id AND s.user_id=r.user_id
+      LEFT JOIN sop_session_requests q ON q.run_id=r.id AND q.user_id=r.user_id AND q.expires_at>?
+      WHERE r.user_id=?
+      ${requirementId === undefined ? "" : "AND json_extract(document_json,'$.requirement.id')=?"}
+      ORDER BY r.updated_at DESC,r.id DESC`,
+      )
+      .all(
+        new Date().toISOString(),
+        ...(requirementId === undefined ? [userId] : [userId, requirementId]),
+      ) as (RunRow & SessionColumns)[];
+    return rows.map(({ document_json, ...activity }) => {
+      const run = this.normalizeRun(document_json, userId);
+      const {
+        id,
+        title,
+        status,
+        currentNodeId,
+        sopVersion,
+        updatedAt,
+        workflowId,
+        workflowName,
+        requirement,
+      } = run;
+      return {
+        id,
+        title,
+        status,
+        currentNodeId,
+        sopVersion,
+        updatedAt,
+        workflowId,
+        workflowName,
+        ...summarySession(activity),
+        currentNodeName:
+          run.definition.nodes.find((node) => node.id === currentNodeId)
+            ?.name ?? null,
+        ...(requirement && { requirement }),
+      };
+    });
   }
 
   listWorkflows(): { workflows: SopWorkflowSummary[] } {
@@ -380,10 +504,15 @@ export class SopService {
     const expiresAt = new Date(
       now.getTime() + parsed.expiresInDays * 24 * 60 * 60 * 1000,
     ).toISOString();
+    const permissions: SopHarnessBindingPermissions = parsed.permissions ?? {
+      execute: true,
+      requirementRead: false,
+      memorySync: false,
+    };
     const harnessToken = "sop_harness_" + randomBytes(32).toString("base64url");
     const result = this.db
       .prepare(
-        "INSERT INTO sop_harness_bindings(user_id,name,scope,token_hash,created_at,expires_at) VALUES (?,?,?,?,?,?)",
+        "INSERT INTO sop_harness_bindings(user_id,name,scope,token_hash,created_at,expires_at,can_execute,can_read_requirements,can_sync_memory) VALUES (?,?,?,?,?,?,?,?,?)",
       )
       .run(
         userId,
@@ -392,11 +521,15 @@ export class SopService {
         hash(harnessToken),
         createdAt,
         expiresAt,
+        Number(permissions.execute),
+        Number(permissions.requirementRead),
+        Number(permissions.memorySync),
       );
     return {
       id: Number(result.lastInsertRowid),
       name: parsed.name,
       scope: "sop:execute",
+      permissions,
       createdAt,
       expiresAt,
       revokedAt: null,
@@ -409,12 +542,15 @@ export class SopService {
     const userId = this.owner();
     const rows = this.db
       .prepare(
-        "SELECT id,name,scope,created_at,expires_at,revoked_at,last_used_at FROM sop_harness_bindings WHERE user_id=? ORDER BY created_at DESC,id DESC",
+        "SELECT id,name,scope,can_execute,can_read_requirements,can_sync_memory,created_at,expires_at,revoked_at,last_used_at FROM sop_harness_bindings WHERE user_id=? ORDER BY created_at DESC,id DESC",
       )
       .all(userId) as {
       id: number;
       name: string;
       scope: "sop:execute";
+      can_execute: number;
+      can_read_requirements: number;
+      can_sync_memory: number;
       created_at: string;
       expires_at: string;
       revoked_at: string | null;
@@ -425,12 +561,44 @@ export class SopService {
         id: row.id,
         name: row.name,
         scope: row.scope,
+        permissions: {
+          execute: Boolean(row.can_execute),
+          requirementRead: Boolean(row.can_read_requirements),
+          memorySync: Boolean(row.can_sync_memory),
+        },
         createdAt: row.created_at,
         expiresAt: row.expires_at,
         revokedAt: row.revoked_at,
         lastUsedAt: row.last_used_at,
       })),
     };
+  }
+
+  updateHarnessBindingPermissions(
+    id: number,
+    input: unknown,
+  ): SopHarnessBinding {
+    const userId = this.owner();
+    const permissions = sopHarnessBindingPermissionsSchema.parse(input);
+    if (!Number.isSafeInteger(id) || id <= 0)
+      throw new DomainError("VALIDATION_ERROR", "Harness 授权 ID 无效");
+    const changed = this.db
+      .prepare(
+        `UPDATE sop_harness_bindings SET can_execute=?,can_read_requirements=?,can_sync_memory=?
+        WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>? AND EXISTS(SELECT 1 FROM users WHERE id=? AND status='active')`,
+      )
+      .run(
+        Number(permissions.execute),
+        Number(permissions.requirementRead),
+        Number(permissions.memorySync),
+        id,
+        userId,
+        new Date().toISOString(),
+        userId,
+      );
+    if (changed.changes !== 1)
+      throw new DomainError("NOT_FOUND", "Harness 授权不存在", 404);
+    return this.listHarnessBindings().bindings.find((item) => item.id === id)!;
   }
 
   revokeHarnessBinding(id: number): void {
@@ -547,12 +715,21 @@ export class SopService {
     return this.db
       .transaction(() => {
         const binding = this.harnessBinding(token);
+        let requirement: SopRequirementReference | undefined;
+        if (parsed.requirementId !== undefined) {
+          if (!this.requirementReads) this.unauthorized();
+          requirement = this.requirementReads.referenceForHarness(
+            token,
+            parsed.requirementId,
+          );
+        }
         const request = {
           workflowId: parsed.workflowId ?? `legacy-${binding.user_id}`,
           title: parsed.title,
           brief: parsed.brief,
           expectedSopVersion: parsed.expectedSopVersion,
           startNodeId: parsed.startNodeId,
+          requirementId: parsed.requirementId,
           idempotencyKey: parsed.idempotencyKey,
         };
         this.assertNoCredentialDisclosure(token, request);
@@ -566,7 +743,9 @@ export class SopService {
         if (previous) {
           const run = this.run(previous.run_id, binding.user_id);
           const legacyHash =
-            parsed.workflowId === undefined && parsed.startNodeId === undefined
+            parsed.workflowId === undefined &&
+            parsed.startNodeId === undefined &&
+            parsed.requirementId === undefined
               ? hash(
                   JSON.stringify({
                     title: parsed.title,
@@ -588,9 +767,11 @@ export class SopService {
               "此请求标识已用于不同内容",
               409,
             );
+          this.sessions.check(binding, run.id);
           return this.harnessMetadata(run);
         }
-        const run = this.createRun(binding.user_id, parsed);
+        const run = this.createRun(binding.user_id, parsed, requirement);
+        this.sessions.bind(binding, run.id);
         if (run.status === "active") this.issueHarnessGrant(binding, run.id);
         this.db
           .prepare(
@@ -637,6 +818,7 @@ export class SopService {
               "此请求标识已用于不同内容",
               409,
             );
+          this.sessions.check(binding, previous.run_id);
           return this.harnessMetadata(
             this.run(previous.run_id, binding.user_id),
           );
@@ -644,6 +826,8 @@ export class SopService {
         const run = this.run(parsed.runId, binding.user_id);
         this.version(run.version, parsed.expectedVersion);
         if (run.status !== "paused") this.inactive();
+        this.sessions.check(binding, run.id);
+        this.sessions.bind(binding, run.id);
         this.revoke(run.id, binding.user_id);
         run.status = "active";
         this.event(run, "resume", "已恢复");
@@ -667,7 +851,379 @@ export class SopService {
   }
 
   getRun(id: number): SopRun {
-    return this.run(id, this.owner());
+    const userId = this.owner();
+    this.expireSyncPreviews(userId);
+    return { ...this.run(id, userId), ...this.sessions.info(userId, id) };
+  }
+
+  currentHarnessSession(token: string) {
+    return this.db
+      .transaction(() => {
+        const binding = this.harnessBinding(token);
+        const { label, runId } = this.sessions.current(binding);
+        if (!runId) return { label, run: null };
+        this.harnessAuthorization(token, runId);
+        return {
+          label,
+          run: this.harnessMetadata(this.run(runId, binding.user_id)),
+        };
+      })
+      .immediate();
+  }
+  requestSessionTakeover(token: string, runId: number) {
+    return this.db
+      .transaction(() => {
+        const binding = this.harnessBinding(token);
+        const run = this.run(runId, binding.user_id);
+        if (run.status !== "active" && run.status !== "paused") this.inactive();
+        return this.sessions.request(binding, runId, run.status === "paused");
+      })
+      .immediate();
+  }
+  decideSessionTakeover(id: number, input: unknown) {
+    const parsed = sopSessionDecisionSchema.parse(input);
+    return this.mutate(id, parsed.expectedVersion, (run, user) => {
+      if (run.status !== "active" && run.status !== "paused") this.inactive();
+      const bindingId = this.sessions.decide(
+        user,
+        id,
+        parsed.requestId,
+        parsed.approve,
+      );
+      if (bindingId) {
+        const binding = this.db
+          .prepare(
+            "SELECT * FROM sop_harness_bindings WHERE id=? AND user_id=? AND can_execute=1 AND scope='sop:execute' AND revoked_at IS NULL AND expires_at>?",
+          )
+          .get(bindingId, user, new Date().toISOString()) as
+          HarnessBindingRow | undefined;
+        if (!binding) this.unauthorized();
+        this.revoke(id, user);
+        if (run.status === "active") this.issueHarnessGrant(binding, id);
+      }
+      this.event(
+        run,
+        "session_transfer",
+        bindingId
+          ? "已确认接管，执行会话更新为" +
+              this.sessions.info(user, id).session!.label
+          : "已拒绝会话接管",
+      );
+    });
+  }
+  private expireSyncPreviews(userId: number) {
+    this.db
+      .prepare(
+        `UPDATE sop_requirement_sync_operations SET status='expired', append_block=NULL
+      WHERE user_id=? AND status='pending' AND expires_at<=?`,
+      )
+      .run(userId, new Date().toISOString());
+  }
+
+  private syncTarget(
+    userId: number,
+    runId: number,
+    bindingId: number,
+    requirementId: number,
+    nodeId: string,
+    revision: number,
+  ) {
+    const run = this.run(runId, userId);
+    this.requireOwnerBinding(userId, bindingId, "can_sync_memory");
+    if (run.requirement?.id !== requirementId || !this.requirementServices)
+      throw new DomainError("NOT_FOUND", "需求不存在", 404);
+    const step = run.steps.find((item) => item.nodeId === nodeId);
+    const submission = step?.submissions.find(
+      (item) => item.revision === revision,
+    );
+    if (
+      step?.status !== "approved" ||
+      step.acceptedRevision !== revision ||
+      step.revision !== revision ||
+      submission?.status !== "review" ||
+      !submission.content.trim()
+    )
+      throw new DomainError(
+        "APPROVAL_CONFLICT",
+        "仅能同步当前已确认且有交付物的修订，请刷新运行",
+        409,
+      );
+    const target = this.readableRequirement(requirementId);
+    const artifacts = this.requirementServices.artifacts;
+    const memory = artifacts.readWritableMemory(requirementId);
+    return { target, memory, artifacts };
+  }
+
+  previewRequirementSync(
+    runId: number,
+    input: unknown,
+  ): SopRequirementSyncPreview {
+    const userId = this.owner();
+    const {
+      bindingId,
+      requirementId,
+      nodeId,
+      revision,
+      content,
+      idempotencyKey,
+    } = sopRequirementSyncPreviewSchema.parse(input);
+    if (/sop_harness_[A-Za-z0-9_-]{43}/.test(JSON.stringify(input)))
+      throw new DomainError(
+        "EXECUTION_CREDENTIAL_DISCLOSURE",
+        "同步内容不得包含 Harness 凭据",
+        400,
+      );
+    if (/<!--\s*\/?sop-run:/i.test(content))
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        "结论中不能包含其他 SOP 同步标记",
+      );
+    this.expireSyncPreviews(userId);
+    return this.db
+      .transaction(() => {
+        const { target, memory } = this.syncTarget(
+          userId,
+          runId,
+          bindingId,
+          requirementId,
+          nodeId,
+          revision,
+        );
+        const { start, end } = syncMarkers(runId, nodeId, revision);
+        const appendBlock = `${start}\n### SOP 运行 #${runId} · ${nodeId} · 修订 r${revision}\n\n${content}\n${end}`;
+        const targetHash = hash(JSON.stringify(target));
+        const digest = hash(appendBlock);
+        const previous = this.db
+          .prepare(
+            `SELECT * FROM sop_requirement_sync_operations WHERE user_id=? AND idempotency_key=?`,
+          )
+          .get(userId, idempotencyKey) as
+          RequirementSyncOperationRow | undefined;
+        if (
+          previous &&
+          (previous.run_id !== runId ||
+            previous.binding_id !== bindingId ||
+            previous.requirement_id !== requirementId ||
+            previous.node_id !== nodeId ||
+            previous.revision !== revision ||
+            previous.target_hash !== targetHash ||
+            previous.append_block_hash !== digest ||
+            previous.status !== "pending")
+        )
+          throw new DomainError(
+            "IDEMPOTENCY_CONFLICT",
+            "预览标识已使用，请重新预览",
+            409,
+          );
+        const operationId = previous?.operation_id ?? randomUUID();
+        const expiresAt =
+          previous?.expires_at ??
+          new Date(Date.now() + 5 * 60_000).toISOString();
+        const expectedVersion = previous
+          ? previous.expected_memory_version
+          : memory.version;
+        if (!previous)
+          this.db
+            .prepare(
+              `INSERT INTO sop_requirement_sync_operations
+        (operation_id,user_id,run_id,binding_id,requirement_id,target_hash,node_id,revision,append_block,append_block_hash,
+          expected_memory_version,status,idempotency_key,expires_at,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)`,
+            )
+            .run(
+              operationId,
+              userId,
+              runId,
+              bindingId,
+              requirementId,
+              targetHash,
+              nodeId,
+              revision,
+              appendBlock,
+              digest,
+              expectedVersion,
+              idempotencyKey,
+              expiresAt,
+              new Date().toISOString(),
+            );
+        return {
+          operationId,
+          runId,
+          bindingId,
+          requirementId,
+          nodeId,
+          revision,
+          target,
+          memoryExists: expectedVersion !== null,
+          expectedVersion,
+          appendBlock,
+          expiresAt,
+        };
+      })
+      .immediate();
+  }
+
+  // Even if someone removed both markers, a completed receipt prevents a second append.
+  private hasSyncedBlock(
+    op: RequirementSyncOperationRow,
+    content: string,
+  ): boolean {
+    const { start, end } = syncMarkers(op.run_id, op.node_id, op.revision);
+    const from = content.indexOf(start);
+    const to = content.indexOf(end);
+    const prior =
+      op.status === "completed"
+        ? op
+        : (this.db
+            .prepare(
+              `SELECT append_block_hash FROM sop_requirement_sync_operations
+      WHERE user_id=? AND run_id=? AND requirement_id=? AND node_id=? AND revision=? AND status='completed' LIMIT 1`,
+            )
+            .get(
+              op.user_id,
+              op.run_id,
+              op.requirement_id,
+              op.node_id,
+              op.revision,
+            ) as
+            Pick<RequirementSyncOperationRow, "append_block_hash"> | undefined);
+    if (!prior && from === -1 && to === -1) return false;
+    if (
+      from < 0 ||
+      to <= from ||
+      content.lastIndexOf(start) !== from ||
+      content.lastIndexOf(end) !== to ||
+      (prior && prior.append_block_hash !== op.append_block_hash) ||
+      hash(content.slice(from, to + end.length)) !== op.append_block_hash
+    )
+      throw new DomainError(
+        "VERSION_CONFLICT",
+        "此来源的标记或结论已变化，请核对需求记忆",
+        409,
+      );
+    return true;
+  }
+
+  confirmRequirementSync(runId: number, input: unknown): RequirementSyncResult {
+    const userId = this.owner();
+    const { operationId } = sopRequirementSyncConfirmSchema.parse(input);
+    this.expireSyncPreviews(userId);
+    // Commit the file index with the append. If receipt persistence fails, a retry
+    // can still resolve a newly initialized workspace and recognize the exact block.
+    let receipt: RequirementSyncResult;
+    try {
+      receipt = this.db
+        .transaction(() => {
+          const op = this.db
+            .prepare(
+              `SELECT * FROM sop_requirement_sync_operations
+          WHERE user_id=? AND run_id=? AND operation_id=?`,
+            )
+            .get(userId, runId, operationId) as
+            RequirementSyncOperationRow | undefined;
+          if (!op) throw new DomainError("NOT_FOUND", "同步预览不存在", 404);
+          if (
+            op.status === "expired" ||
+            (op.status === "pending" &&
+              op.expires_at <= new Date().toISOString())
+          )
+            throw new DomainError(
+              "PREVIEW_EXPIRED",
+              "同步预览已过期，请重新预览",
+              409,
+            );
+          const { target, memory, artifacts } = this.syncTarget(
+            userId,
+            runId,
+            op.binding_id,
+            op.requirement_id,
+            op.node_id,
+            op.revision,
+          );
+          const block = op.append_block;
+          const requirementId = op.requirement_id;
+          if (op.status === "completed" && op.result_json) {
+            this.hasSyncedBlock(op, memory.content);
+            return JSON.parse(op.result_json) as RequirementSyncResult;
+          }
+          if (
+            op.status !== "pending" ||
+            !block ||
+            hash(block) !== op.append_block_hash ||
+            hash(JSON.stringify(target)) !== op.target_hash
+          )
+            throw new DomainError(
+              "VERSION_CONFLICT",
+              "目标需求或预览已变化，请重新预览",
+              409,
+            );
+          if (this.hasSyncedBlock(op, memory.content) && memory.version)
+            return {
+              operationId,
+              requirementId,
+              version: memory.version,
+              created: op.expected_memory_version === null,
+            };
+          if (memory.version !== op.expected_memory_version)
+            throw new DomainError(
+              "VERSION_CONFLICT",
+              "需求记忆已变化，请重新预览",
+              409,
+            );
+          const result = artifacts.updateMemory(requirementId, {
+            mode: "append",
+            content: block,
+            ...(op.expected_memory_version !== null && {
+              expectedVersion: op.expected_memory_version,
+            }),
+          });
+          return {
+            operationId,
+            requirementId,
+            version: result.version,
+            created: result.created,
+          };
+        })
+        .immediate();
+    } catch (error) {
+      if (
+        error instanceof DomainError &&
+        [
+          "CONFLICT",
+          "VERSION_CONFLICT",
+          "VERSION_REQUIRED",
+          "APPROVAL_CONFLICT",
+          "PREVIEW_EXPIRED",
+          "FORBIDDEN",
+          "PROJECT_READ_ONLY",
+          "NOT_FOUND",
+        ].includes(error.code)
+      )
+        this.db
+          .prepare(
+            `UPDATE sop_requirement_sync_operations SET status=?,append_block=NULL
+          WHERE user_id=? AND run_id=? AND operation_id=? AND status='pending'`,
+          )
+          .run(
+            error.code === "PREVIEW_EXPIRED" ? "expired" : "conflict",
+            userId,
+            runId,
+            operationId,
+          );
+      throw error;
+    }
+    this.db
+      .prepare(
+        `UPDATE sop_requirement_sync_operations SET status='completed',append_block=NULL,confirmed_at=?,result_json=?
+      WHERE user_id=? AND operation_id=? AND status='pending'`,
+      )
+      .run(
+        new Date().toISOString(),
+        JSON.stringify(receipt),
+        userId,
+        operationId,
+      );
+    return receipt;
   }
 
   createFeedback(id: number, input: unknown): SopFeedback {
@@ -786,6 +1342,7 @@ export class SopService {
         targetIndex < 0 ||
         targetIndex > currentIndex ||
         run.steps[targetIndex].status === "not_started" ||
+        run.steps[targetIndex].branchExcluded ||
         run.definition.nodes[targetIndex].enabled === false
       )
         throw new DomainError(
@@ -794,6 +1351,7 @@ export class SopService {
           409,
         );
       for (let index = targetIndex; index < run.steps.length; index++) {
+        delete run.steps[index].branchExcluded;
         run.steps[index].acceptedRevision = null;
         run.steps[index].status =
           index === targetIndex
@@ -935,6 +1493,7 @@ export class SopService {
         targetIndex < 0 ||
         targetIndex > currentIndex ||
         run.steps[targetIndex].status === "not_started" ||
+        run.steps[targetIndex].branchExcluded ||
         run.definition.nodes[targetIndex].enabled === false
       )
         throw new DomainError(
@@ -943,6 +1502,7 @@ export class SopService {
           409,
         );
       for (let index = targetIndex; index < run.steps.length; index++) {
+        delete run.steps[index].branchExcluded;
         run.steps[index].acceptedRevision = null;
         run.steps[index].status =
           index === targetIndex
@@ -1066,6 +1626,7 @@ export class SopService {
           targetIndex < 0 ||
           targetIndex > currentIndex ||
           run.steps[targetIndex].status === "not_started" ||
+          run.steps[targetIndex].branchExcluded ||
           run.definition.nodes[targetIndex].enabled === false
         )
           throw new DomainError(
@@ -1074,6 +1635,7 @@ export class SopService {
             409,
           );
         for (let index = targetIndex; index < run.steps.length; index++) {
+          delete run.steps[index].branchExcluded;
           run.steps[index].acceptedRevision = null;
           run.steps[index].status =
             index === targetIndex
@@ -1120,7 +1682,7 @@ export class SopService {
     this.assertNoCredentialDisclosure(token, submission);
     return this.db
       .transaction(() => {
-        const grant = this.harnessAuthorization(token, runId);
+        const grant = this.harnessAuthorization(token, runId, true);
         return this.submitAuthorized(grant, submission, "user_harness", token);
       })
       .immediate();
@@ -1132,7 +1694,7 @@ export class SopService {
     return this.db
       .transaction(() =>
         this.reportCapabilitiesAuthorized(
-          this.harnessAuthorization(token, runId),
+          this.harnessAuthorization(token, runId, true),
           report,
         ),
       )
@@ -1451,6 +2013,7 @@ export class SopService {
       expectedSopVersion?: number;
       startNodeId?: string;
     },
+    requirement?: SopRequirementReference,
   ): SopRun {
     const workflowId = input.workflowId ?? `legacy-${userId}`;
     const canonical = this.db
@@ -1473,16 +2036,18 @@ export class SopService {
       throw new DomainError("SOP_NOT_PUBLISHED", "请先发布 SOP 模板", 409);
     if (input.expectedSopVersion !== undefined)
       this.version(published.version, input.expectedSopVersion);
+    const definition = copy(published.definition);
+    if (definition.nodes.some((n) => n.nextIds !== undefined)) {
+      definition.nodes = sopGraph(definition.nodes).order;
+    }
     const startIndex =
       input.startNodeId === undefined
         ? 0
-        : published.definition.nodes.findIndex(
-            (node) => node.id === input.startNodeId,
-          );
+        : definition.nodes.findIndex((node) => node.id === input.startNodeId);
     if (
       startIndex < 0 ||
       (input.startNodeId !== undefined &&
-        published.definition.nodes[startIndex].enabled === false)
+        definition.nodes[startIndex].enabled === false)
     )
       throw new DomainError(
         "INVALID_TRANSITION",
@@ -1499,12 +2064,13 @@ export class SopService {
       id: 0,
       workflowId,
       workflowName: published.definition.name,
+      ...(requirement && { requirement }),
       title: input.title,
       brief: input.brief,
       version: 1,
       sopVersion: published.version,
       status: "active",
-      definition: copy(published.definition),
+      definition,
       skills: capabilities
         ? copy(capabilities.skills)
         : this.skillsFor(published.definition),
@@ -1514,7 +2080,7 @@ export class SopService {
         ? { mcps: copy(capabilities.mcps), capabilityChecks: [] }
         : {}),
       currentNodeId: null,
-      steps: published.definition.nodes.map((node, index) => ({
+      steps: definition.nodes.map((node, index) => ({
         nodeId: node.id,
         status: index < startIndex ? "not_started" : "pending",
         revision: 0,
@@ -1540,7 +2106,10 @@ export class SopService {
     return run;
   }
 
-  private harnessBinding(token: string): HarnessBindingRow {
+  private harnessBinding(
+    token: string,
+    capability: "can_execute" | "can_read_requirements" = "can_execute",
+  ): HarnessBindingRow {
     if (
       typeof token !== "string" ||
       !/^sop_harness_[A-Za-z0-9_-]{43}$/.test(token)
@@ -1549,10 +2118,10 @@ export class SopService {
     const now = new Date().toISOString();
     const binding = this.db
       .prepare(
-        "SELECT b.id,b.user_id,b.expires_at FROM sop_harness_bindings b JOIN users u ON u.id=b.user_id WHERE b.token_hash=? AND b.scope='sop:execute' AND b.revoked_at IS NULL AND b.expires_at>? AND u.status='active'",
+        "SELECT b.id,b.user_id,u.is_admin,b.expires_at,b.can_execute,b.can_read_requirements,b.can_sync_memory FROM sop_harness_bindings b JOIN users u ON u.id=b.user_id WHERE b.token_hash=? AND b.scope='sop:execute' AND b.revoked_at IS NULL AND b.expires_at>? AND u.status='active'",
       )
       .get(hash(token), now) as HarnessBindingRow | undefined;
-    if (!binding) this.unauthorized();
+    if (!binding?.[capability]) this.unauthorized();
     this.db
       .prepare(
         "UPDATE sop_harness_bindings SET last_used_at=? WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>?",
@@ -1561,7 +2130,59 @@ export class SopService {
     return binding;
   }
 
-  private harnessAuthorization(token: string, runId: number): GrantRow {
+  private requirementReadScopeForHarness(token: string): UserScope {
+    const binding = this.harnessBinding(token, "can_read_requirements");
+    return { userId: binding.user_id, isAdmin: binding.is_admin === 1 };
+  }
+
+  private requireOwnerBinding(
+    userId: number,
+    bindingId: number,
+    capability: "can_read_requirements" | "can_sync_memory",
+  ) {
+    const binding = this.db
+      .prepare(
+        `SELECT can_read_requirements,can_sync_memory
+      FROM sop_harness_bindings WHERE id=? AND user_id=? AND scope='sop:execute'
+      AND revoked_at IS NULL AND expires_at>?`,
+      )
+      .get(bindingId, userId, new Date().toISOString()) as
+      | Pick<HarnessBindingRow, "can_read_requirements" | "can_sync_memory">
+      | undefined;
+    if (!binding?.[capability])
+      throw new DomainError(
+        "FORBIDDEN",
+        "当前 Harness 授权无效或缺少所需权限",
+        403,
+      );
+  }
+
+  listHarnessRequirements(
+    bindingId: number,
+    query: Pick<RequirementListQuery, "q" | "page" | "pageSize">,
+  ) {
+    const userId = this.owner();
+    this.requireOwnerBinding(userId, bindingId, "can_read_requirements");
+    if (!this.requirementServices) this.unauthorized();
+    const { items, total, page, pageSize } =
+      this.requirementServices.requirements.list(query);
+    return {
+      items: items.map(({ id, requirementNo, name }) => ({
+        id,
+        requirementNo,
+        name,
+      })),
+      total,
+      page,
+      pageSize,
+    };
+  }
+
+  private harnessAuthorization(
+    token: string,
+    runId: number,
+    claim = false,
+  ): GrantRow {
     const binding = this.harnessBinding(token);
     const grant = this.db
       .prepare(
@@ -1570,6 +2191,7 @@ export class SopService {
       .get(binding.id, runId, binding.user_id, new Date().toISOString()) as
       GrantRow | undefined;
     if (!grant) this.unauthorized();
+    this.sessions.check(binding, runId, claim);
     return grant;
   }
 
@@ -1598,7 +2220,7 @@ export class SopService {
   ): SopRun {
     return this.db
       .transaction(() => {
-        const grant = this.harnessAuthorization(token, runId);
+        const grant = this.harnessAuthorization(token, runId, true);
         const run = this.run(runId, grant.user_id);
         this.version(run.version, expectedVersion);
         fn(run, grant.user_id);
@@ -1611,6 +2233,7 @@ export class SopService {
   private harnessMetadata(run: SopRun): SopHarnessRunMetadataWithId {
     return {
       runId: run.id,
+      ...(run.requirement && { requirement: run.requirement }),
       workflowId: run.workflowId,
       workflowName: run.workflowName,
       title: run.title,
@@ -1986,9 +2609,16 @@ export class SopService {
       .transaction(() => {
         const run = this.run(id, userId);
         this.version(run.version, expectedVersion);
+        const wasCompleted = run.status === "completed";
         fn(run, userId);
+        if (wasCompleted && run.status === "active")
+          this.db
+            .prepare(
+              "DELETE FROM sop_run_sessions WHERE user_id=? AND run_id=?",
+            )
+            .run(userId, id);
         this.write(run, userId);
-        return run;
+        return { ...run, ...this.sessions.info(userId, id) };
       })
       .immediate();
   }
@@ -2017,6 +2647,8 @@ export class SopService {
       );
   }
   private write(run: SopRun, userId: number): void {
+    if (run.status === "completed" || run.status === "cancelled")
+      this.sessions.clearRequest(userId, run.id);
     const expectedVersion = run.version;
     run.version += 1;
     run.updatedAt = new Date().toISOString();
@@ -2035,7 +2667,91 @@ export class SopService {
       );
     if (result.changes !== 1) this.conflict();
   }
+  private matchesBranch(run: SopRun, index: number) {
+    const branch = run.definition.nodes[index].branch!;
+    const step = run.steps[index];
+    const input =
+      branch.source === "brief"
+        ? run.brief
+        : step.submissions.find((s) => s.revision === step.acceptedRevision)
+            ?.content;
+    if (input === undefined) return false;
+    if (branch.operator === "equals") return input.trim() === branch.value;
+    return branch.operator === "contains"
+      ? input.includes(branch.value)
+      : !input.includes(branch.value);
+  }
   private advance(run: SopRun, start: number): void {
+    // Explicit starts enter the selected path directly. All completion and skip
+    // entry points share the same routing, including after a return.
+    const nodes = run.definition.nodes;
+    if (nodes.some((n) => n.nextIds !== undefined)) {
+      // Runs are frozen in topological order. A join activates once if any
+      // incoming edge was taken. A return resets the suffix before replay.
+      const { incoming } = sopGraph(nodes);
+      const indices = new Map(nodes.map((n, i) => [n.id, i]));
+      const active = (source: string, target: string) => {
+        const i = indices.get(source)!;
+        const step = run.steps[i];
+        if (step.branchExcluded || step.status === "not_started") return false;
+        const b = nodes[i].branch;
+        return !b || this.matchesBranch(run, i) === (target !== b.otherwiseId);
+      };
+      if (run.currentNodeId && start > 0 && nodes[start - 1].branch) {
+        const prev = nodes[start - 1];
+        const target = prev.nextIds!.find((id) => active(prev.id, id));
+        this.event(
+          run,
+          "branch",
+          (target === prev.branch!.otherwiseId ? "否则" : "成立") +
+            " → " +
+            nodes[indices.get(target!)!].name,
+          prev.id,
+        );
+      }
+      while (
+        run.currentNodeId &&
+        start < nodes.length &&
+        !incoming
+          .get(nodes[start].id)!
+          .some((id) => active(id, nodes[start].id))
+      ) {
+        run.steps[start].status = "skipped";
+        run.steps[start].branchExcluded = true;
+        start++;
+      }
+    } else if (run.currentNodeId && start > 0) {
+      const previous = run.steps[start - 1];
+      let next = start;
+      for (const { index, otherwise, join, branch } of sopBranches(
+        run.definition.nodes,
+      )) {
+        if (start === index + 1) {
+          const matched = this.matchesBranch(run, index);
+          if (!matched) next = otherwise;
+          this.event(
+            run,
+            "branch",
+            (branch.source === "output" && previous.acceptedRevision === null
+              ? "无已确认产物，"
+              : "") +
+              (matched ? "条件成立" : "走否则路径") +
+              " → " +
+              run.definition.nodes[next].name,
+            previous.nodeId,
+          );
+          break;
+        }
+        if (start === otherwise) {
+          next = join;
+          break;
+        }
+      }
+      for (; start < next; start++) {
+        run.steps[start].status = "skipped";
+        run.steps[start].branchExcluded = true;
+      }
+    }
     for (let index = start; index < run.steps.length; index++) {
       const node = run.definition.nodes[index];
       if (node.enabled === false) {

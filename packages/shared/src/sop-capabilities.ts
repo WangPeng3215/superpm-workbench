@@ -58,10 +58,18 @@ export interface SopCapability {
   mcp?: SopMcp;
 }
 export const sopSkillPreviewSchema = z
-  .object({ directory, instructions: z.string().min(1), digest })
+  .object({
+    directory,
+    instructions: z.string().min(1),
+    digest,
+    fileCount: z.number().optional(),
+    totalBytes: z.number().optional(),
+  })
   .strict();
 export type SopSkillPreview = z.infer<typeof sopSkillPreviewSchema>;
-export const sopSkillPreviewInputSchema = z.object({ directory }).strict();
+export const sopSkillPreviewInputSchema = z
+  .object({ directory, capturePackage: z.boolean().optional() })
+  .strict();
 const metadata = {
   id: sopCapabilityIdSchema,
   name: z.string().trim().min(1).max(200),
@@ -75,6 +83,7 @@ export const sopCapabilityCreateSchema = z.discriminatedUnion("kind", [
       ...metadata,
       kind: z.literal("skill"),
       directory,
+      capturePackage: z.boolean().optional(),
       expectedDigest: digest,
     })
     .strict(),
@@ -91,12 +100,15 @@ export const sopCapabilityUpdateSchema = z
     version: metadata.version.optional(),
     enabled: z.boolean().optional(),
     directory: directory.optional(),
+    capturePackage: z.boolean().optional(),
     expectedDigest: digest.optional(),
     serverKey: serverKey.optional(),
     toolNames: toolNames.optional(),
   })
   .strict()
   .superRefine((value, context) => {
+    if (value.capturePackage !== undefined && !value.directory)
+      context.addIssue({ code: "custom", message: "需要提供目录" });
     if (Object.keys(value).length === 1)
       context.addIssue({ code: "custom", message: "请提供需要修改的能力内容" });
     if (

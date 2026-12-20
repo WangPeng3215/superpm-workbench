@@ -50,9 +50,22 @@ export const sopSkillIdSchema = z
   .min(1)
   .max(100)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/, "Skill 标识格式无效");
+export const sopBranchSchema = z
+  .object({
+    source: z.enum(["output", "brief"]),
+    operator: z.enum(["contains", "equals", "excludes"]),
+    value: z.string().trim().max(200),
+    otherwiseId: sopNodeIdSchema.or(z.literal("")),
+    joinId: sopNodeIdSchema.optional(),
+  })
+  .strict();
+export type SopBranch = z.infer<typeof sopBranchSchema>;
+
 export const sopNodeSchema = z
   .object({
     id: sopNodeIdSchema,
+    branch: sopBranchSchema.optional(),
+    nextIds: z.array(sopNodeIdSchema).optional(),
     name: z.string().trim().max(500),
     goal: z.string().trim().max(500),
     prompt: z.string().max(10000),
@@ -243,6 +256,111 @@ const sopDefinitionSnapshotBaseSchema = sopDefinitionDraftBaseSchema
     nodes: z.array(sopNodeSnapshotSchema),
   })
   .strict();
+// A decision owns two contiguous, non-empty paths. The join is exclusive.
+export function sopBranches(
+  nodes: readonly SopNode[],
+  context?: z.RefinementCtx,
+) {
+  if (nodes.some((n) => n.nextIds !== undefined)) return [];
+  const indices = new Map(nodes.map((node, i) => [node.id, i]));
+  const ranges: {
+    index: number;
+    otherwise: number;
+    join: number;
+    branch: SopBranch;
+  }[] = [];
+  nodes.forEach(({ branch }, index) => {
+    if (!branch) return;
+    const otherwise = indices.get(branch.otherwiseId) ?? -1;
+    const join =
+      branch.joinId === undefined
+        ? nodes.length
+        : (indices.get(branch.joinId) ?? -1);
+    const message =
+      index < (ranges.at(-1)?.join ?? 0)
+        ? "分支不可嵌套或交叉，请在汇合后再添加条件"
+        : otherwise <= index + 1 || join <= otherwise
+          ? "请重新选择否则路径和汇合点，两条路径至少各有一个节点"
+          : "";
+    if (message)
+      context?.addIssue({
+        code: "custom",
+        path: ["nodes", index, "branch"],
+        message,
+      });
+    else ranges.push({ index, otherwise, join, branch });
+  });
+  return ranges;
+}
+// Only legacy definitions derive edges from array order. An empty list means no output.
+export function sopGraph(
+  nodes: readonly SopNode[],
+  ctx?: z.RefinementCtx,
+  publish = false,
+) {
+  const explicit = nodes.some((n) => n.nextIds !== undefined);
+  const outgoing = new Map<string, string[]>();
+  const incoming = new Map(nodes.map((n) => [n.id, [] as string[]]));
+  const issue = (index: number, message: string, field = "nextIds") =>
+    ctx?.addIssue({ code: "custom", path: ["nodes", index, field], message });
+  if (!explicit) {
+    nodes.forEach((n, i) =>
+      outgoing.set(n.id, i + 1 < nodes.length ? [nodes[i + 1]!.id] : []),
+    );
+    for (const { index, otherwise, join } of sopBranches(nodes, ctx)) {
+      outgoing.get(nodes[index]!.id)!.push(nodes[otherwise]!.id);
+      outgoing.set(
+        nodes[otherwise - 1]!.id,
+        join < nodes.length ? [nodes[join]!.id] : [],
+      );
+    }
+  }
+  nodes.forEach((n, i) => {
+    if (explicit && !n.nextIds) issue(i, "节点缺少连线配置");
+    const targets = explicit ? (n.nextIds ?? []) : outgoing.get(n.id)!;
+    outgoing.set(n.id, targets);
+    if (new Set(targets).size !== targets.length) issue(i, "不能重复连线");
+    for (const id of targets) {
+      const sources = incoming.get(id);
+      if (!sources) issue(i, "连线目标不存在");
+      else sources.push(n.id);
+    }
+    if (explicit && n.branch) {
+      if (
+        n.branch.joinId ||
+        (n.branch.otherwiseId && !targets.includes(n.branch.otherwiseId))
+      )
+        issue(i, "请检查否则连线", "branch");
+      if (publish && (targets.length !== 2 || !n.branch.otherwiseId))
+        issue(i, "条件节点需要两条出线，请指定否则路径", "branch");
+    }
+  });
+  const roots = nodes.filter((n) => !incoming.get(n.id)?.length);
+  if (publish && explicit && roots.length > 1)
+    nodes.forEach((n, i) => {
+      if (n !== roots[0] && !incoming.get(n.id)?.length)
+        issue(i, "存在多个入口，请将独立节点连入工作流");
+    });
+  const order = [...roots];
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const remaining = new Map(
+    Array.from(incoming, ([id, list]) => [id, list.length]),
+  );
+  for (let i = 0; i < order.length; i++) {
+    for (const target of outgoing.get(order[i]!.id) ?? []) {
+      const count = (remaining.get(target) ?? 0) - 1;
+      remaining.set(target, count);
+      if (count === 0) order.push(byId.get(target)!);
+    }
+  }
+  const cyclic = order.length !== nodes.length;
+  if (cyclic)
+    issue(
+      nodes.findIndex((n) => remaining.get(n.id)! > 0),
+      "连线不能形成循环",
+    );
+  return { outgoing, incoming, roots, order, cyclic, explicit };
+}
 const makeDefinitionDraftSchema = (
   availableSkillIds?: readonly string[],
   availableMcpIds?: readonly string[],
@@ -250,6 +368,7 @@ const makeDefinitionDraftSchema = (
   const catalog = availableSkillIds ? new Set(availableSkillIds) : null;
   const mcpCatalog = availableMcpIds ? new Set(availableMcpIds) : null;
   return sopDefinitionDraftBaseSchema.superRefine((value, context) => {
+    sopGraph(value.nodes, context);
     const ids = new Set<string>();
     value.nodes.forEach((item, index) => {
       if (ids.has(item.id))
@@ -289,6 +408,8 @@ const validatePublishDefinition = (
   value: z.infer<typeof sopDefinitionDraftBaseSchema>,
   context: z.RefinementCtx,
 ) => {
+  if (value.nodes.some((n) => n.nextIds !== undefined))
+    sopGraph(value.nodes, context, true);
   if (!value.name.trim())
     context.addIssue({
       code: "custom",
@@ -302,6 +423,12 @@ const validatePublishDefinition = (
       message: "至少需要一个节点",
     });
   value.nodes.forEach((item, index) => {
+    if (item.branch && !item.branch.value.trim())
+      context.addIssue({
+        code: "custom",
+        path: ["nodes", index, "branch"],
+        message: "请填写分支判断值",
+      });
     for (const field of [
       "name",
       "goal",
@@ -344,6 +471,7 @@ const normalizeLegacyDefinition = (value: unknown): unknown => {
 export const sopDefinitionInputSchema = z.preprocess(
   normalizeLegacyDefinition,
   sopDefinitionSnapshotBaseSchema.superRefine((value, context) => {
+    sopGraph(value.nodes, context);
     const ids = new Set<string>();
     value.nodes.forEach((item, index) => {
       if (ids.has(item.id))
@@ -377,17 +505,43 @@ export const sopStartSchema = z
   .strict();
 const sopHarnessId = z.number().int().positive();
 const sopHarnessIdempotencyKey = z.string().trim().min(8).max(120);
+export const sopHarnessBindingPermissionsSchema = z
+  .object({
+    execute: z.boolean(),
+    requirementRead: z.boolean(),
+    memorySync: z.boolean(),
+  })
+  .strict();
+export type SopHarnessBindingPermissions = z.infer<
+  typeof sopHarnessBindingPermissionsSchema
+>;
 export const sopHarnessBindingCreateSchema = z
   .object({
+    permissions: sopHarnessBindingPermissionsSchema.optional(),
     name: z.string().trim().min(1).max(100),
     expiresInDays: z.number().int().min(1).max(365).default(90),
   })
   .strict();
+const sopRequirementReferenceSchema = z
+  .object({
+    id: sopHarnessId,
+    requirementNo: z.string().min(1),
+    name: z.string().min(1),
+  })
+  .strict();
+export type SopRequirementReference = z.infer<
+  typeof sopRequirementReferenceSchema
+>;
 export const sopHarnessBindingSchema = z
   .object({
     id: sopHarnessId,
     name: z.string(),
     scope: z.literal("sop:execute"),
+    permissions: sopHarnessBindingPermissionsSchema.default({
+      execute: true,
+      requirementRead: false,
+      memorySync: false,
+    }),
     createdAt: z.string(),
     expiresAt: z.string(),
     revokedAt: z.string().nullable(),
@@ -410,7 +564,30 @@ export const sopHarnessStartSchema = z
     brief: z.string().trim().min(1).max(50000),
     expectedSopVersion: z.number().int().positive().optional(),
     startNodeId: sopNodeIdSchema.optional(),
+    requirementId: sopHarnessId.optional(),
     idempotencyKey: sopHarnessIdempotencyKey,
+  })
+  .strict();
+export const sopRequirementSyncPreviewSchema = z
+  .object({
+    bindingId: sopHarnessId,
+    requirementId: sopHarnessId,
+    nodeId: sopNodeIdSchema,
+    revision: z.number().int().positive(),
+    content: z.string().trim().min(1).max(100000),
+    // SQLite length(TEXT) counts code points and stops at NUL.
+    idempotencyKey: z
+      .string()
+      .trim()
+      .refine((key) => {
+        const length = Array.from(key).length;
+        return !key.includes("\0") && length >= 8 && length <= 120;
+      }),
+  })
+  .strict();
+export const sopRequirementSyncConfirmSchema = z
+  .object({
+    operationId: z.string().trim().min(8).max(120),
   })
   .strict();
 export const sopHarnessResumeSchema = z
@@ -582,14 +759,16 @@ export interface SopSkill {
   digest: string;
   source: string;
   instructions: string;
-  resources: { path: string; content: string }[];
+  resources: { path: string; content: string; encoding?: "utf8" | "base64" }[];
+  originalDirectory?: string;
+  packageDigest?: string;
   delivery: "managed" | "local";
   origin?: "local_directory";
   sourceDirectory?: string;
 }
 export type SopSkillSummary = Omit<
   SopSkill,
-  "instructions" | "resources" | "sourceDirectory"
+  "instructions" | "resources" | "sourceDirectory" | "originalDirectory"
 >;
 export interface SopTemplate {
   workflowId?: string;
@@ -692,6 +871,7 @@ export interface SopSubmission {
   createdAt: string;
 }
 export interface SopStep {
+  branchExcluded?: boolean;
   nodeId: SopNode["id"];
   status: SopStepStatus;
   revision: number;
@@ -699,8 +879,33 @@ export interface SopStep {
   submissions: SopSubmission[];
   inputs: { content: string; createdAt: string }[];
 }
-export interface SopRun {
+export interface SopRequirementSyncPreview {
+  operationId: string;
+  runId: number;
+  bindingId: number;
+  requirementId: number;
+  nodeId: SopNode["id"];
+  revision: number;
+  target: SopRequirementReference;
+  memoryExists: boolean;
+  expectedVersion: string | null;
+  appendBlock: string;
+  expiresAt: string;
+}
+export interface SopSessionInfo {
+  session?: { label: string; lastActiveAt: string };
+  takeover?: { requestId: string; label: string; expiresAt: string };
+}
+export const sopSessionDecisionSchema = z
+  .object({
+    requestId: z.string().uuid(),
+    expectedVersion: sopHarnessId,
+    approve: z.boolean(),
+  })
+  .strict();
+export interface SopRun extends SopSessionInfo {
   id: number;
+  requirement?: SopRequirementReference;
   workflowId?: string;
   workflowName?: string;
   title: string;
@@ -724,8 +929,9 @@ export interface SopRun {
   createdAt: string;
   updatedAt: string;
 }
-export interface SopRunSummary {
+export interface SopRunSummary extends SopSessionInfo {
   id: number;
+  requirement?: SopRequirementReference;
   workflowId?: string;
   workflowName?: string;
   title: string;
@@ -782,6 +988,7 @@ export const sopSkillSnapshotSchema = z
   .passthrough();
 const sopStepSchema = z
   .object({
+    branchExcluded: z.boolean().optional(),
     nodeId: sopNodeIdSchema,
     status: z.enum([
       "not_started",
@@ -814,6 +1021,7 @@ const sopStepSchema = z
   .passthrough();
 export const sopRunSchema = z
   .object({
+    requirement: sopRequirementReferenceSchema.optional(),
     id: z.number().int().positive(),
     workflowId: z.string().optional(),
     workflowName: z.string().optional(),

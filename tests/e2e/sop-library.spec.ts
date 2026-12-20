@@ -1,3 +1,4 @@
+import { chooseAction } from "./sop-actions";
 import {
   test,
   expect,
@@ -26,7 +27,11 @@ const portableNode = (name = "检查资料") => ({
   executionMode: "ai_review" as const,
   skippable: false,
 });
-async function createFixture(api: APIRequestContext, name: string) {
+async function createFixture(
+  api: APIRequestContext,
+  name: string,
+  names = ["检查资料"],
+) {
   const response = await api.post("/api/sop/workflows", { data: { name } });
   expect(response.status()).toBe(201);
   const created = (await response.json()) as SopWorkflowDetail;
@@ -36,7 +41,10 @@ async function createFixture(api: APIRequestContext, name: string) {
       definition: {
         name,
         description: "独立浏览器测试数据",
-        nodes: [{ ...portableNode(), id: `source-${created.id}` }],
+        nodes: names.map((label, i) => ({
+          ...portableNode(label),
+          id: i ? `source-${created.id}-${i}` : `source-${created.id}`,
+        })),
       },
     },
   });
@@ -61,7 +69,7 @@ async function previewTemplate(
   kind: "node" | "workflow",
   templateId?: string,
 ) {
-  await page.getByRole("button", { name: "模板库", exact: true }).click();
+  await chooseAction(page, "模板库");
   const drawer = library(page);
   await expect(drawer).toBeVisible();
   await drawer
@@ -94,7 +102,9 @@ async function saveSnapshot(
       .getByRole("button", { name: "保存为节点模板", exact: true })
       .click();
   else {
-    await page.getByRole("button", { name: "更多操作", exact: true }).click();
+    await page
+      .getByRole("button", { name: "更多保存选项", exact: true })
+      .click();
     await page
       .getByRole("menuitem", { name: "保存为工作流模板", exact: true })
       .click();
@@ -108,7 +118,7 @@ async function saveSnapshot(
   await expect(dialog).toBeHidden();
 }
 async function openImport(page: Page) {
-  await page.getByRole("button", { name: "更多新建选项", exact: true }).click();
+  await page.getByRole("button", { name: "更多操作", exact: true }).click();
   await page.getByRole("menuitem", { name: "导入配置", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "导入配置", exact: true });
   await expect(dialog).toBeVisible();
@@ -157,7 +167,7 @@ test("模板保留未保存快照并生成独立节点、流程和可迁移下�
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(`/sop?workflowId=${source.id}`);
-  await page.getByRole("button", { name: "节点配置", exact: true }).click();
+  await page.locator(".sop-canvas-node-select").first().click();
   await page.getByLabel("节点名称", { exact: true }).fill("未保存的检查节点");
   await saveSnapshot(page, "node", nodeName);
   await expect(page.locator(".sop-editor-save-state")).toContainText(
@@ -416,7 +426,7 @@ test("导入预览和取消零写入，缺失 Skill 可继续保存且发布被�
   expect(imported.template.draft.nodes[0]!.skillIds).toEqual([
     "browser-missing-skill",
   ]);
-  await page.getByRole("button", { name: "节点配置", exact: true }).click();
+  await page.locator(".sop-canvas-node-select").first().click();
   await page
     .getByLabel("节点目标", { exact: true })
     .fill("导入后仍可继续编辑和保存");
@@ -511,7 +521,7 @@ test("真实下载可往返导入新草稿，节点文件经确认才写入模�
   );
 
   const nodeTemplateName = `往返节点模板 ${suffix}`;
-  await page.getByRole("button", { name: "节点配置", exact: true }).click();
+  await page.locator(".sop-canvas-node-select").first().click();
   await page.getByLabel("节点名称", { exact: true }).fill(nodeTemplateName);
   await saveSnapshot(page, "node", nodeTemplateName);
   const originalTemplate = (await templates(request)).find(
@@ -600,7 +610,7 @@ test("真实下载可往返导入新草稿，节点文件经确认才写入模�
   ).toBeDisabled();
   const saved = await workflow(request, importedId);
   const { id: _id, ...inserted } = saved.template.draft.nodes[1]!;
-  expect(inserted).toEqual(nodeConfig.content);
+  expect(inserted).toEqual({ ...nodeConfig.content, nextIds: [] });
   expect((await workflow(request, source.id)).template.draft).toEqual(
     source.template.draft,
   );
@@ -636,16 +646,12 @@ test("模板抽屉在四种宽度及暗色下保持可用并恢复键盘焦点",
     await page.goto(`/sop?workflowId=${source.id}`);
     await expect(page.locator(".sop-workflow-canvas")).toBeVisible();
     await expect(page.locator("html")).toHaveClass(/dark/);
-    const heading = (await page.locator(".sop-studio-heading").boundingBox())!;
-    const toolbar = (await page.locator(".sop-editor-toolbar").boundingBox())!;
-    expect(heading.height, `heading at ${width}px`).toBeLessThanOrEqual(
-      width > 560 ? 54 : 90,
-    );
-    expect(toolbar.height, `toolbar at ${width}px`).toBeLessThanOrEqual(
-      width >= 1180 ? 52 : 160,
+    const toolbar = (await page.locator(".sop-studio-heading").boundingBox())!;
+    expect(toolbar.height, `single toolbar at ${width}px`).toBeLessThanOrEqual(
+      54,
     );
     for (const action of await page
-      .locator(".sop-editor-actions")
+      .locator(".sop-studio-heading-actions")
       .getByRole("button")
       .all()) {
       const box = (await action.boundingBox())!;
@@ -666,33 +672,15 @@ test("模板抽屉在四种宽度及暗色下保持可用并恢复键盘焦点",
         `${label} bottom at ${width}px`,
       ).toBeLessThanOrEqual(toolbar.y + toolbar.height + 1);
     }
-    if (width === 1400) {
-      const actions = (await page
-        .locator(".sop-studio-heading-actions")
-        .boundingBox())!;
-      for (const tab of await page
-        .locator(".sop-studio-tabs")
-        .getByRole("tab")
-        .all()) {
-        const box = (await tab.boundingBox())!;
-        const overlapWidth =
-          Math.min(box.x + box.width, actions.x + actions.width) -
-          Math.max(box.x, actions.x);
-        const overlapHeight =
-          Math.min(box.y + box.height, actions.y + actions.height) -
-          Math.max(box.y, actions.y);
-        expect(
-          overlapWidth > 1 && overlapHeight > 1,
-          `${await tab.innerText()} overlaps heading actions`,
-        ).toBe(false);
-      }
-    }
+
+    await expect(page.locator(".sop-editor-inspector")).toBeHidden();
     await page.screenshot({
       path: `test-results/sop-library-canvas-dark-${width}.png`,
     });
-    const trigger = page.getByRole("button", { name: "模板库", exact: true });
+    const trigger = page.getByRole("button", { name: "更多操作", exact: true });
     await trigger.focus();
     await page.keyboard.press("Enter");
+    await page.getByRole("menuitem", { name: "模板库", exact: true }).click();
     const drawer = library(page);
     await expect(drawer).toBeVisible();
     await drawer.getByLabel("搜索模板", { exact: true }).fill(name);
@@ -724,7 +712,170 @@ test("模板抽屉在四种宽度及暗色下保持可用并恢复键盘焦点",
     await page.keyboard.press("Escape");
     await expect(drawer).toBeHidden();
     await expect(trigger).toBeFocused();
-    const after = (await page.locator(".sop-editor-toolbar").boundingBox())!;
+    const after = (await page.locator(".sop-studio-heading").boundingBox())!;
     expect(after.height).toBeCloseTo(toolbar.height, 0);
   }
+});
+
+test("切换工作流显示名称并在选中节点后插入空白节点", async ({
+  page,
+  request,
+}) => {
+  const initial = await createFixture(request, "初始流程");
+  const target = await createFixture(request, "评审流程", [
+    "准备",
+    "评审",
+    "归档",
+  ]);
+  await page.goto("/sop?workflowId=" + initial.id);
+  const picker = page.getByRole("button", { name: "工作流管理", exact: true });
+  await expect(picker).toHaveText("初始流程");
+  await picker.click();
+  await page
+    .getByRole("button", {
+      name: "编辑工作流 评审流程 " + target.id,
+      exact: true,
+    })
+    .click();
+  await expect(picker).toHaveText("评审流程");
+  const labels = page.locator(".sop-canvas-node strong");
+  await expect(labels).toHaveText(["准备", "评审", "归档"]);
+  await page.locator(".sop-canvas-node-select").nth(1).click();
+  await page.locator(".sop-insert-after").click();
+  await expect(labels).toHaveText(["准备", "评审", "未命名节点", "归档"]);
+  await page.getByRole("button", { name: "保存草稿", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "保存草稿", exact: true }),
+  ).toBeDisabled();
+  const nodes = (await workflow(request, target.id)).template.draft.nodes;
+  expect(nodes.map((n) => n.nextIds)).toEqual([
+    [nodes[1]!.id],
+    [nodes[3]!.id, nodes[2]!.id],
+    [],
+    [],
+  ]);
+  await page.getByRole("button", { name: "添加节点", exact: true }).click();
+  await expect(labels).toHaveCount(5);
+  await expect(page.locator(".sop-wire-hit")).toHaveCount(3);
+});
+
+test("条件分支按路径连线并在保存发布后保留汇合点", async ({
+  page,
+  request,
+}) => {
+  const source = await createFixture(request, "评审分支", [
+    "判断是否通过",
+    "安排开发",
+    "补充需求",
+    "记录结果",
+  ]);
+  await page.goto("/sop?workflowId=" + source.id);
+  await page.locator(".sop-canvas-node-select").first().click();
+  await page.getByRole("button", { name: "关闭配置面板" }).click();
+  await page.getByRole("button", { name: "适应画布" }).click();
+  const ports = page.locator(".sop-canvas-port.is-output");
+  const cards = page.locator(".sop-canvas-node-select");
+  const wires = page.locator(".sop-wire-hit");
+  const outgoing = (await ports.nth(1).boundingBox())!;
+  const incoming = (await page
+    .locator(".sop-canvas-port.is-input")
+    .nth(2)
+    .boundingBox())!;
+  await page.mouse.click(
+    (outgoing.x + incoming.x + outgoing.width) / 2,
+    outgoing.y + outgoing.height / 2,
+  );
+  await page.getByRole("button", { name: "删除连线" }).click();
+  await expect(wires).toHaveCount(2);
+  const handle = (await ports.nth(1).boundingBox())!;
+  await page.mouse.move(
+    handle.x + handle.width / 2,
+    handle.y + handle.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(handle.x + 60, handle.y - 110, { steps: 4 });
+  await expect(page.locator(".sop-canvas-edges .is-preview")).toHaveCount(1);
+  await page.mouse.up();
+  await expect(page.locator(".sop-canvas-edges .is-preview")).toHaveCount(0);
+  await expect(wires).toHaveCount(2);
+  await ports.nth(1).dragTo(cards.nth(3));
+  await expect(wires).toHaveCount(3);
+  await ports.nth(0).dragTo(cards.nth(2));
+  await expect(wires).toHaveCount(4);
+  await ports.nth(3).dragTo(cards.nth(0));
+  await expect(wires).toHaveCount(4);
+  await cards.first().click();
+  await page.locator(".sop-branch .el-switch").click();
+  const labels = page.locator(".sop-branch-edge text");
+  await expect(labels).toHaveText(["成立", "否则"]);
+  await page.getByLabel("判断值", { exact: true }).fill("通过");
+  await page.getByRole("button", { name: "保存草稿", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "保存草稿", exact: true }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "发布版本", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "发布 SOP 版本" })
+    .getByRole("button", { name: "发布版本", exact: true })
+    .click();
+  await expect
+    .poll(
+      async () =>
+        (await workflow(request, source.id)).template.published?.definition
+          .nodes[0]?.branch,
+    )
+    .toMatchObject({
+      source: "output",
+      operator: "equals",
+      value: "通过",
+      otherwiseId: source.template.draft.nodes[2]!.id,
+    });
+  const published = (await workflow(request, source.id)).template.published!
+    .definition.nodes;
+  expect(published.map((n) => n.nextIds)).toEqual([
+    [published[1]!.id, published[2]!.id],
+    [published[3]!.id],
+    [published[3]!.id],
+    [],
+  ]);
+  await page.reload();
+  await expect(labels).toHaveText(["成立", "否则"]);
+  await expect(page.locator(".sop-branch-badge")).toContainText("通过");
+});
+
+test("画布问号直接打开实用教程并保留未保存的配置", async ({
+  page,
+  request,
+}) => {
+  const flow = await createFixture(request, "教程入口");
+  await page.goto("/sop?workflowId=" + flow.id);
+  await page.locator(".sop-canvas-node-select").first().click();
+  const input = page.getByLabel("节点名称", { exact: true });
+  await input.fill("尚未保存的评审");
+  const popup = page.waitForEvent("popup");
+  await page
+    .locator(".sop-canvas-controls")
+    .getByRole("link", { name: "SOP 实用教程" })
+    .click();
+  const guide = await popup;
+  await expect(
+    guide.getByRole("heading", { name: "从一条需求到一份评审纪要" }),
+  ).toBeVisible();
+  await guide.getByRole("button", { name: "需补充" }).click();
+  await expect(guide.locator("figcaption")).toContainText("需补充 → 补充资料");
+  await guide.getByRole("link", { name: /填写节点/ }).click();
+  await guide.getByRole("button", { name: "制定计划" }).click();
+  await expect(guide.locator("#part-1")).toContainText(
+    "给出可以执行的开发计划",
+  );
+  await guide.setViewportSize({ width: 375, height: 812 });
+  await expect(guide.getByRole("link", { name: /发布与运行/ })).toBeVisible();
+  expect(
+    await guide.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+  await guide.getByRole("button", { name: "返回画布" }).click();
+  await expect.poll(() => guide.isClosed()).toBe(true);
+  await expect(input).toHaveValue("尚未保存的评审");
 });

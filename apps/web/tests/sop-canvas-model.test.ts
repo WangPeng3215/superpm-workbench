@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  CANVAS_NODE_WIDTH,
   canvasStorageKey,
   readCanvasLayout,
   saveCanvasLayout,
   reconcileCanvasPositions,
-  connectLinearNodes,
   zoomCanvasAt,
   fitCanvas,
   clampCanvasPoint,
@@ -82,16 +82,6 @@ describe("SOP canvas layout boundaries", () => {
     });
   });
 
-  it("rewires a linear sequence without duplicates, loss, branches or cycles", () => {
-    const ids = ["a", "b", "c", "d"];
-    expect(connectLinearNodes(ids, "a", "d")).toEqual(["b", "c", "a", "d"]);
-    expect(connectLinearNodes(ids, "d", "b")).toEqual(["a", "d", "b", "c"]);
-    expect(connectLinearNodes(ids, "b", "b")).toEqual(ids);
-    expect(connectLinearNodes(ids, "missing", "b")).toEqual(ids);
-    expect(connectLinearNodes(ids, "a", "b")).toEqual(ids);
-    expect(ids).toEqual(["a", "b", "c", "d"]);
-  });
-
   it("places duplicated and inserted nodes without covering existing or newly placed cards", () => {
     const original = {
       a: { x: 240, y: 180 },
@@ -154,12 +144,14 @@ describe("SOP canvas layout boundaries", () => {
     expect(zoomCanvasAt(before, 0, anchor).zoom).toBeGreaterThan(0);
   });
 
-  it("fits all nodes and terminal cards into the available viewport", () => {
+  it("fits the entry card and all free nodes into the available viewport", () => {
     const positions = { a: { x: -100, y: -80 }, b: { x: 600, y: 380 } };
     const viewport = fitCanvas(positions, 960, 640);
     expect(viewport.zoom).toBeGreaterThan(0);
     expect(-300 * viewport.zoom + viewport.x).toBeGreaterThanOrEqual(20);
-    expect((600 + 440) * viewport.zoom + viewport.x).toBeLessThanOrEqual(940);
+    expect(
+      (600 + CANVAS_NODE_WIDTH) * viewport.zoom + viewport.x,
+    ).toBeLessThanOrEqual(940);
     expect(-80 * viewport.zoom + viewport.y).toBeGreaterThanOrEqual(20);
     expect((380 + 148) * viewport.zoom + viewport.y).toBeLessThanOrEqual(620);
   });

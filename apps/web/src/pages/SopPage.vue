@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WorkflowIcon from "../components/icons/WorkflowIcon.vue";
 import {
   computed,
   nextTick,
@@ -13,6 +14,13 @@ import {
   useRoute,
   useRouter,
 } from "vue-router";
+import {
+  ArrowDown,
+  Plus,
+  FolderAdd,
+  DocumentChecked,
+  Promotion,
+} from "@element-plus/icons-vue";
 import { ElMessageBox } from "element-plus";
 import {
   type SopOverview,
@@ -48,11 +56,76 @@ const runLoading = ref(false);
 const runError = ref("");
 const selectedRun = ref<SopRun | null>(null);
 const definitionEditor = ref<InstanceType<typeof SopDefinitionEditor>>();
+const activeTab = ref("configuration");
+const recordsOpen = ref(false);
+const recordsLoading = ref(false);
+const recordsError = ref("");
+async function showRecords() {
+  recordsOpen.value = true;
+  keyword.value = "";
+  recordsError.value = "";
+  if (recordsLoading.value) return;
+  recordsLoading.value = true;
+  try {
+    const result = await sopApi.overview();
+    if (!disposed && overview.value) overview.value.runs = result.runs;
+  } catch (cause) {
+    recordsError.value = errorMessage(cause);
+  } finally {
+    recordsLoading.value = false;
+  }
+}
+function returnToEditor() {
+  const query = { ...route.query };
+  delete query.run;
+  activeTab.value = "configuration";
+  return router.replace({ path: "/sop", query });
+}
+function changeSection(key: string) {
+  if (key === "configuration") void returnToEditor();
+  else activeTab.value = key;
+}
+function acceptRun(value: SopRun) {
+  if (disposed || (runIdFromQuery.value && value.id !== runIdFromQuery.value))
+    return;
+  if (
+    selectedRun.value?.id === value.id &&
+    selectedRun.value.version > value.version
+  )
+    return;
+  selectedRun.value = value;
+  const summary = overview.value?.runs.find((r) => r.id === value.id);
+  if (summary)
+    Object.assign(summary, {
+      session: value.session,
+      takeover: value.takeover,
+      status: value.status,
+      currentNodeId: value.currentNodeId,
+      currentNodeName: value.definition.nodes.find(
+        (n) => n.id === value.currentNodeId,
+      )?.name,
+      updatedAt: value.updatedAt,
+    });
+}
+const focused = ref(false);
+const studio = ref<HTMLElement>();
+async function toggleFocus() {
+  focused.value = !focused.value;
+  await nextTick();
+  if (focused.value) studio.value?.focus({ preventScroll: true });
+  else focusMore();
+}
+watch(activeTab, () => {
+  focused.value = false;
+});
+const moreButton = ref<{ $el: HTMLButtonElement }>();
+function focusMore() {
+  moreButton.value?.$el.focus({ preventScroll: true });
+}
 const templateLibrary = ref<InstanceType<typeof SopTemplateLibrary>>();
 const capabilityCenter = ref<InstanceType<typeof SopCapabilityCenter>>();
 const lifecyclePending = ref(false);
 const configurationDirty = ref(false);
-const activeTab = ref(route.query.run ? "runs" : "configuration");
 const workflowPickerOpen = ref(false);
 const globalBindingsOpen = ref(false);
 const keyword = ref("");
@@ -88,6 +161,42 @@ watch(
   },
   { flush: "sync" },
 );
+const sections = {
+  configuration: "SOP 配置",
+
+  history: "版本历史",
+  feedback: "干预反馈",
+  bindings: "Harness 授权",
+};
+const editing = computed(
+  () =>
+    activeTab.value === "configuration" &&
+    !runIdFromQuery.value &&
+    !!selectedWorkflow.value &&
+    selectedWorkflow.value.id === selectedId.value,
+);
+const workflowLabel = computed(() => {
+  const id = selectedId.value;
+  if (!id) return "选择工作流";
+  if (
+    activeTab.value === "configuration" &&
+    runIdFromQuery.value &&
+    selectedRun.value?.id === runIdFromQuery.value
+  )
+    return selectedRun.value.workflowName || selectedRun.value.definition.name;
+  const detail = selectedWorkflow.value;
+  if (detail?.id === id) {
+    const name =
+      definitionEditor.value?.draftName ??
+      detail.template.draft.name ??
+      detail.name;
+    return name?.trim() || "未命名工作流";
+  }
+  return (
+    overview.value?.workflows.find((item) => item.id === id)?.name?.trim() ||
+    "未命名工作流"
+  );
+});
 const editorBusy = () => definitionEditor.value?.isBusy?.() ?? false;
 async function prepareLifecycle() {
   if (workflowBusy.value || lifecyclePending.value || editorBusy())
@@ -193,14 +302,19 @@ const runIdFromQuery = computed(() => {
   const value = Number(route.query.run);
   return Number.isSafeInteger(value) && value > 0 ? value : null;
 });
-const runs = computed(() =>
+const workflowRuns = computed(() =>
   (overview.value?.runs ?? []).filter(
     (run) =>
-      (!selectedId.value ||
-        (!run.workflowId && selectedId.value.startsWith("legacy-")) ||
-        run.workflowId === selectedId.value) &&
-      (!keyword.value.trim() ||
-        run.title.toLowerCase().includes(keyword.value.trim().toLowerCase())),
+      !selectedId.value ||
+      (!run.workflowId && selectedId.value.startsWith("legacy-")) ||
+      run.workflowId === selectedId.value,
+  ),
+);
+const runs = computed(() =>
+  workflowRuns.value.filter(
+    (run) =>
+      !keyword.value.trim() ||
+      run.title.toLowerCase().includes(keyword.value.trim().toLowerCase()),
   ),
 );
 const currentName = (run: SopRunSummary) => {
@@ -459,7 +573,7 @@ async function loadRun(id: number) {
       (selectedRun.value?.id !== value.id ||
         selectedRun.value.version <= value.version)
     )
-      selectedRun.value = value;
+      acceptRun(value);
     if (
       runIdFromQuery.value === id &&
       value.workflowId &&
@@ -495,7 +609,9 @@ async function refresh() {
   loading.value = false;
 }
 async function openRun(id: number) {
-  activeTab.value = "runs";
+  recordsOpen.value = false;
+  activeTab.value = "configuration";
+  if (runIdFromQuery.value === id) return loadRun(id);
   await router.replace({
     path: "/sop",
     query: { ...route.query, run: String(id) },
@@ -528,9 +644,28 @@ function acceptTemplate(value: SopTemplate) {
   if (overview.value && overview.value.template.version <= value.version)
     overview.value.template = value;
 }
+watch(
+  [runIdFromQuery, activeTab],
+  ([id, tab], _, cleanup) => {
+    if (!id || tab !== "configuration") return;
+    const timer = setInterval(() => {
+      const current = selectedRun.value;
+      if (
+        !document.hidden &&
+        !runLoading.value &&
+        !runError.value &&
+        current?.id === id &&
+        (current.status === "active" || current.status === "paused")
+      )
+        void loadRun(id);
+    }, 15000);
+    cleanup(() => clearInterval(timer));
+  },
+  { immediate: true },
+);
 watch(runIdFromQuery, (id) => {
   if (id) {
-    activeTab.value = "runs";
+    activeTab.value = "configuration";
     void loadRun(id);
   } else {
     clearRunSelection();
@@ -569,34 +704,96 @@ onMounted(async () => {
 <template>
   <div
     class="sop-page sop-studio"
-    :class="{ 'is-configuring': activeTab === 'configuration' }"
+    aria-label="SOP 工作流"
+    ref="studio"
+    tabindex="-1"
+    @keydown.esc.self="focused && toggleFocus()"
+    :class="{
+      'is-configuring': activeTab === 'configuration',
+      'is-focused': focused,
+    }"
   >
+    <el-drawer
+      v-model="recordsOpen"
+      title="运行记录"
+      append-to-body
+      size="min(380px, 100vw)"
+      class="sop-record-drawer"
+      destroy-on-close
+    >
+      <div v-if="recordsError" class="sop-error" role="alert">
+        {{ recordsError }}<el-button @click="showRecords">重试</el-button>
+      </div>
+      <p class="sop-muted">
+        {{ workflowLabel }} · {{ workflowRuns.length }} 次运行
+      </p>
+      <el-skeleton v-if="recordsLoading" :rows="4" animated />
+      <aside v-else class="sop-panel sop-runs" aria-label="运行记录列表">
+        <div class="sop-runs-search">
+          <el-input
+            v-model="keyword"
+            aria-label="搜索运行"
+            placeholder="搜索运行名称"
+            clearable
+          />
+        </div>
+        <ol v-if="runs.length">
+          <li v-for="run in runs" :key="run.id">
+            <button
+              class="sop-run-button"
+              :class="{ selected: runIdFromQuery === run.id }"
+              :aria-current="runIdFromQuery === run.id ? 'true' : undefined"
+              @click="openRun(run.id)"
+            >
+              <strong>#{{ run.id }} · {{ run.title }}</strong
+              ><span
+                >{{ run.workflowName }} · {{ runStatusLabels[run.status] }} ·
+                SOP v{{ run.sopVersion }}</span
+              ><small>{{ currentName(run) }}</small
+              ><small v-if="run.session"
+                >{{ run.session.label }} · 最近活跃
+                {{ formatSopDate(run.session.lastActiveAt) }}</small
+              >
+              <small v-else>{{ formatSopDate(run.updatedAt) }}</small>
+              <el-tag v-if="run.takeover" type="warning" size="small"
+                >{{ run.takeover.label }} 申请接管</el-tag
+              >
+            </button>
+            <RouterLink
+              v-if="run.requirement"
+              class="sop-run-requirement"
+              :to="`/requirements/${run.requirement.id}`"
+            >
+              {{ run.requirement.requirementNo }} ·
+              {{ run.requirement.name }}
+            </RouterLink>
+          </li>
+        </ol>
+        <el-empty
+          v-else
+          :description="keyword.trim() ? '没有匹配的运行' : '尚无运行记录'"
+          :image-size="64"
+        />
+      </aside>
+      <p v-if="!workflowRuns.length && !recordsLoading" class="sop-muted">
+        发布后，在已授权的 Harness 中启动工作流。运行记录会显示在这里。
+      </p>
+    </el-drawer>
     <header class="sop-studio-heading">
       <div class="sop-studio-identity">
         <span class="sop-studio-mark" aria-hidden="true">
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.7"
-          >
-            <rect x="3" y="3" width="6" height="6" rx="1.5" />
-            <rect x="15" y="15" width="6" height="6" rx="1.5" />
-            <path d="M6 9v6a3 3 0 0 0 3 3h6M9 6h6a3 3 0 0 1 3 3v6" />
-          </svg>
+          <WorkflowIcon />
         </span>
-        <h1>SOP 工作流</h1>
-        <span class="sop-studio-divider" aria-hidden="true"></span>
         <button
           class="sop-workflow-picker"
           aria-label="工作流管理"
           :aria-expanded="workflowPickerOpen"
           aria-controls="sop-workflow-picker-panel"
-          :title="selectedWorkflow?.name || '选择工作流'"
+          :title="workflowLabel"
           :disabled="!overview"
           @click="workflowPickerOpen = true"
         >
-          <span>{{ selectedWorkflow?.name || "选择工作流" }}</span>
+          <span>{{ workflowLabel }}</span>
           <svg
             viewBox="0 0 16 16"
             fill="none"
@@ -607,82 +804,203 @@ onMounted(async () => {
             <path d="m4 6 4 4 4-4" />
           </svg>
         </button>
+        <el-button
+          v-if="!runIdFromQuery"
+          class="sop-create-flow"
+          text
+          :icon="FolderAdd"
+          aria-label="新建空白工作流"
+          title="新建空白工作流"
+          :disabled="
+            !overview || workflowBusy || lifecyclePending || editorBusy()
+          "
+          @click="createWorkflow"
+        />
+        <span
+          v-if="editing"
+          class="sop-editor-save-state"
+          :class="{ dirty: configurationDirty }"
+          aria-live="polite"
+        >
+          {{ configurationDirty ? "有未保存修改" : "配置已保存"
+          }}{{ definitionEditor?.restored ? " · 已恢复本机草稿" : "" }}
+        </span>
+        <span v-if="editing && selectedWorkflow" class="sop-version-meta">
+          <span>草稿 v{{ selectedWorkflow.template.version }}</span>
+          <span v-if="selectedWorkflow.template.published"
+            >已发布 v{{ selectedWorkflow.template.published.version }}</span
+          >
+        </span>
+        <span v-else-if="selectedWorkflow" class="sop-current-section">{{
+          activeTab === "configuration" && runIdFromQuery
+            ? "运行 #" +
+              runIdFromQuery +
+              (selectedRun?.id === runIdFromQuery
+                ? " · v" + selectedRun.sopVersion
+                : "")
+            : sections[activeTab as keyof typeof sections]
+        }}</span>
       </div>
       <div class="sop-studio-heading-actions">
-        <el-button
-          :disabled="!overview || workflowBusy"
-          @click="createWorkflow"
-        >
-          <svg
-            class="sop-studio-button-icon"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            aria-hidden="true"
+        <template v-if="editing">
+          <el-dropdown
+            split-button
+            trigger="click"
+            :disabled="editorBusy()"
+            @click="definitionEditor?.addNode()"
+            class="sop-add-split"
+            :button-props="{ 'aria-label': '添加节点', title: '添加节点' }"
           >
-            <path d="M8 3v10M3 8h10" />
-          </svg>
-          新建空白工作流
-        </el-button>
+            <el-icon><Plus /></el-icon
+            ><span class="sop-action-label">添加节点</span>
+            <template #dropdown
+              ><el-dropdown-menu>
+                <el-dropdown-item @click="definitionEditor?.addNode()"
+                  >新建空白节点</el-dropdown-item
+                >
+                <el-dropdown-item @click="templateLibrary?.openLibrary('node')"
+                  >从节点模板插入</el-dropdown-item
+                >
+              </el-dropdown-menu></template
+            ></el-dropdown
+          >
+          <el-button-group class="sop-save-group">
+            <el-button
+              aria-label="保存草稿"
+              title="保存草稿"
+              :icon="DocumentChecked"
+              :disabled="!configurationDirty || editorBusy()"
+              :loading="definitionEditor?.busy"
+              @click="definitionEditor?.save()"
+              ><span class="sop-action-label">保存</span></el-button
+            >
+            <el-dropdown
+              trigger="click"
+              placement="bottom-end"
+              :disabled="editorBusy()"
+            >
+              <el-button
+                class="sop-save-options"
+                :icon="ArrowDown"
+                aria-label="更多保存选项"
+                title="更多保存选项"
+                :disabled="editorBusy()"
+              />
+              <template #dropdown
+                ><el-dropdown-menu>
+                  <el-dropdown-item
+                    @click="definitionEditor?.requestSnapshot('workflow')"
+                    >保存为工作流模板</el-dropdown-item
+                  >
+                </el-dropdown-menu></template
+              >
+            </el-dropdown>
+          </el-button-group>
+          <el-button
+            type="primary"
+            :icon="Promotion"
+            aria-label="发布版本"
+            :disabled="configurationDirty || editorBusy()"
+            :title="configurationDirty ? '保存草稿后可发布' : '发布版本'"
+            @click="definitionEditor?.publish()"
+            ><span class="sop-action-label">发布</span></el-button
+          >
+        </template>
+        <el-button v-else-if="selectedWorkflow" @click="returnToEditor">{{
+          runIdFromQuery ? "返回编辑" : "返回画布"
+        }}</el-button>
+
         <el-dropdown
           trigger="click"
-          :disabled="!overview || workflowBusy || lifecyclePending"
+          :max-height="420"
+          placement="bottom-end"
+          popper-class="sop-more-menu"
         >
           <el-button
-            class="sop-studio-new-options"
-            aria-label="更多新建选项"
-            :disabled="!overview || workflowBusy || lifecyclePending"
-            >⌄</el-button
-          >
+            ref="moreButton"
+            text
+            aria-label="更多操作"
+            title="更多操作"
+            ><svg
+              width="20"
+              height="20"
+              viewBox="0 0 20 20"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <circle
+                v-for="x in [4, 10, 16]"
+                :key="x"
+                :cx="x"
+                cy="10"
+                r="1.6"
+              /></svg
+          ></el-button>
           <template #dropdown
             ><el-dropdown-menu>
+              <template v-if="selectedWorkflow">
+                <el-dropdown-item
+                  v-for="(label, key) in sections"
+                  :key="key"
+                  :disabled="
+                    activeTab === key &&
+                    !(key === 'configuration' && runIdFromQuery)
+                  "
+                  @click="changeSection(key)"
+                  >{{ label }}</el-dropdown-item
+                >
+              </template>
+              <template v-if="editing">
+                <el-dropdown-item
+                  divided
+                  @click="definitionEditor?.showInspector('workflow')"
+                  >工作流设置</el-dropdown-item
+                >
+
+                <el-dropdown-item
+                  :disabled="editorBusy()"
+                  @click="
+                    definitionEditor?.requestSnapshot(
+                      'workflow',
+                      'export-config',
+                    )
+                  "
+                  >导出当前配置</el-dropdown-item
+                >
+              </template>
+
               <el-dropdown-item
+                :disabled="!overview || workflowBusy || lifecyclePending"
                 @click="templateLibrary?.openLibrary('workflow')"
-                >从模板新建</el-dropdown-item
+                >模板库</el-dropdown-item
               >
-              <el-dropdown-item @click="templateLibrary?.openImport()"
+              <el-dropdown-item
+                :disabled="!overview || workflowBusy || lifecyclePending"
+                @click="templateLibrary?.openImport()"
                 >导入配置</el-dropdown-item
               >
+              <el-dropdown-item
+                :disabled="!overview"
+                @click="capabilityCenter?.openCenter()"
+                >能力中心</el-dropdown-item
+              >
+              <el-dropdown-item divided :disabled="loading" @click="refresh"
+                >刷新</el-dropdown-item
+              >
             </el-dropdown-menu></template
-          >
-        </el-dropdown>
-        <el-button
-          :disabled="!overview || workflowBusy || lifecyclePending"
-          @click="templateLibrary?.openLibrary('workflow')"
-          >模板库</el-button
+          ></el-dropdown
         >
-        <el-button :disabled="!overview" @click="capabilityCenter?.openCenter()"
-          >能力中心</el-button
-        >
-        <el-button
-          class="sop-studio-refresh"
-          :loading="loading"
-          :disabled="loading"
-          aria-label="刷新"
-          title="刷新"
-          @click="refresh"
-        >
-          <svg
-            v-if="!loading"
-            viewBox="0 0 18 18"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            aria-hidden="true"
-          >
-            <path d="M14.7 6a6 6 0 1 0 .3 5M14.7 2.7V6h-3.3" />
-          </svg>
-        </el-button>
       </div>
     </header>
     <SopCapabilityCenter
       ref="capabilityCenter"
+      @closed="focusMore"
       @changed="refreshCapabilities"
     />
     <SopTemplateLibrary
       v-if="overview"
       ref="templateLibrary"
+      @closed="focusMore"
       :skills="overview.skills"
       :mcps="overview.mcps"
       :busy="workflowBusy || lifecyclePending"
@@ -756,30 +1074,59 @@ onMounted(async () => {
       animated
       class="sop-panel sop-loading"
     />
-    <el-tabs
+    <div
       v-if="overview && selectedWorkflow && selectedWorkflow.id === selectedId"
-      v-model="activeTab"
-      class="sop-tabs sop-studio-tabs"
+      class="sop-studio-tabs"
     >
-      <el-tab-pane
-        name="configuration"
-        :label="configurationDirty ? 'SOP 配置 · 未保存' : 'SOP 配置'"
-        ><SopDefinitionEditor
-          ref="definitionEditor"
-          :key="selectedWorkflow.id"
-          :workflow-id="selectedWorkflow.id"
-          :template="selectedWorkflow.template"
-          :skills="overview.skills"
-          :mcps="overview.mcps"
-          :lifecycle-busy="workflowBusy"
-          @saved="acceptTemplate"
-          @dirty="configurationDirty = $event"
-          @save-template="templateLibrary?.openSnapshot($event)"
-          @export-config="templateLibrary?.exportCurrent($event)"
-          @open-node-library="templateLibrary?.openLibrary('node')"
-        />
-      </el-tab-pane>
-      <el-tab-pane name="history" label="版本历史">
+      <section
+        id="pane-configuration"
+        v-show="activeTab === 'configuration'"
+        class="sop-studio-pane"
+      >
+        <div v-show="!runIdFromQuery" class="sop-draft-layer">
+          <SopDefinitionEditor
+            @records="showRecords"
+            ref="definitionEditor"
+            :key="selectedWorkflow.id"
+            :workflow-id="selectedWorkflow.id"
+            :template="selectedWorkflow.template"
+            :skills="overview.skills"
+            :mcps="overview.mcps"
+            :lifecycle-busy="workflowBusy"
+            @saved="acceptTemplate"
+            @dirty="configurationDirty = $event"
+            :focused="focused"
+            @toggle-focus="toggleFocus"
+            @exit-focus="focused && toggleFocus()"
+            @save-template="templateLibrary?.openSnapshot($event)"
+            @export-config="templateLibrary?.exportCurrent($event)"
+            @open-node-library="templateLibrary?.openLibrary('node')"
+          />
+        </div>
+        <template v-if="runIdFromQuery">
+          <SopRunDetail
+            v-if="selectedRun?.id === runIdFromQuery"
+            :key="selectedRun.id"
+            :run="selectedRun"
+            :focused="focused"
+            @records="showRecords"
+            @toggle-focus="toggleFocus"
+            @exit-focus="focused && toggleFocus()"
+            @updated="acceptRun"
+            @refresh="loadRun(runIdFromQuery)"
+          />
+          <el-skeleton v-else-if="runLoading" :rows="5" animated />
+          <div v-if="runError" class="sop-error sop-run-error" role="alert">
+            {{ runError }}
+            <el-button @click="loadRun(runIdFromQuery)">重试加载</el-button>
+          </div>
+        </template>
+      </section>
+      <section
+        id="pane-history"
+        v-show="activeTab === 'history'"
+        class="sop-studio-pane"
+      >
         <SopVersionHistory
           :key="selectedWorkflow.id"
           :workflow-id="selectedWorkflow.id"
@@ -787,107 +1134,27 @@ onMounted(async () => {
           :configuration-dirty="configurationDirty"
           @restored="acceptTemplate"
         />
-      </el-tab-pane>
-      <el-tab-pane name="bindings" label="Harness 授权">
+      </section>
+      <section
+        id="pane-bindings"
+        v-show="activeTab === 'bindings'"
+        class="sop-studio-pane"
+      >
         <SopHarnessBindings />
-      </el-tab-pane>
-      <el-tab-pane name="feedback" label="干预反馈">
+      </section>
+      <section
+        id="pane-feedback"
+        v-show="activeTab === 'feedback'"
+        class="sop-studio-pane"
+      >
         <SopFeedbackPanel
           :key="selectedWorkflow.id"
           :workflow-id="selectedWorkflow.id"
-          :runs="runs"
+          :runs="workflowRuns"
           @open-run="openRun"
         />
-      </el-tab-pane>
-      <el-tab-pane name="runs" label="试跑工作区">
-        <div class="sop-toolbar sop-trial-toolbar">
-          <div>
-            <strong>试跑记录</strong>
-            <p class="sop-muted">
-              Harness 创建并执行试跑；这里查看固定版本、产物和操作记录。
-            </p>
-          </div>
-        </div>
-        <el-alert
-          v-if="!selectedWorkflow.template.published"
-          title="还没有已发布版本，请先在“SOP 配置”中保存并发布。"
-          type="info"
-          :closable="false"
-          show-icon
-        />
-        <div class="sop-trial-grid">
-          <aside class="sop-panel sop-runs" aria-label="试跑记录列表">
-            <div class="sop-runs-search">
-              <el-input
-                v-model="keyword"
-                aria-label="搜索试跑"
-                placeholder="搜索试跑名称"
-                clearable
-              />
-            </div>
-            <ol v-if="runs.length">
-              <li v-for="run in runs" :key="run.id">
-                <button
-                  class="sop-run-button"
-                  :class="{ selected: runIdFromQuery === run.id }"
-                  :aria-current="runIdFromQuery === run.id ? 'true' : undefined"
-                  @click="openRun(run.id)"
-                >
-                  <strong>{{ run.title }}</strong
-                  ><span
-                    >{{ run.workflowName }} ·
-                    {{ runStatusLabels[run.status] }} · SOP v{{
-                      run.sopVersion
-                    }}</span
-                  ><small>{{ currentName(run) }}</small
-                  ><small>{{ formatSopDate(run.updatedAt) }}</small>
-                </button>
-              </li>
-            </ol>
-            <el-empty
-              v-else
-              :description="keyword.trim() ? '没有匹配的试跑' : '尚无试跑记录'"
-              :image-size="64"
-            />
-          </aside>
-          <div class="sop-trial-content" :aria-busy="runLoading">
-            <div v-if="runError" class="sop-error" role="alert">
-              <p>{{ runError }}</p>
-              <el-button @click="runIdFromQuery && loadRun(runIdFromQuery)"
-                >重试加载</el-button
-              >
-            </div>
-            <el-skeleton
-              v-if="
-                runLoading &&
-                (!selectedRun || selectedRun.id !== runIdFromQuery)
-              "
-              :rows="8"
-              animated
-              class="sop-panel sop-loading"
-            /><SopRunDetail
-              v-if="selectedRun && selectedRun.id === runIdFromQuery"
-              :key="selectedRun.id"
-              :run="selectedRun"
-              @refresh="runIdFromQuery && loadRun(runIdFromQuery)"
-            />
-            <section
-              v-else-if="!runLoading && !runError"
-              class="sop-panel sop-trial-empty"
-            >
-              <el-empty
-                description="选择一条记录；新试跑请在 Agent Harness 中启动"
-                :image-size="88"
-              />
-              <p class="sop-muted">
-                superPM 管理 SOP 编辑、发布版本、Harness 授权和运行记录；Harness
-                负责完整执行流程。
-              </p>
-            </section>
-          </div>
-        </div>
-      </el-tab-pane>
-    </el-tabs>
+      </section>
+    </div>
     <section
       v-else-if="overview && runIdFromQuery"
       class="sop-panel sop-loading"
@@ -897,6 +1164,8 @@ onMounted(async () => {
         v-if="selectedRun && selectedRun.id === runIdFromQuery"
         :key="selectedRun.id"
         :run="selectedRun"
+        @updated="acceptRun"
+        @records="showRecords"
         @refresh="loadRun(runIdFromQuery)"
       />
       <el-skeleton v-else-if="runLoading" :rows="6" animated />

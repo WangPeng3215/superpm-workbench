@@ -71,6 +71,26 @@ describe("用户数据隔离", () => {
     }
   });
 
+  it("isolates meeting images and assigns admin uploads to the meeting owner", async () => {
+    const url = "/api/meetings/images";
+    const data = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+    const draft = await as(alice, "POST", url, { data });
+    expect(draft.statusCode).toBe(201);
+    expect((await as(bob, "GET", draft.json().src)).statusCode).toBe(404);
+    const meeting = await as(alice, "POST", "/api/meetings", {
+      title: "Weekly",
+      type: "weekly",
+      meetingTime: "2026-12-20T01:00:00Z",
+    });
+    expect(meeting.statusCode).toBe(201);
+    const payload = { data, meetingId: meeting.json().id };
+    expect((await as(bob, "POST", url, payload)).statusCode).toBe(404);
+    const image = await as(adminCookie, "POST", url, payload);
+    expect(image.statusCode).toBe(201);
+    expect((await as(alice, "GET", image.json().src)).statusCode).toBe(200);
+    expect((await as(bob, "GET", image.json().src)).statusCode).toBe(404);
+  });
+
   it("注册后账号互相独立，admin 仍可用默认口令登录", async () => {
     const me = await as(alice, "GET", "/api/auth/me");
     expect(me.statusCode).toBe(200);

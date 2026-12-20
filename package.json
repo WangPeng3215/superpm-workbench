@@ -1,6 +1,6 @@
 {
   "name": "superpm-workbench",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -18,7 +18,7 @@
     "test": "vitest run",
     "db:migrate": "npm run db:migrate -w @superpm/server",
     "backup": "npm run backup -w @superpm/server --",
-    "test:e2e": "npm run build -w @superpm/web && playwright test",
+    "test:e2e": "npm run build && playwright test",
     "format": "prettier --write apps packages tests scripts *.ts *.json",
     "format:check": "prettier --check apps packages tests scripts *.ts *.json"
   },
