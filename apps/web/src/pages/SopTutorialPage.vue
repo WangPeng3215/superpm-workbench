@@ -234,6 +234,23 @@ async function copy(text: string) {
         <section id="part-3">
           <h2>04　发布与运行</h2>
           <details>
+            <summary>怎样让 Codex 修改现有 SOP？</summary>
+            <p>
+              先保存画布上的改动。在「更多操作 → Harness 授权」单独打开「SOP
+              修改」。此开关允许查看和编辑当前账号全部工作流草稿。执行端需要开启
+              MCP 写入。
+            </p>
+            <p>
+              例如「找到需求评审
+              SOP，把初审改成人工执行，其他节点和连线保持原样。保存草稿后给我编辑链接。」如果同名，请指定工作流
+              ID。
+            </p>
+            <p>
+              Codex 先查找工作流并读取最新草稿，再按节点 ID
+              保存修改。版本冲突时需要重新核对改动。刷新画布查看结果，确认后再发布。已有运行继续使用启动时的版本。
+            </p>
+          </details>
+          <details>
             <summary>怎样让 Codex 通过 MCP 创建 SOP？</summary>
             <p>
               在「更多操作 → Harness 授权」为对应授权打开「SOP

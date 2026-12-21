@@ -8,6 +8,7 @@ import {
   sopDefinitionUpdateSchema,
   sopDefinitionInputSchema,
   sopDefinitionDraftSchema,
+  sopDefinitionDraftSchemaForSkills,
   sopDefinitionPublishSchemaForSkills,
   sopWorkflowCreateSchema,
   sopWorkflowSaveSchema,
@@ -31,6 +32,9 @@ import {
   sopHarnessSkipSchema,
   sopHarnessStartSchema,
   sopHarnessWorkflowCreateSchema,
+  sopHarnessWorkflowGetSchema,
+  sopHarnessWorkflowListSchema,
+  sopHarnessWorkflowUpdateSchema,
   sopSessionDecisionSchema,
   sopHarnessSubmitSchema,
   sopCapabilityReportSchema,
@@ -119,6 +123,7 @@ interface HarnessBindingRow {
   can_read_requirements: number;
   can_sync_memory: number;
   can_create_workflow: number;
+  can_edit_workflow: number;
 }
 interface HarnessStartRow {
   request_hash: string;
@@ -344,6 +349,149 @@ export class SopService {
     return this.insertWorkflow(userId, { ...parsed, nodes: [] });
   }
 
+  private validateHarnessDraft(
+    userId: number,
+    draft: SopDefinitionInput,
+    partial = false,
+  ) {
+    if (draft.nodes.length) {
+      const validate = partial
+        ? sopDefinitionDraftSchemaForSkills
+        : sopDefinitionPublishSchemaForSkills;
+      const checked = validate(
+        this.capabilities.skillsForOwner(userId).map((item) => item.id),
+        this.capabilities.mcpsForOwner(userId).map((item) => item.id),
+      ).safeParse(draft);
+      if (!checked.success) {
+        const issue = checked.error.issues[0]!;
+        throw new DomainError(
+          "INVALID_WORKFLOW",
+          issue.path.join(".") + " " + issue.message,
+          400,
+        );
+      }
+    }
+  }
+  listWorkflowsForHarness(token: string, input: unknown) {
+    const { keyword, page, pageSize } =
+      sopHarnessWorkflowListSchema.parse(input);
+    return this.db
+      .transaction(() => {
+        const { user_id: userId } = this.harnessBinding(
+          token,
+          "can_edit_workflow",
+        );
+        const filter =
+          "FROM sop_workflows WHERE user_id=? AND (instr(lower(json_extract(draft_json,'$.name')),lower(?))>0 OR id=?)";
+        const args = [userId, keyword, keyword];
+        const { total } = this.db
+          .prepare("SELECT COUNT(*) AS total " + filter)
+          .get(...args) as { total: number };
+        const workflows = this.db
+          .prepare(
+            `SELECT id AS workflowId,status,version AS draftVersion,json_extract(draft_json,'$.name') AS name,json_array_length(draft_json,'$.nodes') AS nodeCount,json_extract(published_json,'$.version') AS publishedVersion,updated_at AS updatedAt ${filter} ORDER BY updated_at DESC,id LIMIT ? OFFSET ?`,
+          )
+          .all(...args, pageSize, (page - 1) * pageSize);
+        return { workflows, total, page, pageSize };
+      })
+      .immediate();
+  }
+  getWorkflowForHarness(token: string, input: unknown) {
+    const { workflowId } = sopHarnessWorkflowGetSchema.parse(input);
+    return this.db
+      .transaction(() => {
+        const { user_id: userId } = this.harnessBinding(
+          token,
+          "can_edit_workflow",
+        );
+        const { template, draftVersion, publishedVersion, status } =
+          this.workflowForOwner(userId, workflowId);
+        return {
+          workflowId,
+          draftVersion,
+          publishedVersion,
+          status,
+          draft: template.draft,
+          editPath: "/sop?workflowId=" + workflowId,
+        };
+      })
+      .immediate();
+  }
+  updateWorkflowForHarness(token: string, input: unknown) {
+    const {
+      workflowId,
+      expectedVersion,
+      nodeChanges,
+      nodes,
+      name,
+      description,
+    } = sopHarnessWorkflowUpdateSchema.parse(input);
+    this.assertNoCredentialDisclosure(token, input);
+    return this.db
+      .transaction(() => {
+        const { user_id: userId } = this.harnessBinding(
+          token,
+          "can_edit_workflow",
+        );
+        const current = this.workflowForOwner(userId, workflowId);
+        this.version(current.draftVersion, expectedVersion);
+        if (nodes && nodeChanges)
+          throw new DomainError(
+            "INVALID_WORKFLOW",
+            "局部修改和整体替换不能同时提交。",
+          );
+        const draft = current.template.draft;
+        const before = JSON.stringify(draft);
+        if (name !== undefined) draft.name = name;
+        if (description !== undefined) draft.description = description;
+        if (nodes) draft.nodes = nodes;
+        if (nodeChanges) {
+          const byId = new Map(draft.nodes.map((n) => [n.id, n]));
+          for (const { id, branch, ...fields } of nodeChanges) {
+            const node = byId.get(id);
+            if (!node)
+              throw new DomainError(
+                "INVALID_WORKFLOW",
+                "节点不存在或重复修改，请重新读取草稿。",
+              );
+            byId.delete(id);
+            Object.assign(node, fields);
+            if (branch === null) delete node.branch;
+            else if (branch) node.branch = branch;
+          }
+        }
+        if (
+          name === undefined &&
+          description === undefined &&
+          !nodes &&
+          !nodeChanges
+        )
+          throw new DomainError("INVALID_WORKFLOW", "请指定要修改的内容。");
+        const changed = before !== JSON.stringify(draft);
+        if (changed) {
+          if (nodes || nodeChanges)
+            this.validateHarnessDraft(
+              userId,
+              draft,
+              !!nodeChanges &&
+                !nodeChanges.some(
+                  (n) => n.nextIds !== undefined || n.branch !== undefined,
+                ),
+            );
+          this.updateWorkflow(userId, workflowId, expectedVersion, { draft });
+        }
+        return {
+          workflowId,
+          changed,
+          name: draft.name,
+          nodeCount: draft.nodes.length,
+          draftVersion: expectedVersion + Number(changed),
+          publishedVersion: current.publishedVersion,
+          editPath: "/sop?workflowId=" + workflowId,
+        };
+      })
+      .immediate();
+  }
   createWorkflowForHarness(token: string, input: unknown) {
     const { idempotencyKey, ...draft } =
       sopHarnessWorkflowCreateSchema.parse(input);
@@ -367,20 +515,7 @@ export class SopService {
           );
         let workflowId = previous?.workflow_id;
         if (!workflowId) {
-          if (draft.nodes.length) {
-            const checked = sopDefinitionPublishSchemaForSkills(
-              this.capabilities.skillsForOwner(userId).map((item) => item.id),
-              this.capabilities.mcpsForOwner(userId).map((item) => item.id),
-            ).safeParse(draft);
-            if (!checked.success) {
-              const issue = checked.error.issues[0]!;
-              throw new DomainError(
-                "INVALID_WORKFLOW",
-                issue.path.join(".") + " " + issue.message,
-                400,
-              );
-            }
-          }
+          this.validateHarnessDraft(userId, draft);
           workflowId = this.insertWorkflow(userId, draft).id;
           this.db
             .prepare(
@@ -569,7 +704,7 @@ export class SopService {
     const harnessToken = "sop_harness_" + randomBytes(32).toString("base64url");
     const result = this.db
       .prepare(
-        "INSERT INTO sop_harness_bindings(user_id,name,scope,token_hash,created_at,expires_at,can_execute,can_read_requirements,can_sync_memory,can_create_workflow) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO sop_harness_bindings(user_id,name,scope,token_hash,created_at,expires_at,can_execute,can_read_requirements,can_sync_memory,can_create_workflow,can_edit_workflow) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
       )
       .run(
         userId,
@@ -582,6 +717,7 @@ export class SopService {
         Number(permissions.requirementRead),
         Number(permissions.memorySync),
         Number(permissions.workflowCreate ?? false),
+        Number(permissions.workflowEdit ?? false),
       );
     return {
       id: Number(result.lastInsertRowid),
@@ -600,7 +736,7 @@ export class SopService {
     const userId = this.owner();
     const rows = this.db
       .prepare(
-        "SELECT id,name,scope,can_execute,can_read_requirements,can_sync_memory,can_create_workflow,created_at,expires_at,revoked_at,last_used_at FROM sop_harness_bindings WHERE user_id=? ORDER BY created_at DESC,id DESC",
+        "SELECT id,name,scope,can_execute,can_read_requirements,can_sync_memory,can_create_workflow,can_edit_workflow,created_at,expires_at,revoked_at,last_used_at FROM sop_harness_bindings WHERE user_id=? ORDER BY created_at DESC,id DESC",
       )
       .all(userId) as {
       id: number;
@@ -610,6 +746,7 @@ export class SopService {
       can_read_requirements: number;
       can_sync_memory: number;
       can_create_workflow: number;
+      can_edit_workflow: number;
       created_at: string;
       expires_at: string;
       revoked_at: string | null;
@@ -625,6 +762,7 @@ export class SopService {
           requirementRead: Boolean(row.can_read_requirements),
           memorySync: Boolean(row.can_sync_memory),
           ...(row.can_create_workflow && { workflowCreate: true }),
+          ...(row.can_edit_workflow && { workflowEdit: true }),
         },
         createdAt: row.created_at,
         expiresAt: row.expires_at,
@@ -644,7 +782,7 @@ export class SopService {
       throw new DomainError("VALIDATION_ERROR", "Harness 授权 ID 无效");
     const changed = this.db
       .prepare(
-        `UPDATE sop_harness_bindings SET can_execute=?,can_read_requirements=?,can_sync_memory=?,can_create_workflow=?
+        `UPDATE sop_harness_bindings SET can_execute=?,can_read_requirements=?,can_sync_memory=?,can_create_workflow=?,can_edit_workflow=?
         WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>? AND EXISTS(SELECT 1 FROM users WHERE id=? AND status='active')`,
       )
       .run(
@@ -652,6 +790,7 @@ export class SopService {
         Number(permissions.requirementRead),
         Number(permissions.memorySync),
         Number(permissions.workflowCreate ?? false),
+        Number(permissions.workflowEdit ?? false),
         id,
         userId,
         new Date().toISOString(),
@@ -2170,6 +2309,7 @@ export class SopService {
   private harnessBinding(
     token: string,
     capability:
+      | "can_edit_workflow"
       | "can_create_workflow"
       | "can_execute"
       | "can_read_requirements" = "can_execute",
@@ -2182,7 +2322,7 @@ export class SopService {
     const now = new Date().toISOString();
     const binding = this.db
       .prepare(
-        "SELECT b.id,b.user_id,u.is_admin,b.expires_at,b.can_execute,b.can_read_requirements,b.can_sync_memory,b.can_create_workflow FROM sop_harness_bindings b JOIN users u ON u.id=b.user_id WHERE b.token_hash=? AND b.scope='sop:execute' AND b.revoked_at IS NULL AND b.expires_at>? AND u.status='active'",
+        "SELECT b.id,b.user_id,u.is_admin,b.expires_at,b.can_execute,b.can_read_requirements,b.can_sync_memory,b.can_create_workflow,b.can_edit_workflow FROM sop_harness_bindings b JOIN users u ON u.id=b.user_id WHERE b.token_hash=? AND b.scope='sop:execute' AND b.revoked_at IS NULL AND b.expires_at>? AND u.status='active'",
       )
       .get(hash(token), now) as HarnessBindingRow | undefined;
     if (
@@ -2193,6 +2333,16 @@ export class SopService {
       throw new DomainError(
         "WORKFLOW_CREATE_FORBIDDEN",
         "请在 SOP 实验室的「更多操作 → Harness 授权」中开启「SOP 创建」。",
+        403,
+      );
+    if (
+      binding &&
+      capability === "can_edit_workflow" &&
+      !binding.can_edit_workflow
+    )
+      throw new DomainError(
+        "WORKFLOW_EDIT_FORBIDDEN",
+        "请在 SOP 实验室的「更多操作 → Harness 授权」中开启「SOP 修改」。",
         403,
       );
     if (!binding?.[capability]) this.unauthorized();

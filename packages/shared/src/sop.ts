@@ -511,6 +511,7 @@ export const sopHarnessBindingPermissionsSchema = z
     requirementRead: z.boolean(),
     memorySync: z.boolean(),
     workflowCreate: z.boolean().optional(),
+    workflowEdit: z.boolean().optional(),
   })
   .strict();
 export type SopHarnessBindingPermissions = z.infer<
@@ -807,6 +808,38 @@ export const sopHarnessWorkflowCreateSchema = sopWorkflowCreateSchema
       )
       .max(200)
       .default([]),
+  })
+  .strict();
+export const sopHarnessWorkflowListSchema = z
+  .object({
+    keyword: z.string().trim().max(100).default(""),
+    page: z.number().int().min(1).max(1000000).default(1),
+    pageSize: z.number().int().min(1).max(100).default(20),
+  })
+  .strict();
+export const sopHarnessWorkflowGetSchema = z
+  .object({ workflowId: sopWorkflowIdSchema })
+  .strict();
+export const sopHarnessWorkflowUpdateSchema = sopHarnessWorkflowGetSchema
+  .extend({
+    expectedVersion: sopHarnessId,
+    name: sopHarnessWorkflowCreateSchema.shape.name.optional(),
+    description: z.string().max(5000).optional(),
+    nodeChanges: z
+      .array(
+        sopNodeSchema.partial().extend({
+          id: sopNodeIdSchema,
+          branch: sopBranchSchema.nullable().optional(),
+          name: shortText.optional(),
+        }),
+      )
+      .min(1)
+      .max(200)
+      .optional(),
+    nodes: sopHarnessWorkflowCreateSchema.shape.nodes
+      .removeDefault()
+      .min(1)
+      .optional(),
   })
   .strict();
 export const sopWorkflowSaveSchema = z

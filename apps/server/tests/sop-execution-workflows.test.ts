@@ -251,6 +251,106 @@ describe("workflow-bound SOP execution", () => {
     );
     expect(() => create(request)).toThrow(/SOP 创建/);
   });
+  it("edits only the selected owner's draft and rejects stale writes, invalid graphs and cross-account access", () => {
+    const published = workflow();
+    const workflowId = published.id;
+    const frozen = start(workflowId);
+    const permissions = {
+      workflowEdit: true,
+      execute: false,
+      requirementRead: false,
+      memorySync: false,
+    };
+    const grant = own(() =>
+      service.createHarnessBinding({ name: "仅修改", permissions }),
+    );
+    const key = grant.harnessToken;
+    const get = () => service.getWorkflowForHarness(key, { workflowId });
+    expect(() => service.getWorkflowForHarness(token, { workflowId })).toThrow(
+      /SOP 修改/,
+    );
+    expect(() => service.listWorkflowsForHarness(token, {})).toThrow(
+      /SOP 修改/,
+    );
+    expect(() =>
+      service.createWorkflowForHarness(key, {
+        name: "新增",
+        idempotencyKey: "edit-cannot-create",
+      }),
+    ).toThrow(/SOP 创建/);
+    const stranger = other(() =>
+      service.createHarnessBinding({ name: "其他人", permissions }),
+    );
+    expect(() =>
+      service.getWorkflowForHarness(stranger.harnessToken, { workflowId }),
+    ).toThrow(/不存在/);
+    expect(
+      service.listWorkflowsForHarness(stranger.harnessToken, {
+        keyword: workflowId,
+      }).total,
+    ).toBe(0);
+    expect(
+      service.listWorkflowsForHarness(key, { keyword: "自定义" }).workflows,
+    ).toContainEqual(expect.objectContaining({ workflowId }));
+    const { draftVersion, draft } = get();
+    const patch = {
+      workflowId,
+      expectedVersion: draftVersion,
+      nodeChanges: [{ id: draft.nodes[0]!.id, prompt: "明确目标" }],
+    };
+    expect(() =>
+      service.updateWorkflowForHarness(stranger.harnessToken, patch),
+    ).toThrow(/不存在/);
+    expect(() =>
+      service.updateWorkflowForHarness(key, { ...patch, name: key }),
+    ).toThrow(/凭据/);
+    expect(() =>
+      service.updateWorkflowForHarness(key, {
+        ...patch,
+        nodeChanges: [{ id: "absent", name: "错" }],
+      }),
+    ).toThrow(/不存在/);
+    expect(() =>
+      service.updateWorkflowForHarness(key, { ...patch, nodes: draft.nodes }),
+    ).toThrow(/同时/);
+    expect(() =>
+      service.updateWorkflowForHarness(key, {
+        ...patch,
+        nodeChanges: [{ id: draft.nodes[0]!.id, nextIds: ["missing"] }],
+      }),
+    ).toThrow(/连线/);
+    expect(get().draftVersion).toBe(draftVersion);
+    expect(service.updateWorkflowForHarness(key, patch).draftVersion).toBe(
+      draftVersion + 1,
+    );
+    expect(get().draft.nodes).toEqual([
+      { ...draft.nodes[0], prompt: "明确目标" },
+      ...draft.nodes.slice(1),
+    ]);
+    expect(() => service.updateWorkflowForHarness(key, patch)).toThrow(
+      /最新版本/,
+    );
+    const result = service.updateWorkflowForHarness(key, {
+      workflowId,
+      expectedVersion: get().draftVersion,
+      name: "修改后",
+      nodes: [node("new")],
+    });
+    expect(result.nodeCount).toBe(1);
+    expect(
+      own(() => service.getWorkflow(workflowId)).template.published,
+    ).toEqual(published.template.published);
+    expect(own(() => service.getRun(frozen.id))).toEqual(frozen);
+    own(() =>
+      service.updateHarnessBindingPermissions(grant.id, {
+        ...permissions,
+        workflowEdit: false,
+      }),
+    );
+    expect(() => service.updateWorkflowForHarness(key, patch)).toThrow(
+      /SOP 修改/,
+    );
+  });
   function start(
     workflowId: string,
     extra: Record<string, unknown> = {},

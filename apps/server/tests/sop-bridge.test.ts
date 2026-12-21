@@ -360,6 +360,7 @@ describe("SOP local execution bridge", () => {
             requirementRead: false,
             memorySync: false,
             workflowCreate: true,
+            workflowEdit: true,
           },
         }),
       );
@@ -386,6 +387,31 @@ describe("SOP local execution bridge", () => {
       expect(draft.status, draft.stderr + draft.stdout).toBe(0);
       const created = JSON.parse(draft.stdout);
       expect(created).toMatchObject({ created: true, nodeCount: 1 });
+      const call = (command: string, submission?: unknown) => {
+        const reply = bridge(home, legacy, {
+          command,
+          token: binding.harnessToken,
+          submission,
+        });
+        expect(reply.status, reply.stderr + reply.stdout).toBe(0);
+        return JSON.parse(reply.stdout);
+      };
+      const workflowId = created.workflowId;
+      expect(call("list-workflows").workflows).toContainEqual(
+        expect.objectContaining({ workflowId }),
+      );
+      const { draftVersion } = call("get-workflow", { workflowId });
+      expect(
+        call("update-workflow", {
+          workflowId,
+          expectedVersion: draftVersion,
+          nodeChanges: [{ id: "review", goal: "核验结论" }],
+        }),
+      ).toMatchObject({ changed: true, draftVersion: draftVersion + 1 });
+      expect(
+        own(() => service.getWorkflow(workflowId)).template.draft.nodes[0]
+          ?.goal,
+      ).toBe("核验结论");
       expect(
         own(() => service.getWorkflow(created.workflowId)).template.draft
           .nodes[0]?.executionMode,

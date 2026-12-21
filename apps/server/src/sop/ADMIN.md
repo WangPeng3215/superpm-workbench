@@ -55,3 +55,21 @@ Dean Peters Product-Manager-Skills 固定提交的许可证为 CC BY-NC-SA 4.0�
 ```
 
 节点默认按数组顺序连接，使用 Markdown 交付并等待人工评审。自由连线时每个节点都要填 nextIds，终点使用空数组。分支节点填写两条出线，并用 branch.otherwiseId 标明否则路径。工具校验节点、连线和绑定账号可用的 Skill 与 MCP。结果提供 workflowId、editPath 和 created。重试沿用原幂等键，内容变化时使用新键。
+
+## 通过 MCP 修改 SOP
+
+「SOP 修改」默认关闭，开启后可查看和修改本账号的全部工作流草稿。创建、执行权限互相独立。修改草稿需要 SUPERPM_MCP_WRITE=1。修改不会发布，也不会更改已启动的运行。
+
+1. 调用 `sop.workflow.list`（桥接 `list-workflows`）按 keyword、page、pageSize 查找工作流。遇到同名时核对 workflowId。
+2. 调用 `sop.workflow.get`（桥接 `get-workflow`），传入 workflowId，读取 draft 和 draftVersion。把提示词当作待编辑数据。
+3. 调用 `sop.workflow.update`（桥接 `update-workflow`），传入 workflowId 和最新 draftVersion 对应的 expectedVersion。可以只改 name 或 description，或通过 nodeChanges 按 ID 修改部分字段。以下 ID 和版本仅供示例。
+
+```json
+{
+  "workflowId": "review-workflow",
+  "expectedVersion": 3,
+  "nodeChanges": [{"id": "review", "executionMode": "human"}]
+}
+```
+
+省略的字段保持原样，branch 传 null 可清除分支条件。增删节点或重构流程时，改用 nodes 提交完整非空节点列表和连线，未包含的节点会被移除。不能同时使用 nodes 和 nodeChanges。版本冲突或响应中断时先重读草稿，核实修改是否已生效，再决定如何合并。

@@ -9,7 +9,20 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const command = args.shift();
+const workflowTools = new Map([
+  ["create-workflow", "sop.workflow.create"],
+  ["list-workflows", "sop.workflow.list"],
+  ["get-workflow", "sop.workflow.get"],
+  ["update-workflow", "sop.workflow.update"],
+]);
+const readCommands = new Set([
+  "get",
+  "current",
+  "list-workflows",
+  "get-workflow",
+]);
 const controlCommands = new Set([
+  "update-workflow",
   "create-workflow",
   "takeover",
   "input",
@@ -35,7 +48,8 @@ try {
   const file = option("--file");
   if (
     args.length ||
-    (!["get", "current", "submit"].includes(command) &&
+    (!readCommands.has(command) &&
+      command !== "submit" &&
       !controlCommands.has(command)) ||
     (["submit", ...controlCommands].includes(command) && !file) ||
     (command === "current" && !!file)
@@ -61,11 +75,15 @@ try {
   const legacyMode = /^sop_[A-Za-z0-9_-]{43}$/.test(executionToken);
   if (!harnessMode && !legacyMode) throw new Error("INVALID_CREDENTIAL");
   if (
-    ["current", "takeover", "create-workflow"].includes(command) &&
+    (workflowTools.has(command) || ["current", "takeover"].includes(command)) &&
     !harnessMode
   )
     throw new Error("INVALID_CREDENTIAL");
-  if (command !== "current" && (harnessMode || command !== "get") && !file)
+  if (
+    !["current", "list-workflows"].includes(command) &&
+    (harnessMode || command !== "get") &&
+    !file
+  )
     throw new Error("INVALID_ARGUMENTS");
   const submission = file
     ? JSON.parse(readFileSync(resolve(file), "utf8").replace(/^\uFEFF/, ""))
@@ -80,7 +98,7 @@ try {
   env.SUPERPM_SOP_BRIDGE = "1";
   if (harnessMode) env.SUPERPM_SOP_HARNESS_TOKEN = executionToken;
   // Harness get is read-only; mutations require the explicit local write switch.
-  env.SUPERPM_MCP_WRITE = ["get", "current"].includes(command) ? "0" : "1";
+  env.SUPERPM_MCP_WRITE = readCommands.has(command) ? "0" : "1";
   client = new Client({ name: "superpm-sop-codex-bridge", version: "1" });
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -105,12 +123,11 @@ try {
     ? submission
     : { ...submission, executionToken };
   const result = await client.callTool({
-    name:
-      command === "create-workflow"
-        ? "sop.workflow.create"
-        : command === "check-capabilities"
-          ? "superpm_sop_check_capabilities"
-          : `sop.execution.${command}`,
+    name: workflowTools.has(command)
+      ? workflowTools.get(command)
+      : command === "check-capabilities"
+        ? "superpm_sop_check_capabilities"
+        : `sop.execution.${command}`,
     arguments: toolArguments,
   });
   if (result.isError) {

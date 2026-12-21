@@ -7,6 +7,9 @@ import { DomainError } from "../src/services/domain-error.js";
 const harnessToken = `sop_harness_${"h".repeat(43)}`;
 async function fixture(writeEnabled = true, configuredHarnessToken?: string) {
   const sop = {
+    listWorkflowsForHarness: vi.fn(() => ({ workflows: [] })),
+    getWorkflowForHarness: vi.fn(() => ({ draftVersion: 1 })),
+    updateWorkflowForHarness: vi.fn(() => ({ changed: true })),
     createWorkflowForHarness: vi.fn(() => ({ workflowId: "draft-1" })),
     getExecution: vi.fn(() => ({
       run: { id: 8, version: 3 },
@@ -502,6 +505,8 @@ describe("SOP MCP executor", () => {
     try {
       const names = (await f.client.listTools()).tools.map((t) => t.name);
       expect(names.filter((name) => name.startsWith("sop."))).toEqual([
+        "sop.workflow.list",
+        "sop.workflow.get",
         "sop.execution.get",
       ]);
       const get = await f.client.callTool({
