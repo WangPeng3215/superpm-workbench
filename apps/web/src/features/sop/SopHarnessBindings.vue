@@ -34,6 +34,11 @@ const permissionOptions: {
     description: "允许 Harness 启动和继续已授权的 SOP 运行。",
   },
   {
+    key: "workflowCreate",
+    label: "SOP 创建",
+    description: "允许通过 MCP 新建工作流草稿，不含修改、发布和执行权限。",
+  },
+  {
     key: "requirementRead",
     label: "需求读取",
     description:
@@ -101,6 +106,7 @@ function bindingPermissions(binding: SopHarnessBindingSummary) {
     execute: binding.permissions?.execute ?? true,
     requirementRead: binding.permissions?.requirementRead ?? false,
     memorySync: binding.permissions?.memorySync ?? false,
+    ...(binding.permissions?.workflowCreate && { workflowCreate: true }),
   };
 }
 

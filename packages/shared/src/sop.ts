@@ -510,6 +510,7 @@ export const sopHarnessBindingPermissionsSchema = z
     execute: z.boolean(),
     requirementRead: z.boolean(),
     memorySync: z.boolean(),
+    workflowCreate: z.boolean().optional(),
   })
   .strict();
 export type SopHarnessBindingPermissions = z.infer<
@@ -787,6 +788,25 @@ export const sopWorkflowCreateSchema = z
   .object({
     name: z.string().trim().max(100).default(""),
     description: z.string().max(5000).default(""),
+  })
+  .strict();
+export const sopHarnessWorkflowCreateSchema = sopWorkflowCreateSchema
+  .extend({
+    name: z.string().trim().min(1).max(100),
+    idempotencyKey: sopHarnessIdempotencyKey,
+    nodes: z
+      .array(
+        sopNodeSchema.extend({
+          name: shortText,
+          questions: sopNodeSchema.shape.questions.default(""),
+          deliveryFormat: sopDeliveryFormatSchema.default("markdown"),
+          executionMode: sopExecutionModeSchema.default("ai_review"),
+          skippable: z.boolean().default(false),
+          skillIds: sopNodeSchema.shape.skillIds.default([]),
+        }),
+      )
+      .max(200)
+      .default([]),
   })
   .strict();
 export const sopWorkflowSaveSchema = z

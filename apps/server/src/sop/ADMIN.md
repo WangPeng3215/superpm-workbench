@@ -29,3 +29,29 @@ Dean Peters Product-Manager-Skills 固定提交的许可证为 CC BY-NC-SA 4.0�
 换会话时，新会话调用 `sop.execution.takeover`（桥接 `takeover`，参数文件只填 `runId`）。在 superPM 运行详情中核对编号，10 分钟内确认或拒绝。确认前原会话可继续操作，确认后新会话重新读取运行。若目标已暂停，使用最新版本恢复。最近活跃时间记录会话访问 SOP 的时间。
 
 会话标识来自独立 stdio 进程，按顺序读取 CODEX_THREAD_ID、CODEX_SESSION_ID、SUPERPM_SOP_SESSION_ID。多个聊天共用同一个 MCP 进程时，请改用各会话内启动的本机桥接并确保标识独立、稳定。没有标识时保留未绑定运行的兼容模式，无法识别当前任务、申请接管或操作已绑定运行。会话标识用于减少误操作，账号与 Harness 授权仍由服务端校验。
+
+## 通过 MCP 创建 SOP
+
+在「更多操作 → Harness 授权」为目标账号开启「SOP 创建」，执行端配置 SUPERPM_SOP_HARNESS_TOKEN 和 SUPERPM_MCP_WRITE=1 后重新连接。旧授权默认关闭创建权限。单独开启创建权限即可建草稿，发布与启动仍分开处理。
+
+调用 `sop.workflow.create`，或用本机桥接 `create-workflow --file workflow.json`（Harness 令牌由标准输入提供）。下面的参数创建一条评审流程。省略 nodes 可新建空白草稿。
+
+```json
+{
+  "name": "需求评审",
+  "idempotencyKey": "review-draft-001",
+  "nodes": [
+    {
+      "id": "review",
+      "name": "核对验收条件",
+      "goal": "找出无法验证的描述",
+      "prompt": "逐项检查验收条件，列出缺失信息和建议改法。",
+      "input": "需求说明",
+      "output": "待澄清清单",
+      "completion": "每条验收条件都已核对"
+    }
+  ]
+}
+```
+
+节点默认按数组顺序连接，使用 Markdown 交付并等待人工评审。自由连线时每个节点都要填 nextIds，终点使用空数组。分支节点填写两条出线，并用 branch.otherwiseId 标明否则路径。工具校验节点、连线和绑定账号可用的 Skill 与 MCP。结果提供 workflowId、editPath 和 created。重试沿用原幂等键，内容变化时使用新键。

@@ -18,6 +18,7 @@ import {
   sopHarnessReturnSchema,
   sopHarnessSkipSchema,
   sopHarnessStartSchema,
+  sopHarnessWorkflowCreateSchema,
   sopHarnessSubmitSchema,
   sopHarnessResumeSchema,
   sopCapabilityReportSchema,
@@ -46,6 +47,7 @@ export interface SopExecutor {
   lifecycleExecution(token: string, input: unknown): unknown;
   reportCapabilitiesExecution?(token: string, input: unknown): unknown;
   reportCapabilitiesForHarness?(token: string, input: unknown): unknown;
+  createWorkflowForHarness?(token: string, input: unknown): unknown;
   startHarnessExecution?(token: string, input: unknown): unknown;
   resumeHarnessExecution?(token: string, input: unknown): unknown;
   currentHarnessSession?(token: string): unknown;
@@ -252,6 +254,34 @@ export function registerSopTools(
       throw new DomainError("UNAUTHORIZED", "SOP 执行授权无效或已过期", 401);
     return call(harnessToken);
   };
+  if (harnessToken && writeEnabled && executor.createWorkflowForHarness) {
+    server.registerTool(
+      "sop.workflow.create",
+      {
+        title: "创建 SOP 工作流草稿",
+        description:
+          "在绑定账号的 SOP 实验室创建新草稿，需要独立的「SOP 创建」权限。传入 name 和唯一 idempotencyKey，重试沿用原键。省略 nodes 创建空白草稿。完整工作流中各节点填写 id、name、goal、prompt、input、output、completion。默认按数组顺序连接，若显式连线则每个节点提供 nextIds，终点填 []。条件节点提供两条出线并用 branch.otherwiseId 指定否则路径。返回编辑路径，不发布、不执行、不修改已有工作流。",
+        inputSchema: sopHarnessWorkflowCreateSchema.strict(
+          safeValidationMessage,
+        ),
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      async (input) =>
+        result(() =>
+          requireHarness((token) =>
+            executor.createWorkflowForHarness!(
+              token,
+              publicPayload(input, token),
+            ),
+          ),
+        ),
+    );
+  }
   if (harnessToken && executor.requirementReads) {
     const registerRequirementRead = (
       name: string,

@@ -5,7 +5,7 @@ description: superPM Workbench 使用入口。用于了解 superPM 的产品能�
 
 # superPM Workbench 使用入口
 
-本 Skill 面向已部署的 Release 安装版，覆盖 superPM 能力、MCP 工具、需求工作流路由与服务启停。本版为 1.6.1，数据库 schema 45，更新器 1.1.4。
+本 Skill 面向已部署的 Release 安装版，覆盖 superPM 能力、MCP 工具、需求工作流路由与服务启停。本版为 1.6.2，数据库 schema 46，更新器 1.1.4。
 
 ## 何时使用
 
@@ -90,7 +90,7 @@ Stop.cmd -Force                   # 优雅停止失败时强制结束
 - 服务只监听本机，浏览器打开 `http://127.0.0.1:3001`；打开页面先登录。
 - 不要用 `taskkill` 或其他通用进程工具代替 `Stop.cmd`。
 - 应用更新在「系统设置 → 版本与更新」；更新后重启 MCP 客户端以加载新工具。
-- 从 1.5.0 升至 1.6.1 时，首次启动会把数据库从 schema 33 迁移至 45；升级前备份实际数据根，迁移后不要用旧程序打开 schema 45 数据库。1.3.x 设备须先通过完整包或修复包取得更新器 1.1.4。程序更新不携带或覆盖用户数据库、`workspace/` 或个人原型。
+- 从 1.5.0 升至 1.6.2 时，首次启动会把数据库从 schema 33 迁移至 46；升级前备份实际数据根，迁移后不要用旧程序打开 schema 46 数据库。1.3.x 设备须先通过完整包或修复包取得更新器 1.1.4。程序更新不携带或覆盖用户数据库、`workspace/` 或个人原型。
 
 ### 数据根
 
@@ -134,3 +134,7 @@ Stop.cmd -Force                   # 优雅停止失败时强制结束
 | `docs/mcp.md`                | 完整 MCP 工具契约、参数、返回与错误码          |
 
 独立 Skill 包（Release 资产 `superpm-skill-<version>.zip`）包含本文件、`references/`、`docs/mcp.md` 与 `INSTALL.txt`，不包含源码、开发脚本或安装包。
+
+## 通过 MCP 创建 SOP
+
+用户明确要求创建工作流时，使用 sop.workflow.create，传入 name、idempotencyKey 和节点列表 nodes。空白草稿可省略 nodes。重试沿用原键，创建后返回 editPath 供用户检查和发布。此工具要求 MCP 写入和独立的「SOP 创建」授权，禁止向用户索取令牌。

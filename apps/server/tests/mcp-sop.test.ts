@@ -7,6 +7,7 @@ import { DomainError } from "../src/services/domain-error.js";
 const harnessToken = `sop_harness_${"h".repeat(43)}`;
 async function fixture(writeEnabled = true, configuredHarnessToken?: string) {
   const sop = {
+    createWorkflowForHarness: vi.fn(() => ({ workflowId: "draft-1" })),
     getExecution: vi.fn(() => ({
       run: { id: 8, version: 3 },
       node: { id: "intake" },
@@ -163,6 +164,47 @@ const submission = {
 };
 
 describe("SOP MCP executor", () => {
+  it("exposes workflow creation only to write-enabled harness clients and rejects forged ownership", async () => {
+    const name = "sop.workflow.create";
+    for (const f of [await fixture(false, harnessToken), await fixture(true)]) {
+      try {
+        expect(
+          (await f.client.listTools()).tools.map((t) => t.name),
+        ).not.toContain(name);
+      } finally {
+        await f.close();
+      }
+    }
+    const f = await fixture(true, harnessToken);
+    try {
+      const payload = { name: "评审", idempotencyKey: "workflow-test-01" };
+      expect(
+        (
+          await f.client.callTool({
+            name,
+            arguments: { ...payload, userId: 23 },
+          })
+        ).isError,
+      ).toBe(true);
+      expect(
+        (
+          await f.client.callTool({
+            name,
+            arguments: { ...payload, name: harnessToken },
+          })
+        ).isError,
+      ).toBe(true);
+      expect(f.sop.createWorkflowForHarness).not.toHaveBeenCalled();
+      const response = await f.client.callTool({ name, arguments: payload });
+      expect(response.structuredContent).toEqual({ workflowId: "draft-1" });
+      expect(f.sop.createWorkflowForHarness).toHaveBeenCalledWith(
+        harnessToken,
+        expect.objectContaining(payload),
+      );
+    } finally {
+      await f.close();
+    }
+  });
   it("reports capability availability through a hidden Harness binding and rejects caller identity", async () => {
     const f = await fixture(true, harnessToken);
     try {

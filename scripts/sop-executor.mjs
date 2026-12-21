@@ -10,6 +10,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const command = args.shift();
 const controlCommands = new Set([
+  "create-workflow",
   "takeover",
   "input",
   "confirm",
@@ -59,7 +60,10 @@ try {
   const harnessMode = /^sop_harness_[A-Za-z0-9_-]{43}$/.test(executionToken);
   const legacyMode = /^sop_[A-Za-z0-9_-]{43}$/.test(executionToken);
   if (!harnessMode && !legacyMode) throw new Error("INVALID_CREDENTIAL");
-  if (["current", "takeover"].includes(command) && !harnessMode)
+  if (
+    ["current", "takeover", "create-workflow"].includes(command) &&
+    !harnessMode
+  )
     throw new Error("INVALID_CREDENTIAL");
   if (command !== "current" && (harnessMode || command !== "get") && !file)
     throw new Error("INVALID_ARGUMENTS");
@@ -102,9 +106,11 @@ try {
     : { ...submission, executionToken };
   const result = await client.callTool({
     name:
-      command === "check-capabilities"
-        ? "superpm_sop_check_capabilities"
-        : `sop.execution.${command}`,
+      command === "create-workflow"
+        ? "sop.workflow.create"
+        : command === "check-capabilities"
+          ? "superpm_sop_check_capabilities"
+          : `sop.execution.${command}`,
     arguments: toolArguments,
   });
   if (result.isError) {

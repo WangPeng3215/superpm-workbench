@@ -182,6 +182,75 @@ describe("workflow-bound SOP execution", () => {
     ).toThrow(/已有运行/);
     expect(a.currentHarnessSession(token).run).toEqual(next);
   });
+  it("creates owner-scoped workflow drafts with a separate grant, validates branches and deduplicates retries", () => {
+    const request = {
+      name: "分支评审",
+      idempotencyKey: "create-review-01",
+      nodes: [
+        {
+          ...node("review", "human"),
+          nextIds: ["pass", "fail"],
+          branch: {
+            source: "output",
+            operator: "equals",
+            value: "通过",
+            otherwiseId: "fail",
+          },
+        },
+        { ...node("pass"), nextIds: [] },
+        { ...node("fail"), nextIds: [] },
+      ],
+    };
+    expect(() => service.createWorkflowForHarness(token, request)).toThrow(
+      /SOP 创建/,
+    );
+    const permissions = {
+      workflowCreate: true,
+      execute: false,
+      requirementRead: false,
+      memorySync: false,
+    };
+    const issued = own(() =>
+      service.createHarnessBinding({ name: "仅建草稿", permissions }),
+    );
+    const create = (data: unknown) =>
+      service.createWorkflowForHarness(issued.harnessToken, data);
+    expect(() =>
+      create({ ...request, nodes: request.nodes.slice(0, 2) }),
+    ).toThrow(/连线/);
+    expect(() => create({ ...request, userId: 2 })).toThrow();
+    expect(() =>
+      create({ ...request, description: issued.harnessToken }),
+    ).toThrow(/凭据/);
+    const created = create(request);
+    expect(created).toMatchObject({ nodeCount: 3, created: true });
+    expect(create(request)).toEqual({ ...created, created: false });
+    expect(() => create({ ...request, name: "另一流程" })).toThrow(/不同内容/);
+    const detail = own(() => service.getWorkflow(created.workflowId));
+    expect(detail.template.draft.nodes).toEqual(request.nodes);
+    expect(detail.template.published).toBeNull();
+    expect(() =>
+      other(() => service.getWorkflow(created.workflowId)),
+    ).toThrow();
+    expect(() =>
+      service.startHarnessExecution(issued.harnessToken, {
+        workflowId: created.workflowId,
+        title: "任务",
+        brief: "简报",
+        idempotencyKey: "test-not-executable",
+      }),
+    ).toThrow(/授权/);
+    expect(
+      create({ name: "空白", idempotencyKey: "empty-draft-01" }).nodeCount,
+    ).toBe(0);
+    own(() =>
+      service.updateHarnessBindingPermissions(issued.id, {
+        ...permissions,
+        workflowCreate: false,
+      }),
+    );
+    expect(() => create(request)).toThrow(/SOP 创建/);
+  });
   function start(
     workflowId: string,
     extra: Record<string, unknown> = {},

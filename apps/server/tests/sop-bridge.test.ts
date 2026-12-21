@@ -352,9 +352,44 @@ describe("SOP local execution bridge", () => {
       const template = own(() => service.overview().template);
       own(() => service.publish({ expectedVersion: template.version }));
       const binding = own(() =>
-        service.createHarnessBinding({ name: "bridge", expiresInDays: 30 }),
+        service.createHarnessBinding({
+          name: "bridge",
+          expiresInDays: 30,
+          permissions: {
+            execute: true,
+            requirementRead: false,
+            memorySync: false,
+            workflowCreate: true,
+          },
+        }),
       );
       const legacy = legacyFixture();
+      const draft = bridge(home, legacy, {
+        command: "create-workflow",
+        token: binding.harnessToken,
+        submission: {
+          name: "桥接新建",
+          idempotencyKey: "bridge-workflow-test",
+          nodes: [
+            {
+              id: "review",
+              name: "评审",
+              goal: "明确结论",
+              prompt: "逐条核对",
+              input: "需求",
+              output: "结论",
+              completion: "已确认",
+            },
+          ],
+        },
+      });
+      expect(draft.status, draft.stderr + draft.stdout).toBe(0);
+      const created = JSON.parse(draft.stdout);
+      expect(created).toMatchObject({ created: true, nodeCount: 1 });
+      expect(
+        own(() => service.getWorkflow(created.workflowId)).template.draft
+          .nodes[0]?.executionMode,
+      ).toBe("ai_review");
       const started = bridge(home, legacy, {
         command: "start",
         token: binding.harnessToken,
