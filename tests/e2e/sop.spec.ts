@@ -895,7 +895,7 @@ test("Harness 驱动 SOP，superPM 管理版本、授权和画布运行记录", 
   expect(id).toBeGreaterThan(0);
   expect((await bridge("start", token, startPayload)).data.runId).toBe(id);
 
-  await chooseAction(page, "SOP 配置");
+  await expect(page).not.toHaveURL(/[?&]run=/);
   await chooseAction(page, "工作流设置");
   await page.getByLabel("工作流名称", { exact: true }).fill("保留未保存的草稿");
   await page.getByRole("button", { name: "运行记录", exact: true }).click();
@@ -1332,7 +1332,10 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
     "v" + firstVersion + " → 当前发布 v" + secondVersion,
   );
   await history
-    .getByRole("combobox", { name: "历史版本", exact: true })
+    .locator(".el-select")
+    .filter({
+      has: page.getByRole("combobox", { name: "历史版本", exact: true }),
+    })
     .click();
   await expect(
     page.getByRole("option", {

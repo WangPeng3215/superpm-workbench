@@ -1,76 +1,117 @@
 name: Release
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+concurrency:
+  group: superpm-release
+  cancel-in-progress: false
 permissions:
   contents: write
 jobs:
   release:
     runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@v4
-      - name: 拉取标签注对象
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 检查标签归属和重复发布
+        id: guard
         shell: bash
-        # fetch-tags 在标签触发时与 checkout 的 SHA refspec 冲突，改为单独拉取
-        run: git fetch --tags --force
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            if [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" != "$GITHUB_SHA" ]]; then
+              echo "::error::标签已属于其他提交，不会覆盖"
+              exit 1
+            fi
+            if gh release view "$RELEASE_TAG" --json tagName >/dev/null 2>&1; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
       - uses: actions/setup-node@v4
+        if: steps.guard.outputs.skip != 'true'
         with:
           node-version: "22"
           cache: npm
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
+        if: steps.guard.outputs.skip != 'true'
       - name: 校验版本一致性
+        if: steps.guard.outputs.skip != 'true'
         shell: bash
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${RELEASE_TAG#v}"
           for manifest in package.json apps/server/package.json apps/web/package.json packages/shared/package.json; do
             actual="$(node -p "require('./${manifest}').version")"
             if [ "$actual" != "$version" ]; then
-              echo "::error::标签 $GITHUB_REF_NAME 与 ${manifest} 版本 $actual 不一致"
+              echo "::error::标签 $RELEASE_TAG 与 ${manifest} 版本 $actual 不一致"
               exit 1
             fi
           done
       - name: 构建发布产物
+        if: steps.guard.outputs.skip != 'true'
         shell: bash
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${RELEASE_TAG#v}"
           # 清单说明取标签注信息的首行，取不到时回退到通用文案
-          notes="$(git tag -l --format='%(contents:subject)' "$GITHUB_REF_NAME" 2>/dev/null)"
-          notes_args=(--notes "${notes:-$GITHUB_REF_NAME 正式发布，详见 GitHub Release。}")
+          notes="$(git tag -l --format='%(contents:subject)' "$RELEASE_TAG" 2>/dev/null)"
+          notes_args=(--notes "${notes:-$RELEASE_TAG 正式发布，详见 GitHub Release。}")
           if [ -f "docs/releases/${version}.md" ]; then
             notes_args=(--notes-file "docs/releases/${version}.md")
           fi
           node scripts/release/build-release.mjs \
             --version "$version" \
-            --tag "$GITHUB_REF_NAME" \
+            --tag "$RELEASE_TAG" \
             "${notes_args[@]}"
       - name: 验证最终安装包的静默自启
+        if: steps.guard.outputs.skip != 'true'
         shell: pwsh
         run: |
-          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $version = $env:RELEASE_TAG.Substring(1)
           $destination = Join-Path $env:RUNNER_TEMP "superpm-autostart-check"
           Expand-Archive -LiteralPath "release/superpm-workbench-$version-win-x64.zip" -DestinationPath $destination
           node scripts/release/test-autostart.mjs --install (Join-Path $destination "superpm-workbench-$version-win-x64") --report release/autostart-validation.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 生成发布包校验文件
+        if: steps.guard.outputs.skip != 'true'
         shell: pwsh
         run: |
           Get-ChildItem -LiteralPath release -Filter *.zip | Sort-Object Name | Get-FileHash -Algorithm SHA256 | ForEach-Object {
             "{0}  {1}" -f $_.Hash.ToLowerInvariant(), (Split-Path $_.Path -Leaf)
           } | Set-Content -LiteralPath release/SHA256SUMS.txt -Encoding ascii
       - name: 创建 GitHub Release
+        if: steps.guard.outputs.skip != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${RELEASE_TAG#v}"
           notes_args=(--generate-notes)
           if [ -f "docs/releases/${version}.md" ]; then
             notes_args=(--notes-file "docs/releases/${version}.md")
           fi
-          gh release create "$GITHUB_REF_NAME" \
+          set -euo pipefail
+          current="$(gh api "repos/$GITHUB_REPOSITORY/contents/package.json?ref=main" \
+            -H 'Accept: application/vnd.github.raw+json' --jq .version)"
+          if [[ "$current" != "$version" ]]; then
+            echo "::error::main 已切换至其他版本，不发布过期构建"
+            exit 1
+          fi
+          if ! git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$RELEASE_TAG" -f sha="$GITHUB_SHA"
+          fi
+          remote_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)"
+          [[ "$remote_sha" == "$GITHUB_SHA" ]]
+          gh release create "$RELEASE_TAG" --verify-tag \
             "release/superpm-workbench-${version}-win-x64.zip" \
             "release/superpm-workbench-${version}-update-win-x64.zip" \
             "release/superpm-skill-${version}.zip" \
@@ -78,6 +119,6 @@ jobs:
             "release/update-manifest.json" \
             "release/update-manifest.offline.json" \
             "release/SHA256SUMS.txt" \
-            --title "superPM Workbench $GITHUB_REF_NAME" \
+            --title "superPM Workbench $RELEASE_TAG" \
             --latest \
             "${notes_args[@]}"
