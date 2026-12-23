@@ -33,7 +33,8 @@ const route = useRoute();
 const router = useRouter();
 function shouldCollapseSidebar() {
   // Allow a little extra width around the half-screen snap position.
-  return window.innerWidth <= Math.max(1280, window.screen.availWidth * 0.52);
+  const availableWidth = window.screen?.availWidth ?? 0;
+  return window.innerWidth <= Math.max(1280, availableWidth * 0.52);
 }
 const compactSidebar = ref(shouldCollapseSidebar());
 function updateSidebar() {
