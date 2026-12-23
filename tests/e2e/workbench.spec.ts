@@ -923,7 +923,7 @@ test("workbench shell uses compact native theme and collapsed navigation", async
     "工具箱",
     "SOP 试验室",
   ]);
-  await expect(page.locator(".topbar")).toHaveCSS("height", "52px");
+  await expect(page.locator(".topbar")).toHaveCSS("height", "42px");
   await expect(page.locator(".topbar-tabs")).toHaveCSS(
     "background-color",
     "rgba(0, 0, 0, 0)",
@@ -933,7 +933,7 @@ test("workbench shell uses compact native theme and collapsed navigation", async
     "0px",
   );
   const activeTab = page.locator(".topbar-tab.active");
-  await expect(activeTab).toHaveCSS("height", "38px");
+  await expect(activeTab).toHaveCSS("height", "32px");
   await expect(activeTab).toHaveCSS("border-top-left-radius", "8px");
   await expect(activeTab).toHaveCSS("border-bottom-left-radius", "8px");
   const brand = await page.evaluate(() =>
@@ -942,8 +942,17 @@ test("workbench shell uses compact native theme and collapsed navigation", async
       .trim(),
   );
   expect(brand).toBe("#3370ff");
+  const sidebar = page.locator(".sidebar");
+  const home = sidebar.locator(".nav-item").first();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(sidebar).toHaveCSS("width", "64px");
+  await expect(home.locator(".el-icon svg")).toBeVisible();
+  await expect(home.locator(":scope > span")).toBeHidden();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(sidebar).toHaveCSS("width", "224px");
+  await expect(home.locator(":scope > span")).toBeVisible();
   await page.setViewportSize({ width: 900, height: 800 });
-  await expect(page.locator(".sidebar")).toHaveCSS("width", "64px");
+  await expect(sidebar).toHaveCSS("width", "64px");
   const settings = page.getByRole("link", { name: "系统设置", exact: true });
   await expect(settings).toHaveAttribute("title", "系统设置");
   await expect(settings.locator(".el-icon")).toHaveCSS("font-size", "20px");

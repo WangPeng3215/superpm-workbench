@@ -492,62 +492,6 @@
   white-space: pre-wrap;
   font-size: 13px;
 }
-.sop-feedback-filters,
-.sop-feedback-counts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 14px 0;
-}
-.sop-feedback-filters .el-select,
-.sop-feedback-filters .el-input {
-  max-width: 220px;
-}
-.sop-feedback-form {
-  padding: 16px;
-  margin: 18px 0;
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
-  background: var(--surface-raised);
-}
-.sop-feedback-form h3 {
-  margin: 0 0 12px;
-}
-.sop-feedback-form-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 10px;
-}
-.sop-feedback-filters > * {
-  max-width: 220px;
-}
-.sop-feedback-list {
-  margin: 0;
-  padding-left: 20px;
-}
-.sop-feedback-list li {
-  padding: 12px 0;
-  border-bottom: 1px solid var(--border-soft);
-}
-.sop-feedback-list p {
-  margin: 6px 0;
-}
-.sop-feedback-list pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font: inherit;
-  font-size: 13px;
-}
-@media (max-width: 760px) {
-  .sop-feedback-form-grid {
-    grid-template-columns: 1fr;
-  }
-  .sop-feedback-filters > * {
-    max-width: 100%;
-    width: 100%;
-  }
-}
 @media (max-width: 760px) {
   .sop-workflow-heading {
     align-items: flex-start;
@@ -639,55 +583,6 @@
   line-height: 1.5;
   font-size: 13px;
 }
-.sop-harness-bindings {
-  padding: 20px;
-}
-.sop-harness-bindings .sop-toolbar {
-  flex-wrap: wrap;
-  justify-content: flex-start;
-}
-.sop-harness-bindings .sop-toolbar .el-form-item {
-  margin: 0;
-}
-.sop-binding-permissions {
-  display: grid;
-  gap: 12px;
-  flex-basis: 100%;
-  margin: 10px 0;
-}
-.sop-binding-permission,
-.sop-harness-binding-list > li {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  align-items: center;
-}
-.sop-binding-permission span:first-child {
-  min-width: 0;
-}
-.sop-binding-permission small,
-.sop-harness-binding-list .sop-muted {
-  display: block;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--text-secondary);
-}
-.sop-harness-binding-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-.sop-harness-binding-list > li {
-  align-items: flex-start;
-  flex-wrap: wrap;
-  padding: 18px 0 10px;
-  border-top: 1px solid var(--border-soft);
-}
-.sop-harness-binding-list > li > div {
-  min-width: 0;
-  flex: 1 1 320px;
-  overflow-wrap: anywhere;
-}
 .sop-memory-sync-entry,
 .sop-run-detail .sop-success {
   margin-top: 16px;
@@ -717,12 +612,3 @@
   margin-bottom: 6px;
 }
 .sop-memory-sync-preview pre,
-.sop-harness-token {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius-md);
-  padding: 14px;
-  line-height: 1.65;
-}

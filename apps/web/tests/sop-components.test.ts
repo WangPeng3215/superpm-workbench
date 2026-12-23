@@ -2511,6 +2511,40 @@ describe("SOP version history", () => {
     await oldLoad;
     expect(state.detail.value.definition.name).toBe("最新响应");
   });
+  it("compares the previous release first and tracks graph-only changes", async () => {
+    const old = definition();
+    const current = structuredClone(old);
+    current.nodes[0].nextIds = ["scope", "prd"];
+    current.nodes[0].branch = {
+      source: "brief",
+      operator: "contains",
+      value: "评审",
+      otherwiseId: "prd",
+    };
+    api.definitionVersions.mockResolvedValue({
+      versions: [{ version: 2 }, { version: 1 }],
+    });
+    api.definitionVersion.mockResolvedValue({ version: 1, definition: old });
+    const state = mount("SopVersionHistory.vue", {
+      template: {
+        ...template(),
+        published: { version: 2, definition: current },
+      },
+      configurationDirty: false,
+    });
+    await state.loadVersions();
+    expect(state.selectedVersion.value).toBe(1);
+    expect(state.visibleDiffs.value).toHaveLength(1);
+    expect(
+      state.visibleDiffs.value[0].changes.map(
+        (x: { field: string }) => x.field,
+      ),
+    ).toEqual(["nextIds", "branch"]);
+    state.showAll.value = true;
+    expect(state.visibleDiffs.value).toHaveLength(12);
+    state.compareDraft.value = true;
+    expect(state.changed.value).toHaveLength(0);
+  });
   it("loads a selected version and produces the stable old/new node diff", async () => {
     const old = definition();
     old.nodes[0].goal = "历史目标";
@@ -3028,7 +3062,12 @@ describe("SOP run observation and Harness access", () => {
     expect(renderedText(entry)).toContain("reject");
     expect(renderedText(entry)).toContain("范围尚未确认");
     expect(renderedText(entry)).toContain(model.formatSopDate(sourceDate));
+    expect(renderedText(state.host)).not.toContain("手动记录。");
+    state.toggleFilters();
+    await vue.nextTick();
     expect(renderedText(state.host)).toContain("当前工作流内生效");
+    state.beginFeedback();
+    await vue.nextTick();
     expect(renderedText(state.host)).toContain(
       "重复执行、提示词调整和 Skill 调整由使用者手动记录",
     );
@@ -3085,6 +3124,30 @@ describe("SOP run observation and Harness access", () => {
     expect(writeText).toHaveBeenCalledWith('{"items":[]}');
   });
 
+  it("copies the applied query even after a filter edit or a failed search", async () => {
+    api.feedback.mockResolvedValue({ items: [], counts: {} });
+    api.exportFeedback.mockResolvedValue("{}");
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
+    });
+    const state = mount("SopFeedbackPanel.vue", { workflowId: "flow-a" });
+    state.filters.value = { type: "repeat" };
+    await state.load();
+    state.filters.value.type = "skip";
+    expect(state.pending.value).toBe(true);
+    await state.exportEvidence();
+    expect(api.exportFeedback).toHaveBeenLastCalledWith({
+      workflowId: "flow-a",
+      type: "repeat",
+    });
+    api.feedback.mockRejectedValueOnce(new Error("network"));
+    await state.load();
+    await state.exportEvidence();
+    expect(api.exportFeedback).toHaveBeenLastCalledWith({
+      workflowId: "flow-a",
+      type: "repeat",
+    });
+  });
   it("loads structured intervention feedback and exports the filtered evidence", async () => {
     api.feedback.mockResolvedValueOnce({
       items: [
@@ -3232,11 +3295,15 @@ describe("SOP run observation and Harness access", () => {
     });
     const state = mount("SopHarnessBindings.vue", {}, true);
     await state.load();
+    state.openForm(binding);
+    await vue.nextTick();
     const text = renderedText(state.host);
     for (const label of ["SOP 执行", "需求读取", "需求记忆同步"])
       expect(text).toContain(label);
     expect(text).toContain("绑定账号当前有权读取的全部个人和项目需求");
-    await state.updatePermission(12, "requirementRead", true);
+    state.newPermissions.value.requirementRead = true;
+    expect(api.updateHarnessBindingPermissions).not.toHaveBeenCalled();
+    await state.save();
     expect(api.updateHarnessBindingPermissions).toHaveBeenCalledWith(12, {
       execute: true,
       requirementRead: true,
@@ -3245,6 +3312,41 @@ describe("SOP run observation and Harness access", () => {
     expect(state.bindings.value[0].permissions.requirementRead).toBe(true);
   });
 
+  it("keeps data privileges separate from presets and discards unsaved changes", async () => {
+    const binding = {
+      id: 40,
+      name: "设计",
+      expiresAt: "2099-12-31T00:00:00Z",
+      revokedAt: null,
+      permissions: { execute: true, requirementRead: true, memorySync: false },
+    };
+    api.harnessBindings.mockResolvedValue({ bindings: [binding] });
+    const state = mount("SopHarnessBindings.vue", {});
+    await state.load();
+    state.openForm(binding);
+    state.usePreset(state.presets[1]);
+    expect(state.newPermissions.value).toMatchObject({
+      workflowCreate: true,
+      workflowEdit: true,
+      execute: false,
+      requirementRead: true,
+      memorySync: false,
+    });
+    state.dismissToken();
+    state.openForm(binding);
+    expect(state.selectedPreset.value).toBe("只执行");
+    expect(api.updateHarnessBindingPermissions).not.toHaveBeenCalled();
+    confirm.mockRejectedValueOnce("cancel");
+    await state.revoke();
+    expect(api.revokeHarnessBinding).not.toHaveBeenCalled();
+    confirm.mockResolvedValueOnce("confirm");
+    api.revokeHarnessBinding.mockResolvedValueOnce(undefined);
+    await state.revoke();
+    expect(api.revokeHarnessBinding).toHaveBeenCalledWith(40);
+    expect(state.validCount.value).toBe(0);
+    state.history.value = true;
+    expect(state.visible.value).toHaveLength(1);
+  });
   it("only syncs the linked run's active binding and currently accepted nonempty revision", async () => {
     const value = run();
     value.requirement = { id: 42, requirementNo: "REQ-42", name: "目标需求" };

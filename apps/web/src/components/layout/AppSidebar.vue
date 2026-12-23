@@ -14,7 +14,7 @@ defineProps<{
       <span>superPM<small>workbench</small></span>
     </RouterLink>
     <nav class="navigation" aria-label="主导航">
-      <RouterLink to="/home" class="nav-item" title="首页">
+      <RouterLink to="/home" class="nav-item" title="首页" aria-label="首页">
         <el-icon aria-hidden="true"><HomeOutlined /></el-icon>
         <span>首页</span>
       </RouterLink>
@@ -24,6 +24,7 @@ defineProps<{
         :to="item.path"
         class="nav-item"
         :title="item.label"
+        :aria-label="item.label"
       >
         <el-icon aria-hidden="true"><component :is="item.icon" /></el-icon>
         <span>{{ item.label }}</span>

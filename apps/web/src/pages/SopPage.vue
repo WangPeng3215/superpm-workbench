@@ -38,6 +38,7 @@ import { errorMessage } from "../api/client";
 import SopDefinitionEditor from "../features/sop/SopDefinitionEditor.vue";
 import SopHarnessBindings from "../features/sop/SopHarnessBindings.vue";
 import SopRunDetail from "../features/sop/SopRunDetail.vue";
+import "../features/sop/sop-review.css";
 import SopVersionHistory from "../features/sop/SopVersionHistory.vue";
 import SopFeedbackPanel from "../features/sop/SopFeedbackPanel.vue";
 import SopWorkflowList from "../features/sop/SopWorkflowList.vue";
@@ -56,13 +57,32 @@ const runLoading = ref(false);
 const runError = ref("");
 const selectedRun = ref<SopRun | null>(null);
 const definitionEditor = ref<InstanceType<typeof SopDefinitionEditor>>();
-const activeTab = ref("configuration");
+const reviewOpen = ref(false);
+const reviewKind = ref<"history" | "feedback">("history");
+const feedbackPanel = ref<InstanceType<typeof SopFeedbackPanel>>();
+const historyPanel = ref<InstanceType<typeof SopVersionHistory>>();
+function closeReview(done: () => void) {
+  if (historyPanel.value?.busy) return;
+  if (feedbackPanel.value) void feedbackPanel.value.requestClose(done);
+  else done();
+}
+function showFeedbackRun(id: number) {
+  reviewOpen.value = false;
+  void openRun(id);
+}
+function finishRestore() {
+  reviewOpen.value = false;
+  if (runIdFromQuery.value) void returnToEditor();
+}
 const recordsOpen = ref(false);
 const recordsLoading = ref(false);
 const recordsError = ref("");
 async function showRecords() {
   recordsOpen.value = true;
   keyword.value = "";
+  await refreshRuns();
+}
+async function refreshRuns() {
   recordsError.value = "";
   if (recordsLoading.value) return;
   recordsLoading.value = true;
@@ -78,12 +98,17 @@ async function showRecords() {
 function returnToEditor() {
   const query = { ...route.query };
   delete query.run;
-  activeTab.value = "configuration";
+
   return router.replace({ path: "/sop", query });
 }
 function changeSection(key: string) {
   if (key === "configuration") void returnToEditor();
-  else activeTab.value = key;
+  else if (key === "bindings") globalBindingsOpen.value = true;
+  else if (key === "history" || key === "feedback") {
+    reviewKind.value = key;
+    reviewOpen.value = true;
+    if (key === "feedback") void refreshRuns();
+  }
 }
 function acceptRun(value: SopRun) {
   if (disposed || (runIdFromQuery.value && value.id !== runIdFromQuery.value))
@@ -115,9 +140,7 @@ async function toggleFocus() {
   if (focused.value) studio.value?.focus({ preventScroll: true });
   else focusMore();
 }
-watch(activeTab, () => {
-  focused.value = false;
-});
+
 const moreButton = ref<{ $el: HTMLButtonElement }>();
 function focusMore() {
   moreButton.value?.$el.focus({ preventScroll: true });
@@ -128,6 +151,11 @@ const lifecyclePending = ref(false);
 const configurationDirty = ref(false);
 const workflowPickerOpen = ref(false);
 const globalBindingsOpen = ref(false);
+const harnessPanel = ref<InstanceType<typeof SopHarnessBindings>>();
+function closeBindings(done: () => void) {
+  if (harnessPanel.value) void harnessPanel.value.requestClose(done);
+  else done();
+}
 const keyword = ref("");
 const selectedId = ref(
   typeof route.query.workflowId === "string" ? route.query.workflowId : null,
@@ -170,7 +198,6 @@ const sections = {
 };
 const editing = computed(
   () =>
-    activeTab.value === "configuration" &&
     !runIdFromQuery.value &&
     !!selectedWorkflow.value &&
     selectedWorkflow.value.id === selectedId.value,
@@ -178,11 +205,7 @@ const editing = computed(
 const workflowLabel = computed(() => {
   const id = selectedId.value;
   if (!id) return "选择工作流";
-  if (
-    activeTab.value === "configuration" &&
-    runIdFromQuery.value &&
-    selectedRun.value?.id === runIdFromQuery.value
-  )
+  if (runIdFromQuery.value && selectedRun.value?.id === runIdFromQuery.value)
     return selectedRun.value.workflowName || selectedRun.value.definition.name;
   const detail = selectedWorkflow.value;
   if (detail?.id === id) {
@@ -463,7 +486,6 @@ async function installWorkflow(value: SopWorkflowDetail) {
     path: "/sop",
     query,
   });
-  activeTab.value = "configuration";
 }
 async function createWorkflow() {
   if (!(await prepareLifecycle())) return;
@@ -610,7 +632,7 @@ async function refresh() {
 }
 async function openRun(id: number) {
   recordsOpen.value = false;
-  activeTab.value = "configuration";
+
   if (runIdFromQuery.value === id) return loadRun(id);
   await router.replace({
     path: "/sop",
@@ -645,9 +667,9 @@ function acceptTemplate(value: SopTemplate) {
     overview.value.template = value;
 }
 watch(
-  [runIdFromQuery, activeTab],
-  ([id, tab], _, cleanup) => {
-    if (!id || tab !== "configuration") return;
+  runIdFromQuery,
+  (id, _, cleanup) => {
+    if (!id) return;
     const timer = setInterval(() => {
       const current = selectedRun.value;
       if (
@@ -665,7 +687,6 @@ watch(
 );
 watch(runIdFromQuery, (id) => {
   if (id) {
-    activeTab.value = "configuration";
     void loadRun(id);
   } else {
     clearRunSelection();
@@ -709,7 +730,7 @@ onMounted(async () => {
     tabindex="-1"
     @keydown.esc.self="focused && toggleFocus()"
     :class="{
-      'is-configuring': activeTab === 'configuration',
+      'is-configuring': true,
       'is-focused': focused,
     }"
   >
@@ -832,13 +853,13 @@ onMounted(async () => {
           >
         </span>
         <span v-else-if="selectedWorkflow" class="sop-current-section">{{
-          activeTab === "configuration" && runIdFromQuery
+          runIdFromQuery
             ? "运行 #" +
               runIdFromQuery +
               (selectedRun?.id === runIdFromQuery
                 ? " · v" + selectedRun.sopVersion
                 : "")
-            : sections[activeTab as keyof typeof sections]
+            : sections.configuration
         }}</span>
       </div>
       <div class="sop-studio-heading-actions">
@@ -942,10 +963,7 @@ onMounted(async () => {
                 <el-dropdown-item
                   v-for="(label, key) in sections"
                   :key="key"
-                  :disabled="
-                    activeTab === key &&
-                    !(key === 'configuration' && runIdFromQuery)
-                  "
+                  :disabled="key === 'configuration' && !runIdFromQuery"
                   @click="changeSection(key)"
                   >{{ label }}</el-dropdown-item
                 >
@@ -1040,10 +1058,11 @@ onMounted(async () => {
     <el-drawer
       v-model="globalBindingsOpen"
       title="Harness 授权"
-      size="min(760px, 100vw)"
-      class="sop-workflow-drawer"
+      size="min(620px, 100vw)"
+      :before-close="closeBindings"
+      class="sop-access-drawer"
     >
-      <SopHarnessBindings v-if="globalBindingsOpen" />
+      <SopHarnessBindings ref="harnessPanel" v-if="globalBindingsOpen" />
     </el-drawer>
     <div v-if="error" class="sop-error" role="alert">
       <p>{{ error }}</p>
@@ -1078,11 +1097,7 @@ onMounted(async () => {
       v-if="overview && selectedWorkflow && selectedWorkflow.id === selectedId"
       class="sop-studio-tabs"
     >
-      <section
-        id="pane-configuration"
-        v-show="activeTab === 'configuration'"
-        class="sop-studio-pane"
-      >
+      <section id="pane-configuration" class="sop-studio-pane">
         <div v-show="!runIdFromQuery" class="sop-draft-layer">
           <SopDefinitionEditor
             @records="showRecords"
@@ -1122,38 +1137,37 @@ onMounted(async () => {
           </div>
         </template>
       </section>
-      <section
-        id="pane-history"
-        v-show="activeTab === 'history'"
-        class="sop-studio-pane"
+      <el-drawer
+        v-model="reviewOpen"
+        :title="sections[reviewKind]"
+        size="min(700px, 100vw)"
+        append-to-body
+        class="sop-review-drawer"
+        :before-close="closeReview"
+        destroy-on-close
       >
         <SopVersionHistory
+          v-if="reviewKind === 'history'"
           :key="selectedWorkflow.id"
+          ref="historyPanel"
           :workflow-id="selectedWorkflow.id"
           :template="selectedWorkflow.template"
           :configuration-dirty="configurationDirty"
           @restored="acceptTemplate"
+          @finished="finishRestore"
         />
-      </section>
-      <section
-        id="pane-bindings"
-        v-show="activeTab === 'bindings'"
-        class="sop-studio-pane"
-      >
-        <SopHarnessBindings />
-      </section>
-      <section
-        id="pane-feedback"
-        v-show="activeTab === 'feedback'"
-        class="sop-studio-pane"
-      >
         <SopFeedbackPanel
-          :key="selectedWorkflow.id"
+          v-else
+          ref="feedbackPanel"
+          :key="'feedback-' + selectedWorkflow.id"
           :workflow-id="selectedWorkflow.id"
           :runs="workflowRuns"
-          @open-run="openRun"
+          :workflow-name="selectedWorkflow.name"
+          :runs-error="recordsError"
+          :current-run-id="runIdFromQuery ?? undefined"
+          @open-run="showFeedbackRun"
         />
-      </section>
+      </el-drawer>
     </div>
     <section
       v-else-if="overview && runIdFromQuery"

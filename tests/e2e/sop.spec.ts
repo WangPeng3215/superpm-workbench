@@ -87,6 +87,9 @@ test.afterAll(async () => {
 });
 
 type HarnessCommand =
+  | "get-workflow"
+  | "update-workflow"
+  | "create-workflow"
   | "takeover"
   | "start"
   | "resume"
@@ -304,16 +307,17 @@ test("空白工作流编排十三节点，按模式执行并保持跨工作流�
     await api.get("/api/sop/workflows/" + workflowId)
   ).json()) as SopWorkflowDetail;
   await chooseAction(page, "Harness 授权");
-  await page
-    .getByRole("button", { name: "签发 Harness 授权", exact: true })
-    .click();
+  await page.getByRole("button", { name: "新建授权", exact: true }).click();
+  await page.getByRole("button", { name: "签发授权", exact: true }).click();
+  await page.getByRole("button", { name: "显示密钥", exact: true }).click();
   const tokenLine = await page.locator(".sop-harness-token").textContent();
   const token = tokenLine!.split("=")[1]!;
   expect(token).toMatch(/^sop_harness_[A-Za-z0-9_-]{43}$/);
-  await page
-    .getByRole("dialog", { name: "保存 Harness 授权" })
-    .getByRole("button", { name: "已保存，关闭", exact: true })
-    .click();
+  await page.getByRole("button", { name: "已保存，返回列表" }).click();
+  await page.locator(".sop-access-drawer .el-drawer__close-btn").click();
+  await expect(
+    page.getByRole("dialog", { name: "Harness 授权", exact: true }),
+  ).not.toBeVisible();
   expect(await page.locator(".sop-page").textContent()).not.toContain(token);
   const payload = {
     workflowId,
@@ -538,16 +542,17 @@ test("真实 bridge 检查 MCP 阻断评审、回报等待并在同一环境重�
   workflow = (await published.json()) as SopWorkflowDetail;
   await page.goto(`${url}/sop?workflowId=${workflow.id}`);
   await chooseAction(page, "Harness 授权");
-  await page
-    .getByRole("button", { name: "签发 Harness 授权", exact: true })
-    .click();
+  await page.getByRole("button", { name: "新建授权", exact: true }).click();
+  await page.getByRole("button", { name: "签发授权", exact: true }).click();
+  await page.getByRole("button", { name: "显示密钥", exact: true }).click();
   const tokenLine = await page.locator(".sop-harness-token").textContent();
   const token = tokenLine!.split("=")[1]!;
   expect(token).toMatch(/^sop_harness_[A-Za-z0-9_-]{43}$/);
-  await page
-    .getByRole("dialog", { name: "保存 Harness 授权" })
-    .getByRole("button", { name: "已保存，关闭", exact: true })
-    .click();
+  await page.getByRole("button", { name: "已保存，返回列表" }).click();
+  await page.locator(".sop-access-drawer .el-drawer__close-btn").click();
+  await expect(
+    page.getByRole("dialog", { name: "Harness 授权", exact: true }),
+  ).not.toBeVisible();
   const started = await bridge("start", token, {
     workflowId: workflow.id,
     title: "环境能力检查演练",
@@ -670,7 +675,68 @@ test("真实 bridge 检查 MCP 阻断评审、回报等待并在同一环境重�
   expect(errors).toEqual([]);
 });
 
-test("没有工作流时仍可打开账号的 Harness 授权管理", async ({ page }) => {
+test("授权抽屉按用途签发，取消不保存，撤销需确认", async ({ page }) => {
+  await page.context().request.post(url + "/api/auth/login", {
+    data: { username: "admin", password: "admin123" },
+  });
+  await page.route("**/api/sop", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      json: { ...(await response.json()), workflows: [], runs: [] },
+    });
+  });
+  await page.goto(url + "/sop");
+  await page
+    .getByRole("button", { name: "Harness 授权管理", exact: true })
+    .click();
+  const drawer = page.locator(".sop-access-drawer");
+  const button = (name: string) =>
+    drawer.getByRole("button", { name, exact: true });
+  const label = "集成测试 " + Date.now();
+  await button("新建授权").click();
+  await drawer.getByRole("textbox", { name: "授权名称" }).fill(label);
+  await button("编排工作流").click();
+  await expect(
+    drawer.getByRole("switch", { name: "新授权 · SOP 执行" }),
+  ).not.toBeChecked();
+  await expect(
+    drawer.getByRole("switch", { name: "新授权 · 需求读取" }),
+  ).not.toBeChecked();
+  await button("签发授权").click();
+  await expect(drawer.locator(".sop-harness-token")).toContainText("••••");
+  await button("已保存，返回列表").click();
+  const manage = drawer.getByRole("button", {
+    name: new RegExp("管理 " + label),
+  });
+  await manage.click();
+  await button("只执行").click();
+  await button("取消").click();
+  await manage.click();
+  await expect(button("编排工作流")).toHaveAttribute("aria-pressed", "true");
+  await button("编排并执行").click();
+  await button("保存修改").click();
+  await button("刷新授权").click();
+  await manage.click();
+  await expect(button("编排并执行")).toHaveAttribute("aria-pressed", "true");
+  await page.setViewportSize({ width: 375, height: 740 });
+  await expect
+    .poll(() => drawer.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+    .toBe(true);
+  await button("撤销授权").click();
+  await page
+    .locator(".el-message-box")
+    .getByRole("button", { name: "取消" })
+    .click();
+  await button("撤销授权").click();
+  await page.getByRole("button", { name: "确认撤销" }).click();
+  await expect(manage).toHaveCount(0);
+  await drawer.getByRole("button", { name: /已失效/ }).click();
+  await expect(drawer.getByText(label, { exact: true })).toBeVisible();
+});
+
+test("没有工作流时仍可打开账号的 Harness 授权管理并通过 MCP 创建草稿", async ({
+  page,
+}) => {
   await page.context().request.post(url + "/api/auth/login", {
     data: { username: "admin", password: "admin123" },
   });
@@ -696,6 +762,58 @@ test("没有工作流时仍可打开账号的 Harness 授权管理", async ({ pa
   await expect(
     drawer.getByRole("button", { name: "刷新授权", exact: true }),
   ).toBeVisible();
+  await drawer.getByRole("button", { name: "新建授权", exact: true }).click();
+  const createSwitch = drawer.getByRole("switch", {
+    name: "新授权 · SOP 创建",
+  });
+  await expect(createSwitch).not.toBeChecked();
+  await createSwitch.locator("..").click();
+  await expect(createSwitch).toBeChecked();
+  const editSwitch = drawer.getByRole("switch", { name: "新授权 · SOP 修改" });
+  await expect(editSwitch).not.toBeChecked();
+  await editSwitch.locator("..").click();
+  await expect(editSwitch).toBeChecked();
+  await drawer.getByRole("button", { name: "签发授权", exact: true }).click();
+  await page.getByRole("button", { name: "显示密钥", exact: true }).click();
+  const tokenLine = await page.locator(".sop-harness-token").textContent();
+  await page.getByRole("button", { name: "已保存，返回列表" }).click();
+  await expect(page.locator(".sop-harness-token")).toHaveCount(0);
+  const draft = await bridge("create-workflow", tokenLine!.split("=")[1], {
+    name: "MCP 创建需求流程",
+    idempotencyKey: "e2e-create-draft",
+    nodes: [
+      {
+        id: "review",
+        name: "检查验收条件",
+        goal: "明确验收范围",
+        prompt: "核对验收条件",
+        input: "需求",
+        output: "清单",
+        completion: "逐项确认",
+      },
+    ],
+  });
+  expect(draft.code, JSON.stringify(draft.data)).toBe(0);
+  await page.unroute("**/api/sop");
+  await page.goto(url + draft.data.editPath);
+  await expect(page.locator(".sop-canvas-node")).toContainText("检查验收条件");
+  const workflowId = draft.data.workflowId;
+  const token = tokenLine!.split("=")[1];
+  const read = await bridge("get-workflow", token, { workflowId });
+  expect(read.code).toBe(0);
+  const saved = await bridge("update-workflow", token, {
+    workflowId,
+    expectedVersion: read.data.draftVersion,
+    nodeChanges: [
+      { id: "review", name: "人工复核验收条件", executionMode: "human" },
+    ],
+  });
+  expect(saved.code, JSON.stringify(saved.data)).toBe(0);
+  expect(saved.data.editPath).toBe(draft.data.editPath);
+  await page.reload();
+  await expect(page.locator(".sop-canvas-node")).toContainText(
+    "人工复核验收条件",
+  );
 });
 
 test("Harness 驱动 SOP，superPM 管理版本、授权和画布运行记录", async ({
@@ -739,19 +857,20 @@ test("Harness 驱动 SOP，superPM 管理版本、授权和画布运行记录", 
 
   // Binding secrets are displayed once and then passed to the local bridge via stdin.
   await chooseAction(page, "Harness 授权");
-  await page
-    .getByRole("button", { name: "签发 Harness 授权", exact: true })
-    .click();
+  await page.getByRole("button", { name: "新建授权", exact: true }).click();
+  await page.getByRole("button", { name: "签发授权", exact: true }).click();
+  await page.getByRole("button", { name: "显示密钥", exact: true }).click();
   const tokenLine = await page.locator(".sop-harness-token").textContent();
   expect(tokenLine).toMatch(
     /^SUPERPM_SOP_HARNESS_TOKEN=sop_harness_[A-Za-z0-9_-]{43}$/,
   );
   const token = tokenLine!.split("=")[1];
-  await page
-    .getByRole("dialog", { name: "保存 Harness 授权" })
-    .getByRole("button", { name: "已保存，关闭", exact: true })
-    .click();
-  await expect(page.locator(".sop-harness-token")).toHaveText("");
+  await page.getByRole("button", { name: "已保存，返回列表" }).click();
+  await page.locator(".sop-access-drawer .el-drawer__close-btn").click();
+  await expect(
+    page.getByRole("dialog", { name: "Harness 授权", exact: true }),
+  ).not.toBeVisible();
+  await expect(page.locator(".sop-harness-token")).toHaveCount(0);
   expect(await page.locator(".sop-page").textContent()).not.toContain(token);
 
   const overviewResponse = await api.get("/api/sop");
@@ -918,7 +1037,8 @@ test("Harness 驱动 SOP，superPM 管理版本、授权和画布运行记录", 
   await expect(page.getByLabel("SOP 干预反馈")).toContainText(
     "演练：回看问题定义",
   );
-  await chooseAction(page, "SOP 配置");
+  await page.locator(".sop-review-drawer .el-drawer__close-btn").click();
+  await expect(page.locator(".sop-review-drawer")).not.toBeVisible();
   await page.getByRole("button", { name: "运行记录", exact: true }).click();
   await page
     .locator(".sop-run-button")
@@ -1028,6 +1148,7 @@ test("结构化干预反馈按运行和证据条件筛选并复制当前证据",
   };
 
   // Repeat is an explicit manual review record; the linear SOP has no repeat transition.
+  await panel.getByRole("button", { name: "新增反馈" }).click();
   await choose("反馈关联运行", "#" + firstRun.id + " " + firstRun.title);
   await choose("手动反馈类型", "重复执行");
   const repeatReason = "E2E 筛选排除：人工记录再次核对需求";
@@ -1038,7 +1159,8 @@ test("结构化干预反馈按运行和证据条件筛选并复制当前证据",
   await panel.getByRole("button", { name: "记录反馈", exact: true }).click();
   await expect(items.filter({ hasText: repeatReason })).toHaveCount(1);
 
-  await panel.getByLabel("运行筛选", { exact: true }).fill(String(firstRun.id));
+  await panel.getByRole("button", { name: "筛选", exact: true }).click();
+  await choose("运行筛选", "#" + firstRun.id + " " + firstRun.title);
   expect((await apply()).get("runId")).toBe(String(firstRun.id));
   await expect(items).toHaveCount(3);
   await expect(items.filter({ hasText: otherRunReason })).toHaveCount(0);
@@ -1083,7 +1205,7 @@ test("结构化干预反馈按运行和证据条件筛选并复制当前证据",
   await apply();
   await expect(items).toHaveCount(0);
   await expect(
-    panel.getByText("暂时没有干预反馈", { exact: true }),
+    panel.getByText("没有符合条件的反馈", { exact: true }),
   ).toBeVisible();
   await choose("节点筛选", "需求接收与澄清");
   await choose("SOP 版本筛选", "SOP v" + secondRun.sopVersion);
@@ -1207,35 +1329,17 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
   await expect(history).toBeVisible();
   await expect(history.getByText("12 个节点", { exact: true })).toBeVisible();
   await expect(history.getByRole("heading", { level: 3 })).toHaveText(
-    "SOP v" + secondVersion + " 与当前发布配置比较",
+    "v" + firstVersion + " → 当前发布 v" + secondVersion,
   );
-  const versionList = history.locator("aside[aria-label='已发布版本']");
+  await history
+    .getByRole("combobox", { name: "历史版本", exact: true })
+    .click();
   await expect(
-    versionList.getByRole("button").filter({
-      has: page.getByText("SOP v" + firstVersion, { exact: true }),
+    page.getByRole("option", {
+      name: new RegExp("^v" + secondVersion + " .*当前"),
     }),
   ).toBeVisible();
-  await expect(
-    versionList.getByRole("button").filter({
-      has: page.getByText("SOP v" + secondVersion, { exact: true }),
-    }),
-  ).toContainText("当前发布版本");
-
-  const firstVersionResponse = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname ===
-      `/api/sop/workflows/legacy-1/versions/${firstVersion}`,
-  );
-  await versionList
-    .getByRole("button")
-    .filter({
-      has: page.getByText("SOP v" + firstVersion, { exact: true }),
-    })
-    .click();
-  expect((await firstVersionResponse).status()).toBe(200);
-  await expect(history.getByRole("heading", { level: 3 })).toHaveText(
-    "SOP v" + firstVersion + " 与当前发布配置比较",
-  );
+  await page.keyboard.press("Escape");
   const rows = history.locator(".sop-version-diff-list > li");
   await expect(rows).toHaveCount(12);
   for (let index = 0; index < 12; index += 1) {
@@ -1250,7 +1354,8 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
     );
   }
 
-  await chooseAction(page, "SOP 配置");
+  await page.locator(".sop-review-drawer .el-drawer__close-btn").click();
+  await expect(page.locator(".sop-review-drawer")).not.toBeVisible();
   await chooseAction(page, "工作流设置");
   const editorName = page.getByLabel("工作流名称", { exact: true });
   const unsavedName = secondTemplate.draft.name + " · 未保存历史草稿";
@@ -1272,7 +1377,8 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
   await history.getByRole("button", { name: "刷新版本", exact: true }).click();
   expect((await refreshedVersion).status()).toBe(200);
   await expect(restoreButton).toBeDisabled();
-  await chooseAction(page, "SOP 配置");
+  await page.locator(".sop-review-drawer .el-drawer__close-btn").click();
+  await expect(page.locator(".sop-review-drawer")).not.toBeVisible();
   await expect(editorName).toHaveValue(unsavedName);
   const stillPublished = (await (
     await api.get("/api/sop")
@@ -1296,7 +1402,7 @@ test("SOP 历史版本可查看十二节点差异并恢复为草稿", async ({ p
     .getByRole("button", { name: "恢复到草稿", exact: true })
     .click();
   expect((await restoreResponse).status()).toBe(200);
-  await chooseAction(page, "SOP 配置");
+  await expect(history).not.toBeVisible();
   await page.getByRole("button", { name: "节点配置", exact: true }).click();
   await expect(page.getByLabel("节点名称", { exact: true })).toHaveValue(
     firstDefinition.nodes[0].name,

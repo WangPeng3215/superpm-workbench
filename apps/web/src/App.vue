@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import type { FormInstance, FormRules } from "element-plus";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -31,6 +31,17 @@ import {
 
 const route = useRoute();
 const router = useRouter();
+function shouldCollapseSidebar() {
+  // Allow a little extra width around the half-screen snap position.
+  return window.innerWidth <= Math.max(1280, window.screen.availWidth * 0.52);
+}
+const compactSidebar = ref(shouldCollapseSidebar());
+function updateSidebar() {
+  compactSidebar.value = shouldCollapseSidebar();
+}
+onMounted(() => window.addEventListener("resize", updateSidebar));
+onUnmounted(() => window.removeEventListener("resize", updateSidebar));
+
 const connected = ref(false);
 const bareLayout = computed(() => Boolean(route.meta.public || route.meta.standalone));
 const cacheTabs = computed(() =>
@@ -180,7 +191,10 @@ async function submitChangePassword() {
   <div
     v-else
     class="app-layout"
-    :class="{ 'is-sop-workspace': route.path === '/sop' }"
+    :class="{
+      'is-sop-workspace': route.path === '/sop',
+      'is-compact-sidebar': compactSidebar,
+    }"
   >
     <AppSidebar :items="navigation" />
     <div class="main-layout">

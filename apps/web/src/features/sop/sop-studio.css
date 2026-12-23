@@ -144,14 +144,7 @@ html.dark .sop-studio {
   height: 100%;
   min-height: 0;
 }
-.sop-studio-tabs #pane-history,
-.sop-studio-tabs #pane-bindings,
-.sop-studio-tabs #pane-feedback {
-  padding: 20px;
-}
-.sop-studio-tabs .sop-version-history {
-  margin-top: 0;
-}
+
 .sop-studio > .sop-error {
   flex: none;
   margin: 8px 16px;

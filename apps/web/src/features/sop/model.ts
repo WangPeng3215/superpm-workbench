@@ -27,6 +27,8 @@ export interface SopDefinitionDiffChange {
     | "skillIds"
     | "mcpIds"
     | "enabled"
+    | "nextIds"
+    | "branch"
     | "skippable";
   label: string;
   oldValue: string | string[] | boolean;
@@ -56,8 +58,33 @@ const diffFields = [
   ["mcpIds", "调用 MCP"],
   ["enabled", "启用状态"],
   ["skippable", "可跳过"],
+  ["nextIds", "后续连线"],
+  ["branch", "分支条件"],
 ] as const;
 
+function compareField(node: SopNode, field: SopDefinitionDiffChange["field"]) {
+  if (field === "enabled") return node.enabled ?? true;
+  if (field === "mcpIds") return node.mcpIds ?? [];
+  if (field === "nextIds") return node.nextIds ?? "按顺序连接";
+  if (field === "branch") {
+    const b = node.branch;
+    if (!b) return "无分支条件";
+    const op = { contains: "包含", equals: "等于", excludes: "不包含" }[
+      b.operator
+    ];
+    return (
+      (b.source === "brief" ? "任务描述" : "已确认产物") +
+      op +
+      "「" +
+      b.value +
+      "」" +
+      "，否则转到 " +
+      b.otherwiseId +
+      (b.joinId ? "，汇合于 " + b.joinId : "")
+    );
+  }
+  return node[field];
+}
 export function diffSopDefinitions(
   oldDefinition: SopDefinitionInput,
   newDefinition: SopDefinitionInput,
@@ -81,18 +108,8 @@ export function diffSopDefinitions(
         ? []
         : diffFields.flatMap(([field, label]) => {
             // New definitions omit the legacy enabled flag; absent means participating in the ordered flow.
-            const oldValue =
-              field === "enabled"
-                ? (oldNode.enabled ?? true)
-                : field === "mcpIds"
-                  ? (oldNode.mcpIds ?? [])
-                  : oldNode[field];
-            const newValue =
-              field === "enabled"
-                ? (newNode.enabled ?? true)
-                : field === "mcpIds"
-                  ? (newNode.mcpIds ?? [])
-                  : newNode[field];
+            const oldValue = compareField(oldNode, field);
+            const newValue = compareField(newNode, field);
             return JSON.stringify(oldValue) === JSON.stringify(newValue)
               ? []
               : [{ field, label, oldValue, newValue }];

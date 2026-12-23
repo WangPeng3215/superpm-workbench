@@ -1,7 +1,5 @@
 /* The SOP workspace skin stays on its route wrapper so other pages keep their shell. */
 .is-sop-workspace {
-  --sidebar-w: 208px;
-  --app-header-h: 52px;
   --sop-shell-page: #f5f8ff;
   --sop-shell-sidebar: #f7f9ff;
   --sop-shell-surface: #fffefd;
@@ -91,25 +89,7 @@ html.dark .is-sop-workspace {
   box-shadow: var(--sop-shell-tab-shadow);
 }
 
-@media (min-width: 1025px) {
-  .is-sop-workspace .sidebar {
-    padding-inline: 14px;
-  }
-
-  .is-sop-workspace .navigation {
-    margin-top: 28px;
-  }
-
-  .is-sop-workspace .nav-item {
-    min-height: 44px;
-  }
-}
-
 @media (max-width: 560px) {
-  .is-sop-workspace {
-    --app-header-h: 50px;
-  }
-
   .is-sop-workspace .page-content {
     padding: 0 8px 10px;
   }
