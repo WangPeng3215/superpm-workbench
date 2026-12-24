@@ -24,16 +24,14 @@
   min-height: 0;
   max-width: none;
   padding-bottom: 0;
-  border: 1px solid var(--sop-line);
-  border-radius: var(--sop-radius-panel);
   background: var(--sop-surface);
   overflow: hidden;
 }
 html.dark .sop-studio {
-  --sop-surface: #192338;
-  --sop-canvas: #131d30;
-  --sop-line: #334564;
-  --sop-dot: #283b59;
+  --sop-surface: var(--bg-surface);
+  --sop-canvas: #000;
+  --sop-line: var(--border-base);
+  --sop-dot: #292929;
   --sop-connector: #648bc8;
   --sop-primary: #8ab4ff;
   --sop-primary-soft: #263958;
