@@ -326,3 +326,57 @@ for (const width of [320, 390]) {
     });
   }
 }
+
+test("更新线路先测试再保存，本地更新须确认后才交给安装器", async ({ page }) => {
+  await mockUpdateStatus(page, { canManageUpdates: true });
+  let saved: unknown;
+  let install: unknown;
+  await page.route("**/api/update/network", async (route) => {
+    if (route.request().method() === "POST")
+      saved = route.request().postDataJSON();
+    await route.fulfill({ json: saved ?? { mode: "auto", proxy: "" } });
+  });
+  await page.route("**/api/update/diagnose", (route) =>
+    route.fulfill({
+      json: [
+        {
+          route: "手动代理",
+          ok: true,
+          elapsedMs: 200,
+          message: "清单和更新包可访问",
+        },
+      ],
+    }),
+  );
+  const localId = "fe84b70e-179a-4e68-8db6-037c88538b49";
+  await page.route("**/api/update/local", (route) =>
+    route.fulfill({ json: { result: { ...checkResult, localId } } }),
+  );
+  await page.route("**/api/update/install", async (route) => {
+    install = route.request().postDataJSON();
+    await route.fulfill({ status: 202, json: { accepted: true } });
+  });
+  await page.goto("/settings");
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("网络诊断").click();
+  await page.getByText("手动代理", { exact: true }).click();
+  const proxy = "socks5://127.0.0.1:1080";
+  await page.getByPlaceholder("http://127.0.0.1:7890").fill(proxy);
+  await button("测试连接").click();
+  await expect(
+    page.getByText("清单和更新包可访问", { exact: true }),
+  ).toBeVisible();
+  expect(saved).toBeUndefined();
+  await button("保存设置").click();
+  await expect.poll(() => saved).toEqual({ mode: "manual", proxy });
+  await button("本地更新").click();
+  await expect(page.getByText("确认安装更新", { exact: true })).toBeVisible();
+  await button("取消").click();
+  expect(install).toBeUndefined();
+  await button("安装本地包 v1.4.2").click();
+  await button("开始更新").click();
+  await expect
+    .poll(() => install)
+    .toEqual({ version: "1.4.2", localId, force: false });
+});

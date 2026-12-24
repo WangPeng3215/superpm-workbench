@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import {
+  createReadStream,
+  statSync,
   createWriteStream,
   existsSync,
   mkdirSync,
@@ -15,6 +17,9 @@ import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import {
+  updateNetworkSchema,
+  type UpdateNetwork,
+  type UpdateProbe,
   UPDATE_DEFAULT_MANIFEST_URL,
   updateAllowedHosts,
   updateManifestSchema,
@@ -29,6 +34,15 @@ import {
 import { activeUpdateLock, listMcpProcesses } from "../runtime/state.js";
 import { DomainError } from "./requirements.js";
 
+import {
+  fetchUpdate,
+  updateRoutes,
+  transportError,
+  TransferError,
+  type Route,
+} from "./update-network.js";
+import { localManifest, pickUpdateZip, stageLocal } from "./update-local.js";
+import { setTimeout as delay } from "node:timers/promises";
 const ALLOWED_HOSTS = new Set<string>(updateAllowedHosts);
 const MANIFEST_MAX_BYTES = 1024 * 1024;
 const ARTIFACT_MAX_BYTES = 1024 * 1024 * 1024;
@@ -38,6 +52,7 @@ const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 export type UpdateFetch = (
   input: string | URL,
   init?: RequestInit,
+  route?: Route,
 ) => Promise<Response>;
 
 export interface LaunchUpdaterInput {
@@ -61,6 +76,7 @@ export interface UpdateServiceOptions {
   isPackaged: boolean;
   manifestUrl?: string;
   fetchImpl?: UpdateFetch;
+  pickZip?: typeof pickUpdateZip;
   launchUpdater?: LaunchUpdater;
   platform?: string;
 }
@@ -188,6 +204,15 @@ export class UpdateService {
   private readonly manifestUrl: string;
   private readonly platform: string;
   private readonly fetchImpl: UpdateFetch;
+  private readonly pickZip: typeof pickUpdateZip;
+  private picking = false;
+  private local?: {
+    id: string;
+    path: string;
+    manifest: UpdateManifest;
+    source: string;
+  };
+  private preferred?: string;
   private readonly launchUpdater: LaunchUpdater;
   private installState: UpdateInstallState | null = null;
   private installTask: Promise<void> | null = null;
@@ -203,7 +228,11 @@ export class UpdateService {
     this.manifestUrl =
       options.manifestUrl?.trim() || UPDATE_DEFAULT_MANIFEST_URL;
     this.platform = options.platform ?? `${process.platform}-${process.arch}`;
-    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.fetchImpl =
+      options.fetchImpl ??
+      ((input, init, route) =>
+        fetchUpdate(String(input), init ?? {}, route ?? { label: "直连" }));
+    this.pickZip = options.pickZip ?? pickUpdateZip;
     this.launchUpdater = options.launchUpdater ?? launchDetached;
   }
 
@@ -319,9 +348,155 @@ export class UpdateService {
     return this.checkTask;
   }
 
+  network(): UpdateNetwork {
+    return (
+      readJson(
+        join(this.updatesDir(), "network.json"),
+        updateNetworkSchema,
+      ) ?? { mode: "auto", proxy: "" }
+    );
+  }
+  saveNetwork(config: UpdateNetwork) {
+    const setting = updateNetworkSchema.parse(config);
+    writeJsonAtomic(join(this.updatesDir(), "network.json"), setting);
+    this.preferred = undefined;
+    return setting;
+  }
+  private async transfer<T>(
+    task: (route: Route, attempt: number) => Promise<T>,
+  ) {
+    const routes = await updateRoutes(this.network());
+    routes.sort(
+      (a, b) =>
+        Number(b.label === this.preferred) - Number(a.label === this.preferred),
+    );
+    for (let i = 0; ; i++) {
+      const route = routes[i % routes.length];
+      try {
+        const result = await task(route, i);
+        this.preferred = route.label;
+        return result;
+      } catch (error) {
+        if (!(error instanceof TransferError)) throw error;
+        if (!error.retry || i >= 3)
+          throw new TransferError(
+            route.label +
+              " · " +
+              error.message +
+              (i ? "（已重试 " + i + " 次）" : ""),
+            false,
+            error.status,
+          );
+        await delay(400 * 2 ** i);
+      }
+    }
+  }
+  async diagnose(config: UpdateNetwork): Promise<UpdateProbe[]> {
+    const routes = await updateRoutes(updateNetworkSchema.parse(config));
+    return Promise.all(
+      routes.map(async (route) => {
+        const started = Date.now();
+        let phase = "版本清单";
+        try {
+          const source = this.allowedUrl(this.manifestUrl);
+          const m = await this.fetchManifest(source, route, 8000);
+          phase = "更新包";
+          const res = await this.fetchWithRedirects(
+            this.allowedUrl(m.update.url, source),
+            {
+              headers: { range: "bytes=0-0" },
+              signal: AbortSignal.timeout(8000),
+            },
+            route,
+          );
+          const reader = res.body?.getReader();
+          if (!reader) throw Error();
+          try {
+            if ((await reader.read()).done) throw Error();
+          } finally {
+            await reader.cancel().catch(() => {});
+          }
+          return {
+            route: route.label,
+            ok: true,
+            elapsedMs: Date.now() - started,
+            message: "清单和更新包可访问 · v" + m.version,
+          };
+        } catch (e) {
+          const message =
+            e instanceof TransferError || e instanceof DomainError
+              ? e.message
+              : transportError(e).message;
+          return {
+            route: route.label,
+            ok: false,
+            elapsedMs: Date.now() - started,
+            message: phase + " · " + message,
+          };
+        }
+      }),
+    );
+  }
+
+  async prepareLocal() {
+    if (
+      this.picking ||
+      this.installTask ||
+      activeUpdateLock(this.home) ||
+      this.installState?.status === "installing"
+    )
+      throw new DomainError("UPDATE_BUSY", "已有更新操作，请稍后重试", 409);
+    const support = this.support();
+    if (!support.supported)
+      throw new DomainError(
+        "UPDATE_UNSUPPORTED",
+        support.reason ?? "仅安装版可用",
+        409,
+      );
+    this.picking = true;
+    try {
+      const zip = await this.pickZip();
+      if (!zip) return null;
+      const cached = readJson<CachedManifest>(
+        this.cachePath(),
+        cacheFileSchema,
+      );
+      const manifest = await localManifest(zip, cached?.manifest);
+      this.assertCompatible(manifest);
+      const id = randomUUID();
+      const source = "本地更新包";
+      const result = this.summary(manifest, source);
+      if (!result.installable) return result;
+      const dir = join(this.updatesDir(), "local");
+      mkdirSync(dir, { recursive: true });
+      const path = join(dir, "pending.zip");
+      const staging = join(dir, id + ".tmp");
+      await stageLocal(zip, staging, manifest);
+      try {
+        renameSync(staging, path);
+      } finally {
+        rmSync(staging, { force: true });
+      }
+      this.local = { id, path, manifest, source };
+      return { ...result, localId: id };
+    } finally {
+      this.picking = false;
+    }
+  }
+
   private async performCheck(): Promise<UpdateCheckResult> {
     const source = this.allowedUrl(this.manifestUrl);
-    const manifest = await this.fetchManifest(source);
+    const manifest = await this.transfer((route) =>
+      this.fetchManifest(source, route),
+    ).catch((error) => {
+      if (error instanceof TransferError)
+        throw new DomainError(
+          "UPDATE_SOURCE_FAILED",
+          "无法读取更新源：" + error.message,
+          502,
+        );
+      throw error;
+    });
     this.assertCompatible(manifest);
     const checkedAt = new Date().toISOString();
     writeJsonAtomic(this.cachePath(), {
@@ -329,6 +504,16 @@ export class UpdateService {
       checkedAt,
       manifest,
     } satisfies CachedManifest);
+    return {
+      ...this.summary(manifest, source, checkedAt),
+      route: this.preferred,
+    };
+  }
+  private summary(
+    manifest: UpdateManifest,
+    source: string,
+    checkedAt = new Date().toISOString(),
+  ): UpdateCheckResult {
     const available =
       compareVersions(manifest.version, this.currentVersion) > 0;
     const blockedReason = available ? this.installBlockReason(manifest) : null;
@@ -349,7 +534,11 @@ export class UpdateService {
     };
   }
 
-  startInstall(request: { version: string; force: boolean }): {
+  startInstall(request: {
+    version: string;
+    force: boolean;
+    localId?: string;
+  }): {
     accepted: true;
   } {
     const support = this.support();
@@ -359,7 +548,7 @@ export class UpdateService {
         support.reason ?? "当前环境不支持应用内更新",
         409,
       );
-    if (this.installTask)
+    if (this.installTask || this.picking)
       throw new DomainError(
         "UPDATE_BUSY",
         "已有更新任务正在进行，请稍候。",
@@ -381,7 +570,15 @@ export class UpdateService {
         `已有更新正在进行（PID ${lock.pid}，开始于 ${lock.createdAt}），请稍候。`,
         409,
       );
-    const cached = readJson<CachedManifest>(this.cachePath(), cacheFileSchema);
+    const local = request.localId ? this.local : undefined;
+    if (request.localId && local?.id !== request.localId)
+      throw new DomainError(
+        "UPDATE_LOCAL_INVALID",
+        "本地文件已过期，请重新选择。",
+        409,
+      );
+    const cached =
+      local ?? readJson<CachedManifest>(this.cachePath(), cacheFileSchema);
     if (!cached)
       throw new DomainError(
         "UPDATE_NOT_CHECKED",
@@ -416,23 +613,16 @@ export class UpdateService {
 
     const target = cached.manifest.version;
     const downloadDir = join(this.downloadRoot(), target);
-    rmSync(this.downloadRoot(), { recursive: true, force: true });
+
     mkdirSync(downloadDir, { recursive: true });
     const archivePath = join(downloadDir, "update.zip");
-    writeJsonAtomic(this.installManifestPath(), {
-      ...cached.manifest,
-      update: {
-        ...cached.manifest.update,
-        url: pathToFileURL(archivePath).href,
-      },
-    });
     const startedAt = new Date().toISOString();
     this.installState = {
       status: "downloading",
       percent: 0,
       received: 0,
       total: cached.manifest.update.size,
-      message: "正在下载更新包",
+      message: local ? "正在校验本地更新包" : "正在下载更新包",
       version: target,
       startedAt,
       updatedAt: startedAt,
@@ -441,6 +631,7 @@ export class UpdateService {
       manifest: cached.manifest,
       source: cached.source,
       archivePath,
+      localPath: local?.path,
       force: request.force,
     }).finally(() => {
       this.installTask = null;
@@ -452,17 +643,25 @@ export class UpdateService {
     manifest: UpdateManifest;
     source: string;
     archivePath: string;
+    localPath?: string;
     force: boolean;
   }): Promise<void> {
     try {
-      const artifactUrl = this.allowedUrl(
-        new URL(input.manifest.update.url, input.source).toString(),
-      );
-      await this.downloadArtifact(
-        artifactUrl,
-        input.archivePath,
-        input.manifest.update,
-      );
+      if (input.localPath) {
+        rmSync(input.archivePath, { force: true });
+        await stageLocal(input.localPath, input.archivePath, input.manifest);
+        rmSync(input.localPath, { force: true });
+        this.local = undefined;
+      } else {
+        const artifactUrl = this.allowedUrl(
+          new URL(input.manifest.update.url, input.source).toString(),
+        );
+        await this.downloadArtifact(
+          artifactUrl,
+          input.archivePath,
+          input.manifest.update,
+        );
+      }
       this.setInstallState({
         status: "verifying",
         percent: 97,
@@ -473,6 +672,13 @@ export class UpdateService {
         throw new Error(
           `检测到 ${live.length} 个 MCP 进程正在运行，请关闭客户端后重试，或选择强制更新。`,
         );
+      writeJsonAtomic(this.installManifestPath(), {
+        ...input.manifest,
+        update: {
+          ...input.manifest.update,
+          url: pathToFileURL(input.archivePath).href,
+        },
+      });
       const runtimeNode = this.runtimeNode();
       const node = existsSync(runtimeNode) ? runtimeNode : process.execPath;
       this.setInstallState({
@@ -505,7 +711,13 @@ export class UpdateService {
         message: "更新器已启动，服务即将重启",
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "更新失败";
+      const message =
+        (error as NodeJS.ErrnoException)?.code &&
+        !(error instanceof DomainError)
+          ? transportError(error).message
+          : error instanceof Error
+            ? error.message
+            : "更新失败";
       this.installState = {
         ...(this.installState ?? {
           status: "failed",
@@ -522,7 +734,11 @@ export class UpdateService {
         error: message,
         updatedAt: new Date().toISOString(),
       };
-      rmSync(input.archivePath, { force: true });
+      try {
+        rmSync(input.archivePath, { force: true });
+      } catch {
+        /* 文件被占用时保留原始失败原因 */
+      }
     }
   }
 
@@ -540,63 +756,102 @@ export class UpdateService {
     target: string,
     artifact: { size: number; sha256: string },
   ): Promise<void> {
-    let response: Response;
-    try {
-      response = await this.fetchWithRedirects(url, {
-        headers: { "user-agent": "superpm-updater/1.0.0" },
-        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-      });
-    } catch (error) {
-      throw new DomainError(
-        "UPDATE_DOWNLOAD_FAILED",
-        `无法下载更新包：${error instanceof Error ? error.message : "网络异常"}`,
-        502,
-      );
-    }
-    if (!response.body)
-      throw new DomainError("UPDATE_DOWNLOAD_FAILED", "更新包响应为空。", 502);
-    const hash = createHash("sha256");
-    let received = 0;
-    let percent = 0;
+    const partial = target + "." + artifact.sha256 + ".part";
     const total = artifact.size;
-    const counter = new Transform({
-      transform: (chunk: Buffer, _encoding, callback) => {
-        received += chunk.length;
-        if (received > ARTIFACT_MAX_BYTES) {
-          callback(new Error("更新包超过大小限制"));
-          return;
+    const deadline = Date.now() + DOWNLOAD_TIMEOUT_MS;
+    let received = 0;
+    await this.transfer(async (route, attempt) => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0)
+        throw new TransferError("下载超时，重试时将继续下载", false);
+      const start = Date.now();
+      received = existsSync(partial) ? statSync(partial).size : 0;
+      if (received >= total) {
+        rmSync(partial, { force: true });
+        received = 0;
+      }
+      const message =
+        (attempt ? "第 " + attempt + "/3 次重试 · " : "") +
+        (received ? "继续下载" : "正在下载更新包");
+      this.setInstallState({
+        status: "downloading",
+        received,
+        percent: Math.floor((received / total) * 94),
+        route: route.label,
+        bytesPerSecond: 0,
+        message,
+      });
+      const response = await this.fetchWithRedirects(
+        url,
+        {
+          headers: {
+            "user-agent": "superpm-updater/1.0.0",
+            ...(received ? { range: "bytes=" + received + "-" } : {}),
+          },
+          signal: AbortSignal.timeout(remaining),
+        },
+        route,
+      ).catch((err) => {
+        if (err instanceof TransferError && err.status === 416 && received) {
+          rmSync(partial, { force: true });
+          throw new TransferError("服务器不支持续传，重新下载");
         }
-        hash.update(chunk);
-        const next = Math.min(94, Math.floor((received / total) * 94));
-        if (next !== percent) {
-          percent = next;
-          this.setInstallState({
-            status: "downloading",
-            percent: next,
-            received,
-            total,
-            message: "正在下载更新包",
-          });
+        throw err;
+      });
+      if (!response.body) throw new TransferError("更新包响应为空");
+      if (response.status === 206) {
+        if (
+          response.headers.get("content-range") !==
+          "bytes " + received + "-" + (total - 1) + "/" + total
+        ) {
+          await response.body.cancel();
+          rmSync(partial, { force: true });
+          throw new TransferError("续传位置不匹配，将重新下载");
         }
-        callback(null, chunk);
-      },
+      } else received = 0;
+      const offset = received;
+      let last = 0;
+      const counter = new Transform({
+        transform: (chunk: Buffer, _encoding, callback) => {
+          received += chunk.length;
+          if (received > total || received > ARTIFACT_MAX_BYTES)
+            return callback(new TransferError("更新包超过声明大小", false));
+          const now = Date.now();
+          if (now - last > 250 || received === total) {
+            last = now;
+            this.setInstallState({
+              percent: Math.floor((received / total) * 94),
+              received,
+              total,
+              message: offset ? "正在续传更新包" : "正在下载更新包",
+              bytesPerSecond: Math.round(
+                ((received - offset) * 1000) / Math.max(1, now - start),
+              ),
+            });
+          }
+          callback(null, chunk);
+        },
+      });
+      try {
+        await pipeline(
+          Readable.fromWeb(
+            response.body as import("node:stream/web").ReadableStream<Uint8Array>,
+          ),
+          counter,
+          createWriteStream(partial, {
+            flags: offset ? "a" : "w",
+            mode: 0o600,
+          }),
+        );
+      } catch (err) {
+        if (received > total) rmSync(partial, { force: true });
+        throw transportError(err);
+      }
+      if (received !== total)
+        throw new TransferError("下载中断，请重试以继续下载");
     });
-    try {
-      await pipeline(
-        Readable.fromWeb(
-          response.body as import("node:stream/web").ReadableStream<Uint8Array>,
-        ),
-        counter,
-        createWriteStream(target, { mode: 0o600 }),
-      );
-    } catch (error) {
-      rmSync(target, { force: true });
-      throw new DomainError(
-        "UPDATE_DOWNLOAD_FAILED",
-        `下载更新包失败：${error instanceof Error ? error.message : "网络异常"}`,
-        502,
-      );
-    }
+    renameSync(partial, target);
+
     this.setInstallState({
       status: "verifying",
       percent: 95,
@@ -604,7 +859,7 @@ export class UpdateService {
       total,
       message: "正在校验更新包摘要",
     });
-    if (received !== artifact.size) {
+    if (statSync(target).size !== artifact.size) {
       rmSync(target, { force: true });
       throw new DomainError(
         "UPDATE_DOWNLOAD_FAILED",
@@ -612,6 +867,8 @@ export class UpdateService {
         502,
       );
     }
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(target)) hash.update(chunk);
     const digest = hash.digest("hex");
     if (digest.toLowerCase() !== artifact.sha256.toLowerCase()) {
       rmSync(target, { force: true });
@@ -662,11 +919,7 @@ export class UpdateService {
     try {
       parsed = new URL(raw, base);
     } catch {
-      throw new DomainError(
-        "UPDATE_SOURCE_INVALID",
-        `更新源地址无效：${raw}`,
-        502,
-      );
+      throw new DomainError("UPDATE_SOURCE_INVALID", "更新源地址无效", 502);
     }
     if (parsed.protocol !== "https:")
       throw new DomainError(
@@ -698,52 +951,88 @@ export class UpdateService {
   private async fetchWithRedirects(
     url: string,
     init: RequestInit,
+    route: Route,
     redirects = 0,
   ): Promise<Response> {
     const safe = this.allowedUrl(url);
-    const response = await this.fetchImpl(safe, {
-      ...init,
-      redirect: "manual",
+    const response = await this.fetchImpl(
+      safe,
+      {
+        ...init,
+        redirect: "manual",
+      },
+      route,
+    ).catch((e) => {
+      throw transportError(e);
     });
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get("location");
-      if (!location) throw new Error("更新源返回重定向但缺少 Location");
-      if (redirects >= 5) throw new Error("更新源重定向次数过多");
+      if (!location)
+        throw new TransferError("更新源返回重定向但缺少 Location", false);
+      if (redirects >= 5)
+        throw new TransferError("更新源重定向次数过多", false);
       await response.body?.cancel();
       return this.fetchWithRedirects(
         new URL(location, safe).toString(),
         init,
+        route,
         redirects + 1,
       );
     }
-    if (response.status !== 200) {
+    if (
+      response.status !== 200 &&
+      !(response.status === 206 && new Headers(init.headers).has("range"))
+    ) {
       await response.body?.cancel();
-      throw new Error(`更新源返回 HTTP ${response.status}`);
+      throw new TransferError(
+        `更新源返回 HTTP ${response.status}`,
+        response.status >= 500 ||
+          [408, 429, 407].includes(response.status) ||
+          (!!route.proxy && response.status === 403),
+        response.status,
+      );
     }
     return response;
   }
 
-  private async fetchManifest(source: string): Promise<UpdateManifest> {
+  private async fetchManifest(
+    source: string,
+    route: Route,
+    timeout = CHECK_TIMEOUT_MS,
+  ): Promise<UpdateManifest> {
     let buffer: Buffer;
     try {
-      const response = await this.fetchWithRedirects(source, {
-        headers: { "user-agent": "superpm-updater/1.0.0" },
-        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
-      });
-      buffer = Buffer.from(await response.arrayBuffer());
+      const response = await this.fetchWithRedirects(
+        source,
+        {
+          headers: { "user-agent": "superpm-updater/1.0.0" },
+          signal: AbortSignal.timeout(timeout),
+        },
+        route,
+      );
+      const reader = response.body?.getReader();
+      if (!reader) throw new TransferError("更新清单响应为空");
+      let size = 0;
+      const chunks: Uint8Array[] = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > MANIFEST_MAX_BYTES) {
+          await reader.cancel();
+          throw new TransferError("更新清单超过大小限制", false);
+        }
+        chunks.push(value);
+      }
+      buffer = Buffer.concat(chunks);
     } catch (error) {
+      if (!(error instanceof DomainError)) throw transportError(error);
       throw new DomainError(
         "UPDATE_SOURCE_FAILED",
         `无法读取更新源：${error instanceof Error ? error.message : "网络异常"}`,
         502,
       );
     }
-    if (buffer.length > MANIFEST_MAX_BYTES)
-      throw new DomainError(
-        "UPDATE_MANIFEST_INVALID",
-        "更新清单超过大小限制。",
-        502,
-      );
     let parsed: unknown;
     try {
       parsed = JSON.parse(buffer.toString("utf8"));

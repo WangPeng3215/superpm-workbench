@@ -212,6 +212,21 @@ Skill 面向安装版使用：读取 `references/install-mode.md`，用本页的
 
 发布版优先使用应用内更新：登录后进入「系统设置 → 版本与更新」。安装包内仍保留 `Update.cmd`，用于页面不可用或需要离线更新的场景。
 
+### 网络诊断与离线安装
+
+在 Windows 安装设备上通过 localhost 或 127.0.0.1 访问工作台，使用管理员账号打开「系统设置 → 版本与更新」。远程访问时不开放代理设置和本地文件选择。
+
+- 在「网络诊断」里测试 GitHub 版本清单和更新包连接。测试不会触发安装。复制的诊断报告不含代理地址。
+- 自动模式尝试当前服务账号的 Windows 静态代理、环境代理和直连，优先使用最近成功的线路。手动模式支持 HTTP、HTTPS 和 SOCKS5，例如 http://127.0.0.1:7890。请填写实际端口，暂不支持 PAC 和带账号密码的代理。点击「保存设置」后只影响应用内更新。
+- 临时网络错误最多重试三次。如果仍然失败，重新检查并安装同一版本可继续下载。服务器不支持续传时从头下载。
+
+#### 一台设备下载，多台设备离线安装
+
+1. 从[官方 Releases](https://github.com/WangPeng3215/superpm-workbench/releases/latest) 下载同一版本的增量包（文件名以 `-update-win-x64.zip` 结尾）和 `update-manifest.offline.json`。摘要只能校验文件与清单是否一致，请从官方获取这两个文件。
+2. 在目标设备上将两个文件按原名放在同一目录，不解压。如果已在线检查并缓存该版本清单，只需复制增量 ZIP。
+3. 保存工作，关闭占用的 MCP 客户端，点「本地更新」，在 Windows 窗口选择增量 ZIP，核对版本后确认安装。
+4. 较旧安装版没有此按钮时，在安装目录打开 PowerShell，执行 `.\Update.cmd --manifest "D:\Updates\update-manifest.offline.json"`，按实际位置替换路径。若更新器版本过低，请先按说明升级更新器。
+
 ### 应用内更新
 
 1. 点击「检查更新」。服务端读取版本清单，校验产品、平台、schema 与最低更新器版本，并把有效清单缓存到数据根 `updates/available-manifest.json`。
@@ -465,7 +480,7 @@ Update.cmd --manifest https://github.com/WangPeng3215/superpm-workbench/releases
 6. 将 `app/` 改名为 `app.previous`，换入新程序；执行数据库迁移。
 7. 启动新版本并轮询健康检查，核对 PID、版本、schema 与数据库状态；通过后释放更新锁。
 
-每个阶段都会更新 `updates/update-progress.json`；应用内页面据此展示进度，页面刷新后仍可恢复状态。更新源仅允许 HTTPS，且主机必须在更新器内置允许列表中（GitHub 与 GitHub Release 资源域名）。本地清单与本地更新包只用于离线演练，不改变线上校验规则。
+每个阶段都会更新 `updates/update-progress.json`；应用内页面据此展示进度，页面刷新后仍可恢复状态。更新源仅允许 HTTPS，且主机必须在更新器内置允许列表中（GitHub 与 GitHub Release 资源域名）。离线安装保留版本、大小和 SHA-256 校验。
 
 ### 更新结果
 

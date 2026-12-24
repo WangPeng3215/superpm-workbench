@@ -14,10 +14,34 @@ import type { UpdateCheckResult, UpdateStatus } from "@superpm/shared";
 import { ApiError, errorMessage } from "../../api/client";
 import {
   checkUpdate,
+  selectUpdateZip,
   fetchUpdateStatus,
   installUpdate,
 } from "../../api/update";
 
+import UpdateNetworkDialog from "./UpdateNetworkDialog.vue";
+const networkOpen = ref(false);
+const picking = ref(false);
+async function chooseLocal() {
+  picking.value = true;
+  checkError.value = "";
+  finalResult.value = null;
+  try {
+    const { result } = await selectUpdateZip();
+    if (!result) return;
+    checkResult.value = result;
+    if (result.installable) openInstallDialog();
+    else if (!result.available) {
+      checkResult.value = null;
+      checkError.value = "请选择比当前版本更高的增量包。";
+    }
+  } catch (err) {
+    checkResult.value = null;
+    checkError.value = errorMessage(err);
+  } finally {
+    picking.value = false;
+  }
+}
 const status = ref<UpdateStatus | null>(null);
 const statusLoading = ref(false);
 const statusError = ref("");
@@ -49,6 +73,7 @@ const updaterProgressing = computed(
 const mcpProcesses = computed(() => status.value?.mcpProcesses ?? []);
 const busy = computed(
   () =>
+    picking.value ||
     checking.value ||
     starting.value ||
     watching.value ||
@@ -82,10 +107,21 @@ const progressDetail = computed(() => {
     install.value &&
     install.value.status === "downloading" &&
     install.value.total > 0
-  )
-    return `${formatSize(install.value.received)} / ${formatSize(
-      install.value.total,
-    )}`;
+  ) {
+    const { route, bytesPerSecond: speed, total, received } = install.value;
+    return [
+      route,
+      formatSize(received) + " / " + formatSize(total),
+      speed
+        ? formatSize(speed) +
+          "/s · 约 " +
+          Math.ceil((total - received) / speed) +
+          " 秒"
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
   return "";
 });
 const sourceHost = computed(() => {
@@ -212,7 +248,7 @@ async function confirmInstall() {
   }
   starting.value = true;
   try {
-    await installUpdate(result.latestVersion, forceMcp.value);
+    await installUpdate(result.latestVersion, forceMcp.value, result.localId);
     installDialogVisible.value = false;
     startWatching(result.latestVersion, true);
   } catch (error) {
@@ -315,6 +351,11 @@ function finalState(next: UpdateStatus): {
       kind: "failed",
       message: next.install.error ?? next.install.message,
     };
+  if (
+    next.install &&
+    ["downloading", "verifying", "launching"].includes(next.install.status)
+  )
+    return null;
   const value = next.progress;
   if (
     value &&
@@ -439,6 +480,42 @@ defineExpose({ refresh: loadStatus });
         >
       </div>
     </div>
+    <div v-if="status?.canManageUpdates" class="update-tools">
+      <span>{{
+        picking
+          ? "请在本机窗口选择增量 ZIP 包…"
+          : checkResult?.route
+            ? "本次检查 · " + checkResult.route
+            : "在线更新遇到问题？"
+      }}</span>
+      <el-tooltip
+        v-if="status.installSupported"
+        placement="top"
+        :show-after="250"
+        content="选择原名为 *-update-win-x64.zip 的增量包。完全离线时，请将同版本的 update-manifest.offline.json 放在 ZIP 旁。"
+      >
+        <el-button
+          link
+          type="primary"
+          :disabled="busy"
+          :loading="picking"
+          @click="chooseLocal"
+          >本地更新</el-button
+        ></el-tooltip
+      >
+      <el-button
+        link
+        type="primary"
+        :disabled="busy"
+        @click="networkOpen = true"
+        >网络诊断</el-button
+      >
+      <UpdateNetworkDialog
+        v-model="networkOpen"
+        :version="currentVersion"
+        :updater="status.updaterVersion"
+      />
+    </div>
     <div
       v-if="
         statusError ||
@@ -510,6 +587,14 @@ defineExpose({ refresh: loadStatus });
       />
       <div v-if="finalResult" class="update-row">
         <el-button size="small" @click="resetResult">刷新状态</el-button>
+        <el-button
+          v-if="finalResult === 'failed' && install?.status === 'failed'"
+          size="small"
+          type="primary"
+          :disabled="busy"
+          @click="onCheck"
+          >重新检查更新</el-button
+        >
       </div>
       <div v-if="checkResult" class="update-result">
         <template v-if="!checkResult.available">
@@ -550,7 +635,9 @@ defineExpose({ refresh: loadStatus });
               type="primary"
               :disabled="!checkResult.installable || busy"
               @click="openInstallDialog"
-              >下载并安装 v{{ checkResult.latestVersion }}</el-button
+              >{{ checkResult.localId ? "安装本地包" : "下载并安装" }} v{{
+                checkResult.latestVersion
+              }}</el-button
             ><span v-if="mcpProcesses.length" class="muted"
               >{{ mcpProcesses.length }} 个 MCP 进程正在运行</span
             >
@@ -694,6 +781,12 @@ defineExpose({ refresh: loadStatus });
     :close-on-click-modal="false"
   >
     <div v-if="checkResult" class="install-confirm">
+      <el-alert
+        v-if="checkResult.localId"
+        type="warning"
+        :closable="false"
+        title="本地包已通过 SHA-256 校验。请确认更新包和清单均来自官方 Release。"
+      />
       <p>
         将安装 <strong>v{{ checkResult.latestVersion }}</strong
         >。本地服务会短暂停止，程序文件被替换并执行数据库迁移。
@@ -745,6 +838,24 @@ defineExpose({ refresh: loadStatus });
 </template>
 
 <style scoped>
+.update-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 20px;
+  border-top: 1px solid var(--border-base);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.update-tools span {
+  margin-right: auto;
+}
+.update-tools .el-button {
+  margin: 0;
+  min-height: 30px;
+}
+
 .update-panel,
 .update-log-panel {
   min-width: 0;

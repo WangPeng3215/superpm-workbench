@@ -49,13 +49,49 @@ export type UpdateManifest = z.infer<typeof updateManifestSchema>;
 
 export const updateInstallRequestSchema = z
   .object({
+    localId: z.string().uuid().optional(),
     version: z.string().regex(versionPattern, "目标版本号无效"),
     force: z.boolean().default(false),
   })
   .strict();
 export type UpdateInstallRequest = z.input<typeof updateInstallRequestSchema>;
 
+export const updateNetworkSchema = z
+  .object({
+    mode: z.enum(["auto", "direct", "manual"]),
+    proxy: z.string().trim().max(300),
+  })
+  .strict()
+  .refine(({ mode, proxy }) => {
+    if (mode !== "manual") return proxy === "";
+    try {
+      const url = new URL(proxy);
+      return (
+        ["http:", "https:", "socks5:", "socks5h:"].includes(url.protocol) &&
+        !!url.hostname &&
+        !url.username &&
+        !url.password &&
+        !url.search &&
+        !url.hash &&
+        ["", "/"].includes(url.pathname) &&
+        (!url.protocol.startsWith("socks") || !!url.port)
+      );
+    } catch {
+      return false;
+    }
+  }, "请输入不含账号密码的 HTTP 或 SOCKS5 代理地址");
+export type UpdateNetwork = z.infer<typeof updateNetworkSchema>;
+export interface UpdateProbe {
+  route: string;
+  ok: boolean;
+  elapsedMs: number;
+  message: string;
+}
+
 export interface UpdateCheckResult {
+  localId?: string;
+  route?: string;
+
   checkedAt: string;
   source: string;
   currentVersion: string;
@@ -113,6 +149,8 @@ export type UpdateInstallStatus =
   "downloading" | "verifying" | "launching" | "installing" | "failed";
 
 export interface UpdateInstallState {
+  route?: string;
+  bytesPerSecond?: number;
   status: UpdateInstallStatus;
   percent: number;
   received: number;
@@ -141,6 +179,7 @@ export interface UpdateLastResult {
 }
 
 export interface UpdateStatus {
+  canManageUpdates?: boolean;
   currentVersion: string;
   schemaVersion: number;
   dataRoot: string;

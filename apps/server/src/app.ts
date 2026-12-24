@@ -1,5 +1,6 @@
 import Fastify, {
   type FastifyInstance,
+  type FastifyRequest,
   type FastifyServerOptions,
 } from "fastify";
 import fastifyStatic from "@fastify/static";
@@ -64,6 +65,7 @@ import {
   dailyMonthSchema,
   dailyTaskSummaryGroupSchema,
   stages,
+  updateNetworkSchema,
   updateInstallRequestSchema,
 } from "@superpm/shared";
 
@@ -408,10 +410,45 @@ export async function createApp(
   app.post("/api/system/home/cleanup", async (request) =>
     dataRoot.cleanup(homeCleanupRequestSchema.parse(request.body)),
   );
-  app.get("/api/update/status", async () => updates.status());
+  function canManageUpdates(request: FastifyRequest) {
+    return (
+      !!request.authUser?.isAdmin &&
+      isLoopbackAddress(request.socket.remoteAddress)
+    );
+  }
+  function requireLocalAdmin(request: FastifyRequest) {
+    if (!canManageUpdates(request))
+      throw new DomainError(
+        "UPDATE_LOCAL_ONLY",
+        "请在安装设备上使用管理员账号操作。",
+        403,
+      );
+  }
+  app.get("/api/update/status", async (request) => ({
+    ...updates.status(),
+    canManageUpdates: canManageUpdates(request),
+  }));
+  app.get("/api/update/network", async (request) => {
+    requireLocalAdmin(request);
+    return updates.network();
+  });
+  app.post("/api/update/network", async (request) => {
+    requireLocalAdmin(request);
+    return updates.saveNetwork(updateNetworkSchema.parse(request.body));
+  });
+  app.post("/api/update/diagnose", async (request) => {
+    requireLocalAdmin(request);
+    return updates.diagnose(updateNetworkSchema.parse(request.body));
+  });
+  app.post("/api/update/local", async (request) => {
+    requireLocalAdmin(request);
+    z.object({}).strict().parse(request.body);
+    return { result: await updates.prepareLocal() };
+  });
   app.post("/api/update/check", async () => checkAndRecordUpdate());
   app.post("/api/update/install", async (request, reply) => {
     const body = updateInstallRequestSchema.parse(request.body);
+    if (body.localId) requireLocalAdmin(request);
     return reply.status(202).send(updates.startInstall(body));
   });
   // 登录页在未登录状态下就要知道是否显示注册入口
@@ -763,10 +800,12 @@ export async function createApp(
     const query = dailyDayQuery.parse(request.query ?? {});
     return dailyTasks.summaryText(query.date ?? dailyTasks.today());
   });
-  const dailySummaryGroupQuery = z.object({
-    date: dailyDateSchema,
-    group: dailyTaskSummaryGroupSchema,
-  }).strict();
+  const dailySummaryGroupQuery = z
+    .object({
+      date: dailyDateSchema,
+      group: dailyTaskSummaryGroupSchema,
+    })
+    .strict();
   app.get("/api/daily-tasks/summary-group", async (request) => {
     const query = dailySummaryGroupQuery.parse(request.query ?? {});
     return {

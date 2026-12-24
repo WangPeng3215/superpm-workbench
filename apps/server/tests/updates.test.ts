@@ -543,6 +543,141 @@ describe("更新状态", () => {
   });
 });
 
+describe("更新网络与离线安装", () => {
+  it.each([true, false])(
+    "中断后续传，服务器支持 Range 为 %s",
+    async (partial) => {
+      const ranges: (string | null)[] = [];
+      const launch = vi.fn(() => ({ pid: 1 }));
+      const service = createService(tempDirectory(), {
+        launchUpdater: launch,
+        fetchImpl: async (url, init) => {
+          if (String(url) !== artifactUrl) return jsonResponse(manifest());
+          ranges.push(new Headers(init?.headers).get("range"));
+          if (ranges.length === 1)
+            return new Response(archiveBytes.subarray(0, 6));
+          return partial
+            ? new Response(archiveBytes.subarray(6), {
+                status: 206,
+                headers: {
+                  "content-range":
+                    "bytes 6-" +
+                    (archiveBytes.length - 1) +
+                    "/" +
+                    archiveBytes.length,
+                },
+              })
+            : new Response(archiveBytes);
+        },
+      });
+      service.saveNetwork({ mode: "direct", proxy: "" });
+      await service.check();
+      service.startInstall({ version: "0.3.0", force: false });
+      await waitFor(() => launch.mock.calls.length);
+      expect(ranges).toEqual([null, "bytes=6-"]);
+      expect(launch).toHaveBeenCalledOnce();
+    },
+  );
+  it("检查失败后切换线路，诊断不修改已保存配置且不泄漏代理信息", async () => {
+    const routes: string[] = [];
+    const service = createService(tempDirectory(), {
+      fetchImpl: async (url, init, route) => {
+        routes.push(route!.label);
+        if (route!.label === "手动代理") throw new Error("secret.proxy.local");
+        if (routes.length === 1) return new Response(null, { status: 503 });
+        if (String(url) === artifactUrl) {
+          expect(new Headers(init?.headers).get("range")).toBe("bytes=0-0");
+          return new Response(archiveBytes.subarray(0, 1), { status: 206 });
+        }
+        return jsonResponse(manifest());
+      },
+    });
+    vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:18765");
+    try {
+      await service.check();
+      expect(routes[0]).not.toBe(routes[1]);
+      const manual = {
+        mode: "manual" as const,
+        proxy: "socks5://secret.proxy.local:1080",
+      };
+      service.saveNetwork(manual);
+      expect(
+        (await service.diagnose({ mode: "direct", proxy: "" }))[0].ok,
+      ).toBe(true);
+      expect(service.network()).toEqual(manual);
+      const diagnostic = await service.diagnose(manual);
+      expect(diagnostic[0].ok).toBe(false);
+      expect(JSON.stringify(diagnostic)).not.toContain("secret.proxy.local");
+      expect(() =>
+        service.saveNetwork({
+          ...manual,
+          proxy: "http://user:secret@localhost",
+        }),
+      ).toThrow();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+  it("离线选择 ZIP 必须有同版清单，确认后仅安装已校验的本地副本", async () => {
+    const dir = tempDirectory();
+    const m = manifest();
+    const file = join(dir, m.update.file);
+    const launch = vi.fn(() => ({ pid: 1 }));
+    const network = vi.fn(async () => jsonResponse(m));
+    const service = createService(dir, {
+      pickZip: async () => file,
+      launchUpdater: launch,
+      fetchImpl: network,
+    });
+    writeFileSync(file, archiveBytes);
+    await expect(service.prepareLocal()).rejects.toThrow("官方清单");
+    writeFileSync(
+      join(dir, "update-manifest.offline.json"),
+      JSON.stringify({ ...m, update: { ...m.update, url: undefined } }),
+    );
+    const selected = await service.prepareLocal();
+    expect(selected?.installable).toBe(true);
+    expect(launch).not.toHaveBeenCalled();
+    expect(() =>
+      service.startInstall({
+        version: m.version,
+        force: false,
+        localId: "expired",
+      }),
+    ).toThrow("已过期");
+    writeFileSync(file, "changed");
+    service.startInstall({
+      version: m.version,
+      force: false,
+      localId: selected!.localId,
+    });
+    await waitFor(() => launch.mock.calls.length);
+    expect(network).not.toHaveBeenCalled();
+    const local = JSON.parse(
+      readFileSync(
+        join(dir, "home", "updates", "install-manifest.json"),
+        "utf8",
+      ),
+    );
+    expect(readFileSync(fileURLToPath(local.update.url))).toEqual(archiveBytes);
+  });
+  it("已有在线清单时仅选 ZIP，拒绝篡改或不匹配的本地文件", async () => {
+    const dir = tempDirectory();
+    const m = manifest();
+    let file = join(dir, m.update.file);
+    const service = createService(dir, {
+      pickZip: async () => file,
+      fetchImpl: async () => jsonResponse(m),
+    });
+    await service.check();
+    writeFileSync(file, Buffer.alloc(archiveBytes.length));
+    await expect(service.prepareLocal()).rejects.toThrow("SHA-256");
+    writeFileSync(file, archiveBytes);
+    expect((await service.prepareLocal())?.localId).toBeTruthy();
+    file = join(dir, "superpm-workbench-0.3.0-win-x64.zip");
+    await expect(service.prepareLocal()).rejects.toThrow("完整安装包");
+  });
+});
 describe("更新接口", () => {
   it("要求登录，并在开发环境拒绝安装", async () => {
     const directory = tempDirectory();
@@ -564,6 +699,22 @@ describe("更新接口", () => {
       installSupported: false,
       currentVersion: expect.any(String),
     });
+    const denied = await app.inject({
+      method: "POST",
+      remoteAddress: "192.168.3.9",
+      url: "/api/update/local",
+      payload: {},
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/update/local",
+          payload: { path: "untrusted.zip" },
+        })
+      ).statusCode,
+    ).toBe(400);
     const install = await app.inject({
       method: "POST",
       url: "/api/update/install",
